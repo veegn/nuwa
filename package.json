@@ -1,0 +1,49 @@
+{
+  "name": "nuwa-pi-3d-agent",
+  "version": "0.2.0",
+  "private": true,
+  "type": "module",
+  "description": "Pi (pi-coding-agent) based multi-tenant Web SaaS for procedural 3D modeling, Three.js auto-rigging, Theatre.js choreography, and Remotion knowledge animation.",
+  "scripts": {
+    "dev": "vite",
+    "dev:server": "tsc -p tsconfig.server.json && node dist-server/index.js",
+    "build": "npm run build:web && npm run build:server",
+    "build:web": "vite build",
+    "build:server": "tsc -p tsconfig.server.json",
+    "start": "node dist-server/index.js",
+    "preview": "vite preview",
+    "typecheck": "tsc --noEmit && tsc -p tsconfig.server.json --noEmit",
+    "sculta:spec": "npx -y sculta-3d spec",
+    "sculta:qa": "node scripts/sculta-qa.mjs",
+    "qa:browser": "node scripts/playwright-qa.mjs",
+    "qa:saas": "node scripts/saas-api-qa.mjs",
+    "audio:synth": "node scripts/synth-audio.mjs",
+    "media:verify": "node scripts/verify-media.mjs",
+    "remotion:studio": "remotion studio src/remotion/index.ts",
+    "remotion:still": "remotion still src/remotion/index.ts KnowledgeVideo out/qa/still-01.png --frame=45",
+    "remotion:cover": "remotion still src/remotion/index.ts VideoCover16x9 out/cover-16x9.png --frame=0",
+    "remotion:render": "remotion render src/remotion/index.ts KnowledgeVideo out/knowledge-video.mp4",
+    "pi": "pi"
+  },
+  "dependencies": {
+    "@mariozechner/pi-coding-agent": "^0.73.1",
+    "@react-three/fiber": "^9.8.2",
+    "@remotion/cli": "4.0.550",
+    "@remotion/three": "4.0.550",
+    "@theatre/core": "^0.7.2",
+    "react": "^19.2.0",
+    "react-dom": "^19.2.0",
+    "remotion": "4.0.550",
+    "three": "^0.187.0",
+    "typebox": "^1.1.24"
+  },
+  "devDependencies": {
+    "@types/node": "^22.15.0",
+    "@types/react": "^19.2.0",
+    "@types/react-dom": "^19.2.0",
+    "@types/three": "^0.187.0",
+    "playwright": "^1.52.0",
+    "typescript": "^5.8.3",
+    "vite": "^6.3.5"
+  }
+}

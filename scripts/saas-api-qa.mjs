@@ -1,0 +1,178 @@
+#!/usr/bin/env node
+/**
+ * End-to-End Multi-Tenant SaaS API & Static Web QA Suite
+ *
+ * Boots the compiled production server (`dist-server/index.js`) in an isolated temp data dir
+ * with multi-tenant API keys enabled and verifies:
+ * 1. Health endpoint & capability metadata
+ * 2. API Key enforcement (401 without key)
+ * 3. Template & direct Sculta-Pipe job compilation (202 -> SSE progress -> succeeded)
+ * 4. Strict multi-tenant isolation (tenant_b cannot read tenant_a's job -> 404)
+ * 5. Artifact downloads (model.glb, preview.png, blueprint.svg, rig.json, source.sculta)
+ * 6. Built Vite frontend served at `/` (200 HTML)
+ */
+import assert from "node:assert/strict";
+import fs from "node:fs";
+import os from "node:os";
+import path from "node:path";
+import { createSaasServer } from "../dist-server/index.js";
+import { loadConfig } from "../dist-server/config.js";
+
+async function waitForJobDone(baseUrl, jobId, apiKey, timeoutMs = 30000) {
+  const deadline = Date.now() + timeoutMs;
+  while (Date.now() < deadline) {
+    const res = await fetch(`${baseUrl}/api/v1/jobs/${jobId}`, {
+      headers: { "X-API-Key": apiKey },
+    });
+    assert.equal(res.status, 200, `Expected 200 polling job ${jobId}`);
+    const data = await res.json();
+    if (data.job.status === "succeeded" || data.job.status === "failed") {
+      return data.job;
+    }
+    await new Promise((r) => setTimeout(r, 200));
+  }
+  throw new Error(`Timed out waiting for job ${jobId}`);
+}
+
+async function main() {
+  const tmpDataDir = fs.mkdtempSync(path.join(os.tmpdir(), "nuwa-saas-qa-"));
+  const port = 18080 + Math.floor(Math.random() * 1000);
+  const baseUrl = `http://127.0.0.1:${port}`;
+
+  const config = loadConfig(process.cwd());
+  config.port = port;
+  config.host = "127.0.0.1";
+  config.dataDir = tmpDataDir;
+  config.apiKeys = [
+    { tenantId: "tenant_a", key: "sk_test_tenant_a" },
+    { tenantId: "tenant_b", key: "sk_test_tenant_b" },
+  ];
+  config.authRequired = true;
+  config.rateLimitRpm = 60;
+
+  const { server } = createSaasServer(config);
+  await new Promise((resolve) => server.listen(port, "127.0.0.1", resolve));
+
+  try {
+    // 1. Health & Static SPA
+    const healthRes = await fetch(`${baseUrl}/api/health`);
+    assert.equal(healthRes.status, 200);
+    const health = await healthRes.json();
+    assert.equal(health.status, "ok");
+    assert.equal(health.authRequired, true);
+
+    const spaRes = await fetch(`${baseUrl}/`);
+    assert.equal(spaRes.status, 200);
+    const spaHtml = await spaRes.text();
+    assert.match(spaHtml, /NUWA 3D STUDIO/i);
+
+    // 2. Auth enforcement (missing key -> 401)
+    const unauthRes = await fetch(`${baseUrl}/api/v1/jobs`);
+    assert.equal(unauthRes.status, 401);
+
+    // 3. Submit template compile job as tenant_a
+    const createRes = await fetch(`${baseUrl}/api/v1/jobs/generate`, {
+      method: "POST",
+      headers: {
+        "Content-Type": "application/json",
+        "X-API-Key": "sk_test_tenant_a",
+      },
+      body: JSON.stringify({
+        name: "saas-qa-bear",
+        templateId: "plush-doll",
+        preset: "plush",
+      }),
+    });
+    assert.equal(createRes.status, 202);
+    const created = await createRes.json();
+    const jobId = created.job.id;
+    assert.ok(jobId.startsWith("job_"));
+
+    // 4. Verify SSE stream emits snapshot event
+    const sseController = new AbortController();
+    const sseRes = await fetch(`${baseUrl}/api/v1/jobs/${jobId}/events`, {
+      headers: { "X-API-Key": "sk_test_tenant_a" },
+      signal: sseController.signal,
+    });
+    assert.equal(sseRes.status, 200);
+    assert.match(sseRes.headers.get("content-type") || "", /text\/event-stream/);
+    const reader = sseRes.body.getReader();
+    const firstChunk = await reader.read();
+    const sseText = new TextDecoder().decode(firstChunk.value || new Uint8Array());
+    assert.match(sseText, /event:\s*snapshot/);
+    sseController.abort();
+
+    // 5. Wait for Sculta compile + watertight QA completion
+    const completed = await waitForJobDone(baseUrl, jobId, "sk_test_tenant_a");
+    assert.equal(completed.status, "succeeded", `Job failed: ${completed.error}`);
+    assert.equal(completed.telemetry?.watertight, true);
+    assert.equal(completed.telemetry?.jointCount, 15);
+
+    // 6. Verify all compiled artifacts are downloadable
+    for (const file of ["model.glb", "preview.png", "blueprint.svg", "rig.json", "source.sculta"]) {
+      const artRes = await fetch(`${baseUrl}/api/v1/jobs/${jobId}/artifacts/${file}`, {
+        headers: { "X-API-Key": "sk_test_tenant_a" },
+      });
+      assert.equal(artRes.status, 200, `Artifact ${file} should return 200`);
+      const buf = Buffer.from(await artRes.arrayBuffer());
+      assert.ok(buf.length > 0, `Artifact ${file} should be non-empty`);
+    }
+
+    // 7. Verify strict tenant isolation (tenant_b cannot read tenant_a's job or artifacts)
+    const crossJobRes = await fetch(`${baseUrl}/api/v1/jobs/${jobId}`, {
+      headers: { "X-API-Key": "sk_test_tenant_b" },
+    });
+    assert.equal(crossJobRes.status, 404, "Cross-tenant job access must be blocked with 404");
+
+    const crossArtRes = await fetch(`${baseUrl}/api/v1/jobs/${jobId}/artifacts/model.glb`, {
+      headers: { "X-API-Key": "sk_test_tenant_b" },
+    });
+    assert.equal(crossArtRes.status, 404, "Cross-tenant artifact access must be blocked with 404");
+
+    // 8. Verify webhook SSRF protection rejects private/loopback URLs
+    const ssrfRes = await fetch(`${baseUrl}/api/v1/jobs/generate`, {
+      method: "POST",
+      headers: {
+        "Content-Type": "application/json",
+        "X-API-Key": "sk_test_tenant_a",
+      },
+      body: JSON.stringify({
+        templateId: "plush-doll",
+        webhookUrl: "http://127.0.0.1:9999/steal",
+      }),
+    });
+    assert.equal(ssrfRes.status, 400, "Loopback webhook URL must be rejected");
+
+    console.log(
+      JSON.stringify(
+        {
+          ok: true,
+          baseUrl,
+          testedJobId: jobId,
+          elapsedMs: completed.elapsedMs,
+          telemetry: completed.telemetry,
+          checks: [
+            "health_ok",
+            "static_spa_200",
+            "auth_401_enforced",
+            "template_compile_watertight_pass",
+            "sse_stream_snapshot_ok",
+            "artifacts_download_ok",
+            "multi_tenant_isolation_404",
+            "webhook_ssrf_blocked_400",
+          ],
+        },
+        null,
+        2,
+      ),
+    );
+  } finally {
+    await new Promise((resolve) => server.close(resolve));
+    fs.rmSync(tmpDataDir, { recursive: true, force: true });
+  }
+}
+
+main().catch((err) => {
+  console.error("[qa:saas] Failed:", err);
+  process.exit(1);
+});

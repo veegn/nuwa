@@ -1,0 +1,11 @@
+{
+  "packages": [
+    "npm:pi-playwright"
+  ],
+  "skills": [
+    ".pi/skills"
+  ],
+  "extensions": [
+    ".pi/extensions"
+  ]
+}

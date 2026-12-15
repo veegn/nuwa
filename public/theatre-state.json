@@ -1,0 +1,86 @@
+{
+  "sheetsById": {
+    "HeroCamera": {
+      "staticOverrides": {
+        "byObject": {}
+      },
+      "sequence": {
+        "subUnitsPerUnit": 30,
+        "length": 12,
+        "type": "PositionalSequence",
+        "tracksByObject": {
+          "Camera": {
+            "trackData": {
+              "t_pos_x": {
+                "type": "BasicKeyframedTrack",
+                "__debugName": "Camera:[\"position\",\"x\"]",
+                "keyframes": [
+                  { "id": "k1", "position": 0, "connectedRight": true, "handles": [0.5, 1, 0.5, 0], "type": "bezier", "value": 0.0 },
+                  { "id": "k2", "position": 4, "connectedRight": true, "handles": [0.5, 1, 0.5, 0], "type": "bezier", "value": 1.45 },
+                  { "id": "k3", "position": 8, "connectedRight": true, "handles": [0.5, 1, 0.5, 0], "type": "bezier", "value": -1.35 },
+                  { "id": "k4", "position": 12, "connectedRight": true, "handles": [0.5, 1, 0.5, 0], "type": "bezier", "value": 0.0 }
+                ]
+              },
+              "t_pos_y": {
+                "type": "BasicKeyframedTrack",
+                "__debugName": "Camera:[\"position\",\"y\"]",
+                "keyframes": [
+                  { "id": "k5", "position": 0, "connectedRight": true, "handles": [0.5, 1, 0.5, 0], "type": "bezier", "value": 1.02 },
+                  { "id": "k6", "position": 4, "connectedRight": true, "handles": [0.5, 1, 0.5, 0], "type": "bezier", "value": 1.18 },
+                  { "id": "k7", "position": 8, "connectedRight": true, "handles": [0.5, 1, 0.5, 0], "type": "bezier", "value": 0.96 },
+                  { "id": "k8", "position": 12, "connectedRight": true, "handles": [0.5, 1, 0.5, 0], "type": "bezier", "value": 1.02 }
+                ]
+              },
+              "t_pos_z": {
+                "type": "BasicKeyframedTrack",
+                "__debugName": "Camera:[\"position\",\"z\"]",
+                "keyframes": [
+                  { "id": "k9", "position": 0, "connectedRight": true, "handles": [0.5, 1, 0.5, 0], "type": "bezier", "value": 2.65 },
+                  { "id": "k10", "position": 4, "connectedRight": true, "handles": [0.5, 1, 0.5, 0], "type": "bezier", "value": 2.25 },
+                  { "id": "k11", "position": 8, "connectedRight": true, "handles": [0.5, 1, 0.5, 0], "type": "bezier", "value": 2.15 },
+                  { "id": "k12", "position": 12, "connectedRight": true, "handles": [0.5, 1, 0.5, 0], "type": "bezier", "value": 2.55 }
+                ]
+              },
+              "t_look_x": {
+                "type": "BasicKeyframedTrack",
+                "__debugName": "Camera:[\"lookAt\",\"x\"]",
+                "keyframes": [
+                  { "id": "k13", "position": 0, "connectedRight": true, "handles": [0.5, 1, 0.5, 0], "type": "bezier", "value": 0.0 },
+                  { "id": "k14", "position": 12, "connectedRight": true, "handles": [0.5, 1, 0.5, 0], "type": "bezier", "value": 0.0 }
+                ]
+              },
+              "t_look_y": {
+                "type": "BasicKeyframedTrack",
+                "__debugName": "Camera:[\"lookAt\",\"y\"]",
+                "keyframes": [
+                  { "id": "k15", "position": 0, "connectedRight": true, "handles": [0.5, 1, 0.5, 0], "type": "bezier", "value": 0.72 },
+                  { "id": "k16", "position": 4, "connectedRight": true, "handles": [0.5, 1, 0.5, 0], "type": "bezier", "value": 0.76 },
+                  { "id": "k17", "position": 8, "connectedRight": true, "handles": [0.5, 1, 0.5, 0], "type": "bezier", "value": 0.78 },
+                  { "id": "k18", "position": 12, "connectedRight": true, "handles": [0.5, 1, 0.5, 0], "type": "bezier", "value": 0.72 }
+                ]
+              },
+              "t_look_z": {
+                "type": "BasicKeyframedTrack",
+                "__debugName": "Camera:[\"lookAt\",\"z\"]",
+                "keyframes": [
+                  { "id": "k19", "position": 0, "connectedRight": true, "handles": [0.5, 1, 0.5, 0], "type": "bezier", "value": 0.0 },
+                  { "id": "k20", "position": 12, "connectedRight": true, "handles": [0.5, 1, 0.5, 0], "type": "bezier", "value": 0.0 }
+                ]
+              }
+            },
+            "trackIdByPropPath": {
+              "[\"position\",\"x\"]": "t_pos_x",
+              "[\"position\",\"y\"]": "t_pos_y",
+              "[\"position\",\"z\"]": "t_pos_z",
+              "[\"lookAt\",\"x\"]": "t_look_x",
+              "[\"lookAt\",\"y\"]": "t_look_y",
+              "[\"lookAt\",\"z\"]": "t_look_z"
+            }
+          }
+        }
+      }
+    }
+  },
+  "definitionVersion": "0.4.0",
+  "revisionHistory": ["nuwa-init-001"]
+}

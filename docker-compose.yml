@@ -1,0 +1,47 @@
+services:
+  nuwa-saas:
+    build:
+      context: .
+      dockerfile: Dockerfile
+    image: nuwa-pi-3d-saas:latest
+    container_name: nuwa-pi-3d-saas
+    restart: unless-stopped
+    ports:
+      - "${PORT:-8080}:8080"
+    env_file:
+      - path: .env
+        required: false
+    environment:
+      PORT: "8080"
+      HOST: "0.0.0.0"
+      DATA_DIR: "/var/lib/nuwa/data"
+      SCULTA_BIN: "sculta-3d"
+      REMOTION_BROWSER_EXECUTABLE: "/usr/bin/chromium"
+    volumes:
+      - nuwa_data:/var/lib/nuwa/data
+    # Chromium/WebGL rendering requires adequate /dev/shm
+    shm_size: "1gb"
+    healthcheck:
+      test: ["CMD", "curl", "-fsS", "http://127.0.0.1:8080/api/health"]
+      interval: 30s
+      timeout: 5s
+      retries: 3
+      start_period: 10s
+
+  # Optional production Nginx reverse proxy with SSE support (`docker compose --profile proxy up -d`)
+  nginx:
+    image: nginx:1.27-alpine
+    container_name: nuwa-nginx
+    profiles: ["proxy"]
+    restart: unless-stopped
+    depends_on:
+      nuwa-saas:
+        condition: service_healthy
+    ports:
+      - "80:80"
+    volumes:
+      - ./deploy/nginx.conf:/etc/nginx/conf.d/default.conf:ro
+
+volumes:
+  nuwa_data:
+    driver: local

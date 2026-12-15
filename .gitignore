@@ -1,0 +1,11 @@
+node_modules/
+dist/
+dist-server/
+out/
+data/
+.env
+.env.local
+.DS_Store
+*.log
+.vite/
+.pi/npm/

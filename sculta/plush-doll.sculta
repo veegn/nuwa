@@ -1,0 +1,195 @@
+# Nuwa Studio Mascot — A-Pose 15-Joint Auto-Rig Plush Companion
+# Coordinate system: Z-up, units = meters, feet strictly aligned to z = 0, front faces -Y
+#
+# === 15-Joint AutoRig Contract (Sculta Z-up -> Three.js Y-up via (x, z, -y)) ===
+# @joint hips 0.000 0.000 0.440
+# @joint chest 0.000 0.000 0.620
+# @joint head 0.000 0.000 0.875
+# @joint left_shoulder -0.180 0.000 0.775
+# @joint left_elbow -0.275 0.000 0.630
+# @joint left_wrist -0.355 0.000 0.505
+# @joint right_shoulder 0.180 0.000 0.775
+# @joint right_elbow 0.275 0.000 0.630
+# @joint right_wrist 0.355 0.000 0.505
+# @joint left_hip -0.095 0.000 0.425
+# @joint left_knee -0.105 0.000 0.260
+# @joint left_ankle -0.105 0.000 0.095
+# @joint right_hip 0.095 0.000 0.425
+# @joint right_knee 0.105 0.000 0.260
+# @joint right_ankle 0.105 0.000 0.095
+#
+# === Part-to-Joint Binding Contract ===
+# @bind hips_part hips
+# @bind torso_part chest
+# @bind belly_patch chest
+# @bind collar_ring chest
+# @bind btn_top chest
+# @bind btn_mid chest
+# @bind head_main head
+# @bind snout_part head
+# @bind nose_gloss head
+# @bind eye_left_gloss head
+# @bind eye_right_gloss head
+# @bind blush_left head
+# @bind blush_right head
+# @bind ear_left head
+# @bind ear_right head
+# @bind ear_inner_left head
+# @bind ear_inner_right head
+# @bind beret_hat head
+# @bind beret_pom head
+# @bind left_upper_arm left_shoulder
+# @bind left_forearm left_elbow
+# @bind left_hand left_wrist
+# @bind right_upper_arm right_shoulder
+# @bind right_forearm right_elbow
+# @bind right_hand right_wrist
+# @bind left_thigh left_hip
+# @bind left_shin left_knee
+# @bind left_foot left_ankle
+# @bind right_thigh right_hip
+# @bind right_shin right_knee
+# @bind right_foot right_ankle
+
+units("m")
+
+# ---- Palette constants ----
+# Plush Ivory:   (0.95, 0.91, 0.85)
+# Sage Tunic:    (0.49, 0.69, 0.60)
+# Terracotta:    (0.87, 0.47, 0.36)
+# Indigo Boots:  (0.24, 0.26, 0.36)
+# Amber Brass:   (0.93, 0.78, 0.48)
+# Rosy Blush:    (0.94, 0.63, 0.61)
+# Glossy Eye:    (0.08, 0.09, 0.13)
+
+# ---- 1. Hips / Pelvis (char/hips) ----
+hips_part = revolve([
+    (0.0, 0.365),
+    (0.115, 0.375),
+    (0.162, 0.420),
+    (0.168, 0.475),
+    (0.145, 0.525),
+    (0.0, 0.535)
+], segs=36) | scale(1.04, 0.92, 1.0) | smooth(45) | mat("plush_indigo", color=(0.24, 0.26, 0.36), roughness=0.90) | group("char/hips")
+
+# ---- 2. Torso / Sage Tunic (char/torso) ----
+torso_part = revolve([
+    (0.0, 0.490),
+    (0.162, 0.505),
+    (0.185, 0.590),
+    (0.175, 0.710),
+    (0.142, 0.815),
+    (0.082, 0.865),
+    (0.0, 0.875)
+], segs=40) | scale(1.03, 0.92, 1.0) | smooth(45) | mat("plush_sage", color=(0.49, 0.69, 0.60), roughness=0.92) | group("char/torso")
+
+belly_patch = sphere(0.112, segs=32, rings=24) | scale(0.98, 0.42, 0.96) | move(0.0, -0.144, 0.605) | smooth(45) | mat("plush_ivory", color=(0.95, 0.91, 0.85), roughness=0.92) | group("char/torso")
+
+collar_ring = torus(0.095, 0.032, segs=36, rings=20) | move(0.0, 0.0, 0.855) | smooth(45) | mat("plush_terracotta", color=(0.87, 0.47, 0.36), roughness=0.90) | group("char/torso")
+
+_btn_proto = sphere(0.017, segs=20, rings=14) | scale(1.0, 0.55, 1.0) | smooth(45) | mat("accent_brass", color=(0.93, 0.78, 0.48), metallic=0.35, roughness=0.35)
+btn_top = inst(_btn_proto, at=[(0.0, -0.156, 0.785)], group="char/torso", name="btn_top")
+btn_mid = inst(_btn_proto, at=[(0.0, -0.166, 0.735)], group="char/torso", name="btn_mid")
+
+# ---- 3. Head, Face, Ears & Cozy Beret (char/head) ----
+# Neck transition ball + sculpted rounded head centered at z = 1.045
+_neck_ball = sphere(0.072, segs=24, rings=18) | move(0.0, 0.0, 0.875)
+_head_dome = sphere(0.215, segs=44, rings=32) | scale(1.06, 0.98, 0.96) | move(0.0, 0.0, 1.050)
+head_main = _head_dome | add(_neck_ball) | smooth(45) | mat("plush_ivory", color=(0.95, 0.91, 0.85), roughness=0.92) | group("char/head")
+
+# Cute muzzle / snout facing -Y
+snout_part = sphere(0.068, segs=28, rings=20) | scale(1.18, 0.78, 0.86) | move(0.0, -0.190, 1.010) | smooth(45) | mat("plush_cream", color=(0.98, 0.95, 0.90), roughness=0.90) | group("char/head")
+
+nose_gloss = sphere(0.023, segs=24, rings=18) | scale(1.22, 0.82, 0.85) | move(0.0, -0.242, 1.032) | smooth(45) | mat("eye_gloss", color=(0.08, 0.09, 0.13), roughness=0.08) | group("char/head")
+
+# Glossy dark eyes (material name contains "eye_gloss" for Three.js clearcoat upgrade)
+_eye_proto = sphere(0.029, segs=24, rings=18) | scale(0.95, 0.72, 1.08) | smooth(45) | mat("eye_gloss", color=(0.08, 0.09, 0.13), roughness=0.08)
+eye_left_gloss = inst(_eye_proto, at=[(-0.082, -0.194, 1.072)], group="char/head", name="eye_left_gloss")
+eye_right_gloss = inst(_eye_proto, at=[(0.082, -0.194, 1.072)], group="char/head", name="eye_right_gloss")
+
+# Rosy cheeks (hug cheek curvature cleanly without side protrusion)
+_blush_proto = sphere(0.030, segs=20, rings=14) | scale(1.10, 0.36, 0.72) | smooth(45) | mat("plush_blush", color=(0.94, 0.63, 0.61), roughness=0.92)
+blush_left = inst(_blush_proto, at=[(-0.122, -0.163, 1.018)], rot=[(0, 0, 34)], group="char/head", name="blush_left")
+blush_right = inst(_blush_proto, at=[(0.122, -0.163, 1.018)], rot=[(0, 0, -34)], group="char/head", name="blush_right")
+
+# Bear ears (outer + inner pads)
+_ear_proto = sphere(0.072, segs=28, rings=20) | scale(1.0, 0.62, 1.0) | smooth(45) | mat("plush_ivory", color=(0.95, 0.91, 0.85), roughness=0.92)
+ear_left = inst(_ear_proto, at=[(-0.168, 0.008, 1.215)], rot=[(0, -18, 0)], group="char/head", name="ear_left")
+ear_right = inst(_ear_proto, at=[(0.168, 0.008, 1.215)], rot=[(0, 18, 0)], group="char/head", name="ear_right")
+
+_ear_in_proto = sphere(0.042, segs=24, rings=16) | scale(1.0, 0.45, 1.0) | smooth(45) | mat("plush_blush", color=(0.94, 0.63, 0.61), roughness=0.92)
+ear_inner_left = inst(_ear_in_proto, at=[(-0.166, -0.025, 1.212)], rot=[(0, -18, 0)], group="char/head", name="ear_inner_left")
+ear_inner_right = inst(_ear_in_proto, at=[(0.166, -0.025, 1.212)], rot=[(0, 18, 0)], group="char/head", name="ear_inner_right")
+
+# Cozy terracotta beret tilted gently backward (+Y) so it frames the forehead without covering eyes
+_beret_body = revolve([
+    (0.0, 0.000),
+    (0.115, 0.004),
+    (0.172, 0.032),
+    (0.158, 0.076),
+    (0.095, 0.104),
+    (0.0, 0.112)
+], segs=40) | smooth(45)
+beret_hat = _beret_body | rot(-18, 0, 0) | move(0.0, 0.036, 1.205) | mat("plush_terracotta", color=(0.87, 0.47, 0.36), roughness=0.92) | group("char/head")
+beret_pom = sphere(0.035, segs=24, rings=18) | move(0.0, 0.088, 1.318) | smooth(45) | mat("accent_amber", color=(0.93, 0.78, 0.48), roughness=0.90) | group("char/head")
+
+# ---- 4. Left & Right Arms (A-Pose with shoulder/elbow/wrist transition balls) ----
+# Left arm joints: shoulder (-0.180,0,0.775) -> elbow (-0.275,0,0.630) -> wrist (-0.355,0,0.505)
+_l_sh_ball = sphere(0.056, segs=24, rings=18) | move(-0.180, 0.0, 0.775)
+_l_uarm_tube = tube([(-0.180, 0.0, 0.775), (-0.275, 0.0, 0.630)], r=0.050)
+_l_el_ball = sphere(0.050, segs=24, rings=18) | move(-0.275, 0.0, 0.630)
+left_upper_arm = _l_sh_ball | add(_l_uarm_tube) | add(_l_el_ball) | smooth(45) | mat("plush_sage", color=(0.49, 0.69, 0.60), roughness=0.92) | group("char/left_upper_arm")
+
+_l_farm_tube = tube([(-0.275, 0.0, 0.630), (-0.355, 0.0, 0.505)], r=0.044)
+_l_wr_ball = sphere(0.045, segs=24, rings=18) | move(-0.355, 0.0, 0.505)
+left_forearm = _l_farm_tube | add(_l_wr_ball) | smooth(45) | mat("plush_terracotta", color=(0.87, 0.47, 0.36), roughness=0.92) | group("char/left_forearm")
+
+_l_palm = sphere(0.052, segs=24, rings=18) | scale(0.95, 0.85, 1.15) | rot(0, -32, 0) | move(-0.388, 0.0, 0.452)
+_l_thumb = sphere(0.025, segs=18, rings=14) | move(-0.356, -0.036, 0.468)
+left_hand = _l_palm | add(_l_thumb) | smooth(45) | mat("plush_ivory", color=(0.95, 0.91, 0.85), roughness=0.92) | group("char/left_hand")
+
+# Right arm joints: shoulder (0.180,0,0.775) -> elbow (0.275,0,0.630) -> wrist (0.355,0,0.505)
+_r_sh_ball = sphere(0.056, segs=24, rings=18) | move(0.180, 0.0, 0.775)
+_r_uarm_tube = tube([(0.180, 0.0, 0.775), (0.275, 0.0, 0.630)], r=0.050)
+_r_el_ball = sphere(0.050, segs=24, rings=18) | move(0.275, 0.0, 0.630)
+right_upper_arm = _r_sh_ball | add(_r_uarm_tube) | add(_r_el_ball) | smooth(45) | mat("plush_sage", color=(0.49, 0.69, 0.60), roughness=0.92) | group("char/right_upper_arm")
+
+_r_farm_tube = tube([(0.275, 0.0, 0.630), (0.355, 0.0, 0.505)], r=0.044)
+_r_wr_ball = sphere(0.045, segs=24, rings=18) | move(0.355, 0.0, 0.505)
+right_forearm = _r_farm_tube | add(_r_wr_ball) | smooth(45) | mat("plush_terracotta", color=(0.87, 0.47, 0.36), roughness=0.92) | group("char/right_forearm")
+
+_r_palm = sphere(0.052, segs=24, rings=18) | scale(0.95, 0.85, 1.15) | rot(0, 32, 0) | move(0.388, 0.0, 0.452)
+_r_thumb = sphere(0.025, segs=18, rings=14) | move(0.356, -0.036, 0.468)
+right_hand = _r_palm | add(_r_thumb) | smooth(45) | mat("plush_ivory", color=(0.95, 0.91, 0.85), roughness=0.92) | group("char/right_hand")
+
+# ---- 5. Left & Right Legs + Flat-Bottom Boots (z = 0.000) ----
+# Left leg: hip (-0.095,0,0.425) -> knee (-0.105,0,0.260) -> ankle (-0.105,0,0.095)
+_l_hip_ball = sphere(0.068, segs=24, rings=18) | move(-0.095, 0.0, 0.425)
+_l_thigh_tube = tube([(-0.095, 0.0, 0.425), (-0.105, 0.0, 0.260)], r=0.062)
+_l_knee_ball = sphere(0.060, segs=24, rings=18) | move(-0.105, 0.0, 0.260)
+left_thigh = _l_hip_ball | add(_l_thigh_tube) | add(_l_knee_ball) | smooth(45) | mat("plush_indigo", color=(0.24, 0.26, 0.36), roughness=0.90) | group("char/left_thigh")
+
+_l_shin_tube = tube([(-0.105, 0.0, 0.260), (-0.105, 0.0, 0.095)], r=0.054)
+_l_ankle_ball = sphere(0.054, segs=24, rings=18) | move(-0.105, 0.0, 0.095)
+left_shin = _l_shin_tube | add(_l_ankle_ball) | smooth(45) | mat("plush_ivory", color=(0.95, 0.91, 0.85), roughness=0.92) | group("char/left_shin")
+
+# Left boot: flat sole strictly at z = 0.000, rounded toe pointing toward -Y
+_l_boot_sole = box(0.118, 0.175, 0.042) | bevel("vertical", 0.036, segs=4) | move(-0.105, -0.028, 0.021)
+_l_boot_upper = sphere(0.066, segs=28, rings=20) | scale(0.90, 1.30, 0.88) | move(-0.105, -0.028, 0.058)
+_l_boot_cut = box(0.30, 0.30, 0.20) | move(-0.105, -0.028, -0.100)
+left_foot = _l_boot_sole | add(_l_boot_upper) | cut(_l_boot_cut) | align_z0(0.0) | smooth(40) | mat("plush_terracotta", color=(0.87, 0.47, 0.36), roughness=0.88) | group("char/left_foot")
+
+# Right leg: hip (0.095,0,0.425) -> knee (0.105,0,0.260) -> ankle (0.105,0,0.095)
+_r_hip_ball = sphere(0.068, segs=24, rings=18) | move(0.095, 0.0, 0.425)
+_r_thigh_tube = tube([(0.095, 0.0, 0.425), (0.105, 0.0, 0.260)], r=0.062)
+_r_knee_ball = sphere(0.060, segs=24, rings=18) | move(0.105, 0.0, 0.260)
+right_thigh = _r_hip_ball | add(_r_thigh_tube) | add(_r_knee_ball) | smooth(45) | mat("plush_indigo", color=(0.24, 0.26, 0.36), roughness=0.90) | group("char/right_thigh")
+
+_r_shin_tube = tube([(0.105, 0.0, 0.260), (0.105, 0.0, 0.095)], r=0.054)
+_r_ankle_ball = sphere(0.054, segs=24, rings=18) | move(0.105, 0.0, 0.095)
+right_shin = _r_shin_tube | add(_r_ankle_ball) | smooth(45) | mat("plush_ivory", color=(0.95, 0.91, 0.85), roughness=0.92) | group("char/right_shin")
+
+_r_boot_sole = box(0.118, 0.175, 0.042) | bevel("vertical", 0.036, segs=4) | move(0.105, -0.028, 0.021)
+_r_boot_upper = sphere(0.066, segs=28, rings=20) | scale(0.90, 1.30, 0.88) | move(0.105, -0.028, 0.058)
+_r_boot_cut = box(0.30, 0.30, 0.20) | move(0.105, -0.028, -0.100)
+right_foot = _r_boot_sole | add(_r_boot_upper) | cut(_r_boot_cut) | align_z0(0.0) | smooth(40) | mat("plush_terracotta", color=(0.87, 0.47, 0.36), roughness=0.88) | group("char/right_foot")

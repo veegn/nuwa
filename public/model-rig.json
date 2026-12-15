@@ -1,0 +1,231 @@
+{
+  "name": "plush-doll",
+  "source": "sculta/plush-doll.sculta",
+  "coordinateSystem": {
+    "sculta": "Z-up, front=-Y, unit=m, floor=z:0",
+    "three": "Y-up, front=+Z, unit=m, floor=y:0",
+    "mapping": "(x, y, z)_sculta -> (x, z, -y)_three"
+  },
+  "joints": {
+    "hips": {
+      "sculta": [
+        0,
+        0,
+        0.44
+      ],
+      "three": [
+        0,
+        0.44,
+        0
+      ]
+    },
+    "chest": {
+      "sculta": [
+        0,
+        0,
+        0.62
+      ],
+      "three": [
+        0,
+        0.62,
+        0
+      ]
+    },
+    "head": {
+      "sculta": [
+        0,
+        0,
+        0.875
+      ],
+      "three": [
+        0,
+        0.875,
+        0
+      ]
+    },
+    "left_shoulder": {
+      "sculta": [
+        -0.18,
+        0,
+        0.775
+      ],
+      "three": [
+        -0.18,
+        0.775,
+        0
+      ]
+    },
+    "left_elbow": {
+      "sculta": [
+        -0.275,
+        0,
+        0.63
+      ],
+      "three": [
+        -0.275,
+        0.63,
+        0
+      ]
+    },
+    "left_wrist": {
+      "sculta": [
+        -0.355,
+        0,
+        0.505
+      ],
+      "three": [
+        -0.355,
+        0.505,
+        0
+      ]
+    },
+    "right_shoulder": {
+      "sculta": [
+        0.18,
+        0,
+        0.775
+      ],
+      "three": [
+        0.18,
+        0.775,
+        0
+      ]
+    },
+    "right_elbow": {
+      "sculta": [
+        0.275,
+        0,
+        0.63
+      ],
+      "three": [
+        0.275,
+        0.63,
+        0
+      ]
+    },
+    "right_wrist": {
+      "sculta": [
+        0.355,
+        0,
+        0.505
+      ],
+      "three": [
+        0.355,
+        0.505,
+        0
+      ]
+    },
+    "left_hip": {
+      "sculta": [
+        -0.095,
+        0,
+        0.425
+      ],
+      "three": [
+        -0.095,
+        0.425,
+        0
+      ]
+    },
+    "left_knee": {
+      "sculta": [
+        -0.105,
+        0,
+        0.26
+      ],
+      "three": [
+        -0.105,
+        0.26,
+        0
+      ]
+    },
+    "left_ankle": {
+      "sculta": [
+        -0.105,
+        0,
+        0.095
+      ],
+      "three": [
+        -0.105,
+        0.095,
+        0
+      ]
+    },
+    "right_hip": {
+      "sculta": [
+        0.095,
+        0,
+        0.425
+      ],
+      "three": [
+        0.095,
+        0.425,
+        0
+      ]
+    },
+    "right_knee": {
+      "sculta": [
+        0.105,
+        0,
+        0.26
+      ],
+      "three": [
+        0.105,
+        0.26,
+        0
+      ]
+    },
+    "right_ankle": {
+      "sculta": [
+        0.105,
+        0,
+        0.095
+      ],
+      "three": [
+        0.105,
+        0.095,
+        0
+      ]
+    }
+  },
+  "partToJoint": {
+    "hips_part": "hips",
+    "torso_part": "chest",
+    "belly_patch": "chest",
+    "collar_ring": "chest",
+    "btn_top": "chest",
+    "btn_mid": "chest",
+    "head_main": "head",
+    "snout_part": "head",
+    "nose_gloss": "head",
+    "eye_left_gloss": "head",
+    "eye_right_gloss": "head",
+    "blush_left": "head",
+    "blush_right": "head",
+    "ear_left": "head",
+    "ear_right": "head",
+    "ear_inner_left": "head",
+    "ear_inner_right": "head",
+    "beret_hat": "head",
+    "beret_pom": "head",
+    "left_upper_arm": "left_shoulder",
+    "left_forearm": "left_elbow",
+    "left_hand": "left_wrist",
+    "right_upper_arm": "right_shoulder",
+    "right_forearm": "right_elbow",
+    "right_hand": "right_wrist",
+    "left_thigh": "left_hip",
+    "left_shin": "left_knee",
+    "left_foot": "left_ankle",
+    "right_thigh": "right_hip",
+    "right_shin": "right_knee",
+    "right_foot": "right_ankle"
+  },
+  "exportedAt": "2026-12-15T08:25:24.349Z",
+  "watertight": true,
+  "outputs": {
+    "glb": "public/model-sculta.glb",
+    "previewPng": "sculta/preview.png",
+    "blueprintSvg": "sculta/blueprint.svg"
+  }
+}
