@@ -16,9 +16,9 @@ description: 使用 Sculta-Pipe 0.4.7 构建严格水密（WT=ok NM=0 B=0）、�
 3. **多部件分色导出（极关键）**：
    - `--scene` 会自动导出**所有非下划线顶层变量**，每个部件独立保留 `| mat("mat_name", color=(r,g,b), roughness=..., metallic=...)`。
    - **严禁**把整只角色/生物用 `union([...]) | color(...)` 合并成一个单色整体！必须按解剖/视觉层次拆分为多个命名部件（通常 6~25 个部件）并配置丰富的多层配色与质感反差（如暗色高光眼 `roughness=0.08` + 金属金饰 `metallic=0.6` + 渐变暖色羽毛/绒面）。
-4. **`mirror("x")` 的正确用法**：
-   - Sculta 中 `m | mirror("x")` 会**同时保留原件和镜像件并合并为对称双侧**！因此正确写法是 `_wing_l = ...; wings = _wing_l | mirror("x") | mat(...)`；不要同时导出 `wing_l` 和 `wing_l | mirror("x")` 造成重叠。
-   - 若需要左右拆分为独立绑骨节点，用函数 `def make_wing(s=1) = ...` 分别生成 `left_wing = make_wing(-1)` 和 `right_wing = make_wing(1)`。
+4. **对称部件与可动肢体的关键区别**：
+   - **可动左右肢体（双臂、双翅、双耳、双腿、双脚）严禁使用 `mirror("x")` 合并！** 因为 `mirror("x")` 会把左右两侧合并成同一个网格，导致 Three.js 无法独立扇翅、挥手、竖耳或迈腿。正确写法是用参数化函数分别导出左右独立节点：`def make_wing(s=1) = ...`，然后 `left_wing = make_wing(-1) | mat(...)`、`right_wing = make_wing(1) | mat(...)`。
+   - 仅静态纯装饰对称件才可使用 `_half | mirror("x")`（且原件必须加 `_` 前缀防重叠）。
 5. **实例唯一命名**：同一原型多次 `inst()` 时**必须**显式传入唯一 `name="..."`。
 
 ## 2. 造形质量红线与高阶雕刻范式
@@ -37,9 +37,14 @@ description: 使用 Sculta-Pipe 0.4.7 构建严格水密（WT=ok NM=0 B=0）、�
 
 1. **坐标系**：Z-up，单位米（`units("m")`），**正面朝向 `-Y`**（导出 glTF 到 Three.js 后自动成为 Y-up、正面朝 `+Z`）。
 2. **强制落地 `z = 0`**：模型最低点（双脚、爪、底座或栖木）**必须严格贴齐 `z = 0`**（允许误差 `±0.01m`），严禁整体悬空！如是展翅飞禽/神兽，可让双爪稳立于 `z = 0` 或设计雅致的云纹/岩石底座贴齐 `z = 0` 并与双爪紧密衔接。
-3. **人形角色 15 关节可绑骨规范**（仅当需求为人形/Q版角色时适用）：
-   - 采用对称 A-Pose，通过 `| group("char/<part>")` 分组并在文件头写明 15 个 `# @joint <name> <x> <y> <z>` 与 `# @bind <part> <joint>` 注释，肩/肘/髋/膝预置过渡球。
-   - 非人形生物（如凤凰、飞龙、建筑、载具、道具）无需强套人形 15 关节，优先保证**轮廓辨识度、多部件分色与无间隙结构完整性**。
+3. **通用动作绑骨契约（人形、动物、飞禽均必须配置）**：
+   - 支持 18 个标准关节名：`hips`、`chest`、`head`、`left_ear`、`right_ear`、`left_shoulder`、`left_elbow`、`left_wrist`、`right_shoulder`、`right_elbow`、`right_wrist`、`left_hip`、`left_knee`、`left_ankle`、`right_hip`、`right_knee`、`right_ankle`、`tail`。
+   - **所有角色与生物模型（包括人形、小兔子、凤凰、飞龙等）都必须在文件顶部写明实际用到的 `# @joint <name> <x> <y> <z>`（Sculta Z-up 轴心坐标）和每个导出部件的 `# @bind <part_name> <joint_name>`**：
+     - 头部及其所有五官/装饰（`head`、`neck`、`beak`、`eyes`、`crown`、`crest`、`snout`、`nose`、`hat`）**必须全部 `# @bind` 到 `head`**（或同在 `group("char/head")`），严禁遗漏导致动作时五官与头分离！
+     - 左右耳朵（如小兔子竖耳）分别导出 `left_ear` / `right_ear` 并 `# @bind` 到 `left_ear` / `right_ear`，关节轴心放在耳根处。
+     - 左右翅膀或手臂分别导出 `left_wing` / `right_wing`（或 `left_upper_arm` / `right_upper_arm`）并 `# @bind` 到 `left_shoulder` / `right_shoulder`，关节轴心放在翼根/肩部贴近躯干处。
+     - 尾羽/尾巴导出后 `# @bind` 到 `tail`，关节轴心放在尾根贴近躯干处。
+     - 人形角色保持标准对称 A-Pose，肩/肘/髋/膝预置过渡球。
 
 ## 4. 强制四视图自检与纠偏闭环（不可跳过、不可带病交卷）
 

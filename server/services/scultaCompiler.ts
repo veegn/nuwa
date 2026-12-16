@@ -180,6 +180,8 @@ function analyzeGeometryQuality(
   scultaSource: string,
   output: string,
   checkedParts: number,
+  jointCount: number,
+  bindCount: number,
 ): ScultaQualityReport {
   const bounds = parseSceneBounds(output);
   const warnings: string[] = [];
@@ -228,6 +230,12 @@ function analyzeGeometryQuality(
     const msg = `Detected degenerate primitive-sphere stacking (${sphereCount} sphere() calls and 0 sculpted curves/surfaces). Use revolve(), bezier()+sweep(), tube(), cone(), and extrude2d() for smooth organic silhouettes.`;
     warnings.push(msg);
     severeWarnings.push(msg);
+  }
+
+  if (checkedParts >= 4 && (jointCount === 0 || bindCount === 0)) {
+    warnings.push(
+      `No rig metadata found (joints=${jointCount}, binds=${bindCount}). Add # @joint <name> <x> <y> <z> and # @bind <part> <joint> headers (e.g., hips, chest, head, left_shoulder/right_shoulder, left_ear/right_ear, tail, left_hip/right_hip) and keep left/right movable limbs or wings as separate parts (do NOT merge movable wings/arms/ears/legs with mirror("x")) so WebGL actions animate cleanly.`,
+    );
   }
 
   return {
@@ -386,7 +394,10 @@ export async function compileScultaInJobDir(options: {
 
   const combined = [proc.stdout, proc.stderr].filter(Boolean).join("\n");
   const watertight = parseWatertightOutput(combined);
-  const quality = analyzeGeometryQuality(scultaSource, combined, watertight.checkedParts);
+  const rigMeta = parseRigMetadata(scultaSource, jobName);
+  const jointCount = Object.keys(rigMeta.joints).length;
+  const bindCount = Object.keys(rigMeta.partToJoint).length;
+  const quality = analyzeGeometryQuality(scultaSource, combined, watertight.checkedParts, jointCount, bindCount);
 
   const outputsReady =
     fs.existsSync(glbPath) &&
@@ -398,7 +409,6 @@ export async function compileScultaInJobDir(options: {
 
   const ok = proc.code === 0 && watertight.allWatertight && outputsReady;
 
-  const rigMeta = parseRigMetadata(scultaSource, jobName);
   rigMeta.watertight = ok;
   fs.writeFileSync(rigPath, `${JSON.stringify(rigMeta, null, 2)}\n`, "utf8");
 
@@ -406,7 +416,7 @@ export async function compileScultaInJobDir(options: {
     ok,
     exitCode: proc.code,
     elapsedMs,
-    jointCount: Object.keys(rigMeta.joints).length,
+    jointCount,
     watertight,
     quality,
     files: {

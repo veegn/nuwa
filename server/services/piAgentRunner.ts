@@ -34,23 +34,37 @@ export interface PiAgentRunResult {
 }
 
 const VERIFIED_SCULTA_MINI_EXAMPLE = `
-# Verified Sculta-Pipe 0.4.7 Multi-Part Organic Sculpting Idioms (compiles cleanly with --scene --strict):
+# Verified Sculta-Pipe 0.4.7 Multi-Part Organic & Rigged Sculpting Idioms (compiles cleanly with --scene --strict):
+# === Joint & Part Binding Contract (REQUIRED for animated characters, birds, and animals!) ===
+# @joint hips 0.00 0.00 0.34
+# @joint chest 0.00 0.00 0.54
+# @joint head 0.00 -0.14 0.86
+# @joint left_shoulder -0.12 0.00 0.60
+# @joint right_shoulder 0.12 0.00 0.60
+# @joint tail 0.00 0.14 0.44
+# @bind perch_base hips
+# @bind body chest
+# @bind neck head
+# @bind head_main head
+# @bind beak head
+# @bind left_wing left_shoulder
+# @bind right_wing right_shoulder
+# @bind tail_center tail
 units("m")
 # 1. Smooth sculpted torso via revolve() (r=0 at top & bottom to cap cleanly)
 body = revolve([(0, 0.25), (0.14, 0.35), (0.18, 0.55), (0.12, 0.72), (0, 0.78)], segs=36) | scale(0.85, 1.35, 1.0) | smooth(45) | mat("crimson_body", color=(0.82, 0.16, 0.12), roughness=0.45)
-# 2. Curved neck via bezier() + tube() embedded deeply into torso & head
+# 2. Curved neck + head + beak (all bound to head so facial features never detach!)
 _neck_path = bezier([(0, -0.10, 0.68), (0, -0.22, 0.85), (0, -0.18, 1.02), (0, -0.24, 1.12)], segs=24)
 neck = tube(_neck_path, r=0.055) | smooth(45) | mat("flame_orange", color=(0.94, 0.42, 0.14), roughness=0.45)
-# 3. Tapered flowing feather/wing via bezier() + sweep(profile2d, path3d, scale_end=0.15)
-_feather_prof = [(-0.045, 0), (0, 0.015), (0.045, 0), (0, -0.015)]
-_tail_path = bezier([(0, 0.12, 0.45), (0, 0.42, 0.35), (0, 0.62, 0.14), (0, 0.75, 0.04)], segs=24)
-tail_center = sweep(_feather_prof, _tail_path, scale_end=0.15) | smooth(45) | mat("gold_plume", color=(0.98, 0.74, 0.18), metallic=0.35, roughness=0.30)
-# 4. Symmetric pair via _half | mirror("x") (IMPORTANT: mirror("x") keeps BOTH left & right sides together!)
-_wing_path = bezier([(-0.08, 0.0, 0.58), (-0.36, 0.04, 0.86), (-0.68, 0.08, 1.12), (-0.88, 0.04, 1.24)], segs=24)
-_wing_half = sweep([(-0.09, 0), (0, 0.025), (0.09, 0), (0, -0.025)], _wing_path, scale_end=0.18) | smooth(45)
-wings_primary = _wing_half | mirror("x") | mat("flame_wing", color=(0.96, 0.36, 0.12), roughness=0.40)
-# 5. Beak/claws via cone() pointing toward -Y (front), and grounded base strictly at z = 0
-beak = cone(0.038, 0.004, 0.11, segs=20) | rot(95, 0, 0) | move(0, -0.28, 1.12) | smooth(40) | mat("gold_beak", color=(0.98, 0.76, 0.22), metallic=0.4, roughness=0.28)
+head_main = sphere(0.085, segs=28, rings=20) | move(0, -0.24, 1.14) | smooth(45) | mat("gold_head", color=(0.96, 0.68, 0.18), roughness=0.4)
+beak = cone(0.038, 0.004, 0.11, segs=20) | rot(95, 0, 0) | move(0, -0.32, 1.13) | smooth(40) | mat("gold_beak", color=(0.98, 0.76, 0.22), metallic=0.4, roughness=0.28)
+# 3. Separable left & right movable wings via helper def(s=1) (NEVER merge movable wings/arms/ears/legs with mirror("x")!)
+def make_wing(s=1) = sweep([(-0.09, 0), (0, 0.025), (0.09, 0), (0, -0.025)], bezier([(s*0.10, 0.0, 0.60), (s*0.38, 0.04, 0.86), (s*0.68, 0.08, 1.12), (s*0.88, 0.04, 1.24)], segs=20), scale_end=0.18) | smooth(45)
+left_wing = make_wing(-1) | mat("flame_wing", color=(0.96, 0.36, 0.12), roughness=0.40)
+right_wing = make_wing(1) | mat("flame_wing", color=(0.96, 0.36, 0.12), roughness=0.40)
+# 4. Flowing tail plume bound to tail joint
+tail_center = sweep([(-0.045, 0), (0, 0.015), (0.045, 0), (0, -0.015)], bezier([(0, 0.12, 0.45), (0, 0.42, 0.35), (0, 0.62, 0.14), (0, 0.75, 0.04)], segs=24), scale_end=0.15) | smooth(45) | mat("gold_plume", color=(0.98, 0.74, 0.18), metallic=0.35, roughness=0.30)
+# 5. Grounded base strictly at z = 0
 perch_base = cyl(0.24, 0.08, segs=36) | bevel("top_rim", 0.02, segs=3) | align_z0(0.0) | smooth(40) | mat("obsidian_base", color=(0.16, 0.17, 0.22), roughness=0.65)
 `.trim();
 
@@ -321,7 +335,7 @@ export async function runSandboxedPiModelingAgent(
       "Job Execution Protocol:",
       "1. Author a rich, multi-part, multi-material `source.sculta` using sculpted curves/surfaces (`revolve`, `bezier + sweep`, `tube`, `cone`, `extrude2d`, `_half | mirror(\"x\")`, distinct `| mat(...)` materials). NEVER degrade into disconnected floating spheres or a single monochrome `union([...])`.",
       "2. Ensure every adjacent part overlaps/embeds cleanly (zero floating gaps), faces `-Y`, and rests firmly on `z = 0` (either feet/claws at `z = 0` or a sculpted base/perch aligned via `align_z0(0.0)`).",
-      "3. For humanoid characters, include `# @joint` and `# @bind` annotations and `group(\"char/...\")`. For non-humanoid creatures/props (birds, phoenix, dragons, buildings, vehicles), prioritize iconic silhouette, layered sculpted parts, and multi-material richness.",
+      "3. ALWAYS include `# @joint <name> <x> <y> <z>` and `# @bind <part> <joint>` headers for animated characters, birds, and animals using standard joint names (`hips`, `chest`, `head`, `left_ear`, `right_ear`, `left_shoulder`, `left_elbow`, `left_wrist`, `right_shoulder`, `right_elbow`, `right_wrist`, `left_hip`, `left_knee`, `left_ankle`, `right_hip`, `right_knee`, `right_ankle`, `tail`). Keep ALL facial parts (`head`, `neck`, `beak`, `eyes`, `crown`, `crest`, `snout`, `nose`, `hat`) bound to `head`, and keep left/right movable wings/arms/ears/legs as SEPARATE named parts (`def make_part(s=1)`) — NEVER merge movable limbs with `mirror(\"x\")`!",
       "4. Call `sculta_build_and_qa` to compile `model.glb`, `preview.png`, `blueprint.svg`, and `rig.json`.",
       "5. Call `read` on `preview.png` to visually inspect all 4 views (Front, Right, Top, ISO). If ANY part is floating, disconnected, misaligned, monochrome, or looks like primitive spheres, you MUST edit `source.sculta`, re-run `sculta_build_and_qa`, and re-read `preview.png` until every flaw is fixed.",
       "6. End your final response with `QA_VERDICT: PASS` ONLY after the latest `preview.png` visually passes all checks.",
