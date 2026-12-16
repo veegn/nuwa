@@ -1,83 +1,116 @@
-# Nuwa Pi 3D Agent — Web SaaS 部署与第三方接入指南
+# Nuwa Pi 3D Agent — Web SaaS 部署与接入指南
 
-本文档说明如何将本仓库从「本地 CLI / Vite 开发模式」部署为面向第三方客户与外部系统的 **多租户 Web SaaS 服务**。
+本文档说明如何以 **原生 Node.js** 或 **Docker / Docker Compose** 两种方式将本项目部署为面向第三方使用的多租户 Web SaaS 服务，并配置自定义 LLM 端点、API Key 与模型。
 
 ---
 
-## 1. SaaS 总体架构
+## 1. SaaS 架构概览
 
 ```mermaid
 flowchart LR
-    Client["第三方业务系统 / Web 浏览器"] -->|HTTPS + X-API-Key| Proxy["Nginx / Cloud LB<br/>(SSE 无缓冲透传)"]
-    Proxy --> Server["Nuwa SaaS Web Server<br/>(Node.js :8080)"]
+    Client["第三方业务系统 / Web 浏览器"] -->|HTTP + X-API-Key| Server["Nuwa Web SaaS Server (:8080)"]
 
-    subgraph Runtime["Single Container / Pod Runtime"]
-        Server --> Static["Vite Web 3D Studio<br/>(dist/ 静态前端)"]
-        Server --> Auth["多租户 API Key 鉴权<br/>+ 滑动窗口限流"]
-        Auth --> Queue["并发受控任务队列<br/>(MAX_CONCURRENT_JOBS)"]
-        Queue --> Pi["Headless Pi Agent SDK<br/>(无 bash 沙箱，仅 read/write/edit/sculta)"]
+    subgraph Runtime["Docker 容器 / 原生 Node.js 进程"]
+        Server --> Static["Web 3D Studio 前端 (dist/)"]
+        Server --> Auth["多租户 API Key 鉴权 + 限流"]
+        Auth --> Queue["并发受控任务队列 (MAX_CONCURRENT_JOBS)"]
+        Queue --> Pi["Headless Pi Agent SDK<br/>(无 bash 沙箱，支持自定义 LLM 端点/模型)"]
         Queue --> Sculta["外部独立 CLI: sculta-3d<br/>(GPL-3.0 进程隔离)"]
-        Queue --> Remotion["Remotion + Chromium + FFmpeg<br/>(按任务动态 props 渲染 MP4/封面)"]
+        Queue --> Remotion["Remotion + Chromium + FFmpeg<br/>(1080p MP4 / 16:9 & 9:16 封面)"]
     end
 
     Queue --> Storage["租户隔离存储<br/>data/tenants/<tenantId>/jobs/<jobId>/"]
-    Queue -.->|可选回调 + SSRF 校验| Webhook["第三方 Webhook"]
+    Queue -.->|可选 Webhook + SSRF 校验| Webhook["第三方回调服务"]
 ```
-
-### 核心 SaaS 工程改造亮点
-1. **安全沙箱化的 Headless Pi 执行（`server/services/piAgentRunner.ts`）**
-   - 第三方用户输入通过 `@mariozechner/pi-coding-agent` 的 `createAgentSession()` 在独立任务目录运行。
-   - **严格禁用原始 `bash` 工具**，工具白名单仅开放 `read` / `write` / `edit` 与任务目录锁定的 `sculta_build_and_qa`，杜绝 Prompt Injection 引发的远程命令执行风险。
-2. **多租户隔离与限流（`server/auth.ts`、`server/services/jobManager.ts`）**
-   - 通过环境变量 `SAAS_API_KEYS="tenantA:sk_a,tenantB:sk_b"` 将不同 API Key 映射到独立 `tenantId`。
-   - 资产目录严格按 `data/tenants/<tenantId>/jobs/<jobId>/` 物理隔离，跨租户访问直接返回 `404`。
-   - 支持每租户每分钟请求限流（`RATE_LIMIT_RPM`）及 Webhook SSRF 校验（禁止回调内网/回环地址）。
-3. **GPL-3.0 合规边界保持**
-   - `sculta-3d` 在 Docker 镜像中作为独立全局 CLI 安装（`npm i -g sculta-3d`），仅通过子进程 CLI 调用输出 `.glb` / `.png` / `.svg` 静态资产，与闭源 SaaS 前后端代码零耦合。
-4. **前端 SaaS 工作台与动态资产热加载**
-   - Web 端集成可折叠「新建 3D 任务 / API」抽屉，支持自然语言生成、Sculta 代码直编、SSE 实时进度、一键热切换 Three.js 场景、导出 GLB/SVG/PNG 与异步触发 1080p 视频渲染。
 
 ---
 
-## 2. 第三方 REST & SSE API 参考
+## 2. LLM 端点、API Key 与模型配置（纯 `.env` 环境变量）
 
-当服务端配置了 `SAAS_API_KEYS` 时，所有 `/api/v1/jobs/*` 请求需携带 `X-API-Key: <key>` 或 `Authorization: Bearer <key>`（SSE `EventSource` 支持 `?apiKey=<key>`）。
+服务端启动时会自动加载根目录 `.env`（原生部署与 Docker Compose 通用），由 [server/services/llmConfig.ts](../server/services/llmConfig.ts) 解析并注入 Pi 的 `AuthStorage` 与 `ModelRegistry`，无需手动编写 `models.json`。
 
-### 2.1 健康检查与能力探测
+### 场景 A：自定义端点（OpenAI 兼容网关 / OneAPI / NewAPI / vLLM / 代理地址）
+```env
+ENABLE_PI_AGENT=true
+LLM_PROVIDER=custom
+LLM_API_PROTOCOL=openai-completions
+LLM_BASE_URL=https://your-gateway.example.com/v1
+LLM_API_KEY=sk-your-llm-key
+LLM_MODEL=gpt-4o
+```
+- `LLM_API_PROTOCOL` 支持：`openai-completions`（默认）、`openai-responses`、`anthropic-messages`、`google-generative-ai`。
+- 自定义注册的模型默认启用 `input: ["text", "image"]`，可直接支持四视图 `preview.png` 的多模态 Visual Self-QA 闭环（请确保所用模型具备视觉读图能力）。
+- 可选参数：`LLM_CONTEXT_WINDOW`（默认 `128000`）、`LLM_MAX_TOKENS`（默认 `16384`）、`LLM_REASONING=true|false`、`LLM_THINKING_LEVEL=off|minimal|low|medium|high`。
+
+### 场景 B：官方厂商直连（不设置 `LLM_BASE_URL`）
+```env
+ENABLE_PI_AGENT=true
+ANTHROPIC_API_KEY=sk-ant-...
+LLM_MODEL=anthropic/claude-sonnet-4-5
+```
+或使用 Gemini / OpenAI / OpenRouter：
+```env
+GEMINI_API_KEY=AIza...
+LLM_MODEL=google/gemini-2.5-pro
+```
+也可以仅替换官方厂商的代理地址（例如保留 `LLM_PROVIDER=anthropic` 并设置 `LLM_BASE_URL=https://your-anthropic-proxy.example.com` + `LLM_API_KEY=...`）。
+
+### 启动后校验 LLM 状态
 ```bash
 curl http://localhost:8080/api/health
-curl http://localhost:8080/api/v1/meta
 ```
+返回 JSON 中的 `llm` 字段会显示当前生效的 `configured`、`provider`、`modelId`、`baseUrl`、`protocol` 与 `supportsVision`（不会泄露 API Key）。
 
-### 2.2 提交 3D 生成任务（三种模式）
+---
 
-**模式 A：自然语言 AI 生成（需配置 `ANTHROPIC_API_KEY` / `GEMINI_API_KEY` / `OPENAI_API_KEY`）**
+## 3. 两种部署方式
+
+### 方式一：原生 Node.js 部署
+前置要求：Node.js `>= 22`、`ffmpeg` / `ffprobe`、本机 Chrome / Chromium（用于 1080p 视频渲染），可选全局安装 `npm i -g sculta-3d@0.4.7` 加速编译。
+
 ```bash
+cp .env.example .env
+# 按需编辑 .env 中的 SAAS_API_KEYS 以及 LLM_BASE_URL / LLM_API_KEY / LLM_MODEL
+
+npm ci
+npm run build
+npm run audio:synth
+npm run start
+```
+服务默认监听 `http://0.0.0.0:8080`（自动加载根目录 `.env`），访问首页即可打开 Web 3D Studio。
+
+### 方式二：Docker / Docker Compose 部署（推荐）
+[Dockerfile](../Dockerfile) 已内置多阶段构建、Node 22、Chromium、FFmpeg、中文字体与独立 `sculta-3d` CLI，并以非 root 用户运行。
+
+```bash
+cp .env.example .env
+# 编辑 .env 配置 SAAS_API_KEYS 和 LLM 参数
+
+docker compose up -d --build
+```
+- 持久化数据卷：`nuwa_data` 挂载至 `/var/lib/nuwa/data`。
+- 共享内存：`shm_size: "1gb"` 确保 Chromium / WebGL 渲染稳定。
+- 健康检查：`GET /api/health`。
+- 如前侧已有宿主机反向代理（如 Nginx / Caddy / Cloudflare），请在 `/api/v1/jobs/*/events` 路由关闭代理缓冲（`proxy_buffering off`）以保证 SSE 实时推送。
+
+---
+
+## 4. 第三方 REST & SSE API 快速接入
+
+配置 `SAAS_API_KEYS` 后，所有 `/api/v1/jobs/*` 请求均需携带 `X-API-Key: <key>` 或 `Authorization: Bearer <key>`（SSE `EventSource` 可通过 `?apiKey=<key>` 传参）。
+
+```bash
+# 1. 提交自然语言 AI 建模任务（由沙箱化 Pi Agent 执行）
 curl -X POST http://localhost:8080/api/v1/jobs/generate \
   -H "Content-Type: application/json" \
   -H "X-API-Key: sk_live_acme_replace_me" \
   -d '{
     "name": "cyber-fox-mascot",
     "prompt": "生成一个戴护目镜的 Q 版毛绒小狐狸，标准 A-Pose，15 关节可绑骨",
-    "preset": "plush",
-    "webhookUrl": "https://api.partner.com/webhooks/nuwa"
+    "preset": "plush"
   }'
-```
 
-**模式 B：Sculta-Pipe 脚本直编（无需 LLM Key，~200ms 级出图）**
-```bash
-curl -X POST http://localhost:8080/api/v1/jobs/generate \
-  -H "Content-Type: application/json" \
-  -H "X-API-Key: sk_live_acme_replace_me" \
-  -d '{
-    "name": "custom-flange",
-    "scultaSource": "units(\"m\")\npart = box(0.3, 0.3, 0.1) | bevel(\"vertical\", 0.04, segs=3) | align_z0(0.0)",
-    "preset": "blueprint"
-  }'
-```
-
-**模式 C：基于内置模板快速构建**
-```bash
+# 2. 提交 Sculta-Pipe 源码直编任务（无需 LLM Key，~200ms 级出图）
 curl -X POST http://localhost:8080/api/v1/jobs/generate \
   -H "Content-Type: application/json" \
   -H "X-API-Key: sk_live_acme_replace_me" \
@@ -86,64 +119,16 @@ curl -X POST http://localhost:8080/api/v1/jobs/generate \
     "templateId": "plush-doll",
     "preset": "plush"
   }'
-```
 
-### 2.3 监听 SSE 实时进度与拉取产物
-```bash
-# 实时 SSE 进度流
+# 3. 订阅 SSE 实时进度
 curl -N "http://localhost:8080/api/v1/jobs/<jobId>/events" \
   -H "X-API-Key: sk_live_acme_replace_me"
 
-# 查询任务状态与产物链接
-curl "http://localhost:8080/api/v1/jobs/<jobId>" \
-  -H "X-API-Key: sk_live_acme_replace_me"
-
-# 下载产物（支持 model.glb / preview.png / blueprint.svg / rig.json / source.sculta / video.mp4 / cover-16x9.png）
+# 4. 下载产物（model.glb / preview.png / blueprint.svg / rig.json / source.sculta / video.mp4 / cover-16x9.png）
 curl -o model.glb "http://localhost:8080/api/v1/jobs/<jobId>/artifacts/model.glb" \
   -H "X-API-Key: sk_live_acme_replace_me"
 
-# 异步触发该任务的 1080p Remotion 知识视频 + 16:9/9:16 封面渲染
+# 5. 异步渲染该任务的 1080p 视频与 16:9 / 9:16 封面
 curl -X POST "http://localhost:8080/api/v1/jobs/<jobId>/render-video" \
   -H "X-API-Key: sk_live_acme_replace_me"
 ```
-
----
-
-## 3. 部署方式
-
-### 方式一：本地 / 单机生产模式（Node.js）
-```bash
-cp .env.example .env
-# 编辑 .env 配置 SAAS_API_KEYS 与大模型 API Key
-npm ci
-npm run build
-npm run audio:synth
-npm run start
-```
-默认监听 `http://0.0.0.0:8080`，同时提供 Web Studio 界面与 `/api/v1/*` API。
-
-### 方式二：Docker Compose（推荐中小规模独立部署）
-```bash
-cp .env.example .env
-# 基础部署（直接暴露 8080）
-docker compose up -d --build
-
-# 含生产 Nginx 反向代理（自动处理 SSE 无缓冲与静态缓存，暴露 80）
-docker compose --profile proxy up -d --build
-```
-> **注意**：`docker-compose.yml` 已配置 `shm_size: "1gb"`，确保 Chromium/Remotion WebGL 渲染不因 `/dev/shm` 默认 64MB 而崩溃。
-
-### 方式三：Kubernetes / 云原生集群部署
-参考 [deploy/k8s-deployment.yaml](../deploy/k8s-deployment.yaml)：
-1. 构建并推送镜像：`docker build -t ghcr.io/your-org/nuwa-pi-3d-saas:latest .`
-2. 修改 Secret 中的 `SAAS_API_KEYS` 与大模型 Key，执行 `kubectl apply -f deploy/k8s-deployment.yaml`。
-3. 集群已预置 `/api/health` 的 `readinessProbe` / `livenessProbe`、1Gi `emptyDir` `/dev/shm` 与 HPA 自动扩缩容。
-
----
-
-## 4. 水平扩展与生产演进建议
-
-当前版本使用本地持久化卷（`DATA_DIR`）+ 进程内任务队列，可零依赖单容器跑通完整 SaaS 服务。当多副本（`replicas > 1`）高并发部署时，建议按以下顺序平滑升级：
-1. **共享对象存储**：将 `data/tenants/...` 产物上传至 S3 / Cloudflare R2 / OSS，并返回带 TTL 的预签名 URL（Presigned URL）给前端与第三方。
-2. **分布式队列与状态**：将 `SaasJobManager` 内存队列替换为 Redis + BullMQ，拆分 **API 网关 Pod（轻 CPU）** 与 **3D/Remotion 渲染 Worker Pod（高 CPU / 可选 GPU）**。
-3. **计费与配额**：基于 `tenantId` 接入使用量计量（按建模次数、LLM Token 消耗与 1080p 视频渲染时长计费）。

@@ -1,8 +1,29 @@
+import fs from "node:fs";
 import path from "node:path";
 
 export interface TenantApiKey {
   tenantId: string;
   key: string;
+}
+
+export type LlmApiProtocol =
+  | "openai-completions"
+  | "openai-responses"
+  | "anthropic-messages"
+  | "google-generative-ai";
+
+export type LlmThinkingLevel = "off" | "minimal" | "low" | "medium" | "high";
+
+export interface LlmConfig {
+  provider: string | undefined;
+  apiProtocol: LlmApiProtocol;
+  baseUrl: string | undefined;
+  apiKey: string | undefined;
+  model: string | undefined;
+  contextWindow: number;
+  maxTokens: number;
+  reasoning: boolean;
+  thinkingLevel: LlmThinkingLevel | undefined;
 }
 
 export interface SaasConfig {
@@ -21,9 +42,36 @@ export interface SaasConfig {
   jobTimeoutMs: number;
   maxRequestBodyBytes: number;
   enablePiAgent: boolean;
-  piModel: string | undefined;
+  llm: LlmConfig;
   scultaBin: string;
   browserExecutable: string | undefined;
+}
+
+/**
+ * Lightweight zero-dependency `.env` loader for native Node.js deployment.
+ * Existing process.env values always take precedence over `.env`.
+ */
+export function loadDotEnvIfPresent(cwd = process.cwd()): void {
+  const envPath = path.resolve(cwd, ".env");
+  if (!fs.existsSync(envPath)) return;
+
+  const raw = fs.readFileSync(envPath, "utf8");
+  for (const line of raw.split(/\r?\n/)) {
+    const trimmed = line.trim();
+    if (!trimmed || trimmed.startsWith("#")) continue;
+    const eqIdx = trimmed.indexOf("=");
+    if (eqIdx <= 0) continue;
+    const key = trimmed.slice(0, eqIdx).trim();
+    if (!key || process.env[key] !== undefined) continue;
+    let val = trimmed.slice(eqIdx + 1).trim();
+    if (
+      (val.startsWith('"') && val.endsWith('"')) ||
+      (val.startsWith("'") && val.endsWith("'"))
+    ) {
+      val = val.slice(1, -1);
+    }
+    process.env[key] = val;
+  }
 }
 
 function parseApiKeys(raw: string | undefined): TenantApiKey[] {
@@ -44,12 +92,54 @@ function parseApiKeys(raw: string | undefined): TenantApiKey[] {
   return entries;
 }
 
-export function loadConfig(cwd = process.cwd()): SaasConfig {
+function parseApiProtocol(raw: string | undefined): LlmApiProtocol {
+  const normalized = (raw || "").trim().toLowerCase();
+  if (
+    normalized === "openai-completions" ||
+    normalized === "openai-responses" ||
+    normalized === "anthropic-messages" ||
+    normalized === "google-generative-ai"
+  ) {
+    return normalized;
+  }
+  return "openai-completions";
+}
+
+function parseThinkingLevel(raw: string | undefined): LlmThinkingLevel | undefined {
+  const normalized = (raw || "").trim().toLowerCase();
+  if (
+    normalized === "off" ||
+    normalized === "minimal" ||
+    normalized === "low" ||
+    normalized === "medium" ||
+    normalized === "high"
+  ) {
+    return normalized;
+  }
+  return undefined;
+}
+
+export function loadConfig(cwd = process.cwd(), options?: { skipDotEnv?: boolean }): SaasConfig {
+  if (!options?.skipDotEnv) {
+    loadDotEnvIfPresent(cwd);
+  }
+
   const port = Number(process.env.PORT || 8080);
   const host = process.env.HOST || "0.0.0.0";
   const apiKeys = parseApiKeys(process.env.SAAS_API_KEYS);
   const corsRaw = (process.env.CORS_ORIGINS || "*").trim();
-  const corsOrigins = corsRaw === "*" ? ["*"] : corsRaw.split(",").map((s) => s.trim()).filter(Boolean);
+  const corsOrigins =
+    corsRaw === "*"
+      ? ["*"]
+      : corsRaw
+          .split(",")
+          .map((s) => s.trim())
+          .filter(Boolean);
+
+  const rawModel = (process.env.LLM_MODEL || process.env.PI_MODEL || "").trim() || undefined;
+  const rawBaseUrl = (process.env.LLM_BASE_URL || "").trim().replace(/\/+$/, "") || undefined;
+  const rawApiKey = (process.env.LLM_API_KEY || "").trim() || undefined;
+  const rawProvider = (process.env.LLM_PROVIDER || "").trim() || undefined;
 
   return {
     port,
@@ -67,7 +157,17 @@ export function loadConfig(cwd = process.cwd()): SaasConfig {
     jobTimeoutMs: Math.max(10000, Number(process.env.JOB_TIMEOUT_MS || 180000)),
     maxRequestBodyBytes: Math.max(32 * 1024, Number(process.env.MAX_BODY_BYTES || 512 * 1024)),
     enablePiAgent: process.env.ENABLE_PI_AGENT !== "false",
-    piModel: process.env.PI_MODEL || undefined,
+    llm: {
+      provider: rawProvider,
+      apiProtocol: parseApiProtocol(process.env.LLM_API_PROTOCOL),
+      baseUrl: rawBaseUrl,
+      apiKey: rawApiKey,
+      model: rawModel,
+      contextWindow: Math.max(4096, Number(process.env.LLM_CONTEXT_WINDOW || 128000)),
+      maxTokens: Math.max(512, Number(process.env.LLM_MAX_TOKENS || 16384)),
+      reasoning: process.env.LLM_REASONING === "true",
+      thinkingLevel: parseThinkingLevel(process.env.LLM_THINKING_LEVEL),
+    },
     scultaBin: process.env.SCULTA_BIN || "sculta-3d",
     browserExecutable: process.env.REMOTION_BROWSER_EXECUTABLE || process.env.CHROME_PATH || undefined,
   };

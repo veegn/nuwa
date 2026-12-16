@@ -17,6 +17,7 @@ import os from "node:os";
 import path from "node:path";
 import { createSaasServer } from "../dist-server/index.js";
 import { loadConfig } from "../dist-server/config.js";
+import { resolveLlmRuntime } from "../dist-server/services/llmConfig.js";
 
 async function waitForJobDone(baseUrl, jobId, apiKey, timeoutMs = 30000) {
   const deadline = Date.now() + timeoutMs;
@@ -39,7 +40,7 @@ async function main() {
   const port = 18080 + Math.floor(Math.random() * 1000);
   const baseUrl = `http://127.0.0.1:${port}`;
 
-  const config = loadConfig(process.cwd());
+  const config = loadConfig(process.cwd(), { skipDotEnv: true });
   config.port = port;
   config.host = "127.0.0.1";
   config.dataDir = tmpDataDir;
@@ -49,17 +50,61 @@ async function main() {
   ];
   config.authRequired = true;
   config.rateLimitRpm = 60;
+  config.llm = {
+    provider: "custom",
+    apiProtocol: "openai-completions",
+    baseUrl: "https://gateway.example.com/v1",
+    apiKey: "sk-test-secret-never-leak",
+    model: "gpt-4o-custom",
+    contextWindow: 128000,
+    maxTokens: 16384,
+    reasoning: false,
+    thinkingLevel: "medium",
+  };
+
+  // Verify LLM custom endpoint + official provider resolution directly
+  const customRuntime = resolveLlmRuntime(config.llm);
+  assert.equal(customRuntime.summary.configured, true);
+  assert.equal(customRuntime.summary.provider, "custom");
+  assert.equal(customRuntime.summary.modelId, "gpt-4o-custom");
+  assert.equal(customRuntime.summary.baseUrl, "https://gateway.example.com/v1");
+  assert.equal(customRuntime.summary.protocol, "openai-completions");
+  assert.equal(customRuntime.summary.supportsVision, true);
+  const resolvedKey = await customRuntime.modelRegistry.getApiKeyForProvider("custom");
+  assert.equal(resolvedKey, "sk-test-secret-never-leak");
+
+  const officialRuntime = resolveLlmRuntime({
+    provider: "anthropic",
+    apiProtocol: "anthropic-messages",
+    baseUrl: undefined,
+    apiKey: "sk-ant-test-key",
+    model: "claude-sonnet-4-5",
+    contextWindow: 200000,
+    maxTokens: 16384,
+    reasoning: false,
+    thinkingLevel: undefined,
+  });
+  assert.equal(officialRuntime.summary.configured, true);
+  assert.equal(officialRuntime.summary.provider, "anthropic");
+  assert.equal(officialRuntime.summary.modelId, "claude-sonnet-4-5");
+  assert.equal(officialRuntime.summary.supportsVision, true);
 
   const { server } = createSaasServer(config);
   await new Promise((resolve) => server.listen(port, "127.0.0.1", resolve));
 
   try {
-    // 1. Health & Static SPA
+    // 1. Health & Static SPA (verify LLM status exposed cleanly without leaking API key)
     const healthRes = await fetch(`${baseUrl}/api/health`);
     assert.equal(healthRes.status, 200);
-    const health = await healthRes.json();
+    const healthRaw = await healthRes.text();
+    assert.ok(!healthRaw.includes("sk-test-secret-never-leak"), "Health endpoint must never leak LLM API key");
+    const health = JSON.parse(healthRaw);
     assert.equal(health.status, "ok");
     assert.equal(health.authRequired, true);
+    assert.equal(health.llmConfigured, true);
+    assert.equal(health.llm.provider, "custom");
+    assert.equal(health.llm.modelId, "gpt-4o-custom");
+    assert.equal(health.llm.baseUrl, "https://gateway.example.com/v1");
 
     const spaRes = await fetch(`${baseUrl}/`);
     assert.equal(spaRes.status, 200);
@@ -152,7 +197,9 @@ async function main() {
           elapsedMs: completed.elapsedMs,
           telemetry: completed.telemetry,
           checks: [
-            "health_ok",
+            "llm_custom_endpoint_resolution_ok",
+            "llm_official_provider_resolution_ok",
+            "health_ok_no_secret_leak",
             "static_spa_200",
             "auth_401_enforced",
             "template_compile_watertight_pass",

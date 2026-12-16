@@ -456,12 +456,18 @@ async function initStudio() {
       const info = (await res.json()) as {
         authRequired: boolean;
         llmConfigured: boolean;
+        llm?: { provider: string | null; modelId: string | null };
         status: string;
       };
       saasApiAvailable = true;
+      const llmTag =
+        info.llmConfigured && info.llm?.modelId
+          ? `Pi AI (${info.llm.provider}/${info.llm.modelId})`
+          : info.llmConfigured
+            ? "Pi AI Ready"
+            : "Sculta Direct Mode";
       serverBadgeEl.textContent =
-        `API Online · ${info.authRequired ? "API Key Auth" : "Open Demo"} · ` +
-        `${info.llmConfigured ? "Pi AI Ready" : "Sculta Direct Mode"}`;
+        `API Online · ${info.authRequired ? "API Key Auth" : "Open Demo"} · ${llmTag}`;
       if (!info.llmConfigured) {
         setSaasTab("sculta");
       }

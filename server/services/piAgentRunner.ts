@@ -9,6 +9,7 @@ import {
   SessionManager,
 } from "@mariozechner/pi-coding-agent";
 import { compileScultaInJobDir, type ScultaCompileResult } from "./scultaCompiler.js";
+import { resolveLlmRuntime, type ResolvedLlmSummary } from "./llmConfig.js";
 import type { SaasConfig } from "../config.js";
 
 export interface PiAgentRunOptions {
@@ -28,20 +29,10 @@ export interface PiAgentRunResult {
 }
 
 /**
- * Checks whether at least one standard LLM API key is available in the server environment
- * for headless Pi execution.
+ * Inspect current non-sensitive LLM runtime status (for `/api/health` and `/api/v1/meta`).
  */
-export function hasConfiguredLlmProvider(): boolean {
-  return Boolean(
-    process.env.ANTHROPIC_API_KEY ||
-      process.env.OPENAI_API_KEY ||
-      process.env.GEMINI_API_KEY ||
-      process.env.GOOGLE_API_KEY ||
-      process.env.OPENROUTER_API_KEY ||
-      process.env.MISTRAL_API_KEY ||
-      process.env.XAI_API_KEY ||
-      process.env.GROQ_API_KEY,
-  );
+export function getLlmStatus(config: SaasConfig): ResolvedLlmSummary {
+  return resolveLlmRuntime(config.llm).summary;
 }
 
 /**
@@ -66,13 +57,14 @@ export async function runSandboxedPiModelingAgent(
     };
   }
 
-  if (!hasConfiguredLlmProvider()) {
+  const llmRuntime = resolveLlmRuntime(config.llm);
+  if (!llmRuntime.summary.configured || !llmRuntime.model) {
     return {
       ok: false,
       compileResult: null,
       summary: "",
       error:
-        "No LLM provider API key configured (set ANTHROPIC_API_KEY, GEMINI_API_KEY, or OPENAI_API_KEY) for natural-language prompt generation. Direct .sculta compilation and template jobs work without an LLM key.",
+        "No LLM endpoint/API key configured. Set LLM_BASE_URL + LLM_API_KEY + LLM_MODEL (or an official key like ANTHROPIC_API_KEY / GEMINI_API_KEY / OPENAI_API_KEY) in .env. Direct .sculta compilation and template jobs work without an LLM key.",
     };
   }
 
@@ -157,11 +149,22 @@ export async function runSandboxedPiModelingAgent(
   });
   await loader.reload();
 
-  onProgress("agent_init", "Starting sandboxed Pi 3D modeling session...");
+  onProgress(
+    "agent_init",
+    `Starting sandboxed Pi 3D modeling session (${llmRuntime.summary.provider}/${llmRuntime.summary.modelId})...`,
+    {
+      provider: llmRuntime.summary.provider,
+      modelId: llmRuntime.summary.modelId,
+    },
+  );
 
   const { session } = await createAgentSession({
     cwd: jobDir,
     agentDir: getAgentDir(),
+    authStorage: llmRuntime.authStorage,
+    modelRegistry: llmRuntime.modelRegistry,
+    model: llmRuntime.model,
+    thinkingLevel: llmRuntime.thinkingLevel,
     resourceLoader: loader,
     sessionManager: SessionManager.inMemory(),
     tools: ["read", "write", "edit", "sculta_build_and_qa"],

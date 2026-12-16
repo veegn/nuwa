@@ -5,7 +5,7 @@ import path from "node:path";
 import { loadConfig, type SaasConfig } from "./config.js";
 import { authenticateRequest, RateLimiter, validateWebhookUrl } from "./auth.js";
 import { getArtifactContentType, SaasJobManager, type JobMode } from "./services/jobManager.js";
-import { hasConfiguredLlmProvider } from "./services/piAgentRunner.js";
+import { getLlmStatus } from "./services/piAgentRunner.js";
 
 const STATIC_MIME_TYPES: Record<string, string> = {
   ".html": "text/html; charset=utf-8",
@@ -136,8 +136,9 @@ export function createSaasServer(config: SaasConfig = loadConfig()) {
     const url = new URL(req.url || "/", `http://${req.headers.host || "localhost"}`);
     const pathname = url.pathname;
 
-    // 1. Public Health / Readiness endpoint (for Docker, K8s, Cloud Run, Load Balancers)
+    // 1. Public Health / Readiness endpoint
     if (req.method === "GET" && (pathname === "/api/health" || pathname === "/healthz")) {
+      const llm = getLlmStatus(config);
       sendJson(res, 200, {
         status: "ok",
         service: "nuwa-pi-3d-saas",
@@ -145,7 +146,8 @@ export function createSaasServer(config: SaasConfig = loadConfig()) {
         uptimeSec: Math.round(process.uptime()),
         authRequired: config.authRequired,
         piAgentEnabled: config.enablePiAgent,
-        llmConfigured: hasConfiguredLlmProvider(),
+        llmConfigured: llm.configured,
+        llm,
         queue: jobs.getStats(),
       });
       return;
@@ -153,10 +155,12 @@ export function createSaasServer(config: SaasConfig = loadConfig()) {
 
     // 2. Public capabilities & starter templates metadata
     if (req.method === "GET" && pathname === "/api/v1/meta") {
+      const llm = getLlmStatus(config);
       sendJson(res, 200, {
         authRequired: config.authRequired,
         piAgentEnabled: config.enablePiAgent,
-        llmConfigured: hasConfiguredLlmProvider(),
+        llmConfigured: llm.configured,
+        llm,
         rateLimitRpm: config.rateLimitRpm,
         presets: ["plush", "clay", "cyber-metal", "blueprint"],
         actions: ["idle", "wave", "jump", "bow", "apose"],
@@ -398,11 +402,15 @@ const isMain =
 
 if (isMain) {
   const { server, config } = createSaasServer();
+  const llm = getLlmStatus(config);
   server.listen(config.port, config.host, () => {
+    const llmLabel = llm.configured
+      ? `${llm.provider}/${llm.modelId}${llm.baseUrl ? ` @ ${llm.baseUrl}` : ""}`
+      : "sculta-direct-only";
     console.log(
       `[nuwa-saas] Listening on http://${config.host}:${config.port} ` +
         `(auth=${config.authRequired ? "api-key" : "open-demo"}, ` +
-        `llm=${hasConfiguredLlmProvider() ? "ready" : "sculta-direct-only"}, ` +
+        `llm=${llmLabel}, ` +
         `concurrency=${config.maxConcurrentJobs}, dataDir=${config.dataDir})`,
     );
   });

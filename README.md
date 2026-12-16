@@ -83,18 +83,18 @@ npm run media:verify -- out/knowledge-video.mp4 --width 1920 --height 1080 --fps
 
 ## Web SaaS 生产部署（面向第三方服务）
 
-本项目已内置多租户 Web SaaS 服务（[server/index.ts](server/index.ts)），提供 API Key 鉴权、滑动窗口限流、沙箱化 Headless Pi 建模（禁用第三方 `bash`）、SSE 实时进度推送、租户隔离产物存储与动态 Remotion 视频渲染。
+本项目以 Web SaaS 形式对外提供服务（[server/index.ts](server/index.ts)），内置多租户 API Key 鉴权、限流、无 `bash` 沙箱化 Headless Pi 建模、自定义 LLM 端点/API Key/模型环境变量注入、SSE 实时进度推送与动态 Remotion 视频渲染。
 
-- 详细架构、REST/SSE API 文档与 Docker / Nginx / Kubernetes 部署指南见：[docs/saas-deployment.md](docs/saas-deployment.md)
+- 详细 LLM 配置、REST/SSE API 文档与 **原生 Node.js / Docker** 两种部署指南见：[docs/saas-deployment.md](docs/saas-deployment.md)
 - 快速启动生产服务：
 
 ```bash
 cp .env.example .env
-npm run build
-npm run start
-# 或使用 Docker Compose 一键部署：
+# 方式 1：原生 Node.js 运行（自动加载根目录 .env）
+npm run build && npm run start
+# 方式 2：Docker Compose 一键部署
 docker compose up -d --build
-# 验证多租户 SaaS API 与租户隔离：
+# 验证多租户 SaaS API、LLM 端点配置与租户隔离：
 npm run qa:saas
 ```
 
