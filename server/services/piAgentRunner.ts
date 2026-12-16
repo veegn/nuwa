@@ -14,6 +14,7 @@ import {
   getScultaSpecTopic,
   type ScultaCompileResult,
 } from "./scultaCompiler.js";
+import { readArchetypeTemplateSource, routeArchetypeFromPrompt } from "./archetypeRouter.js";
 import { resolveLlmRuntime, type ResolvedLlmSummary } from "./llmConfig.js";
 import type { SaasConfig } from "../config.js";
 
@@ -262,9 +263,10 @@ export async function runSandboxedPiModelingAgent(
     },
   });
 
-  // Load workspace Sculta modeling skill + live cached Sculta 0.4.7 spec bundle
-  const skillPath = path.resolve(process.cwd(), ".pi/skills/sculta-3d-modeling/SKILL.md");
-  const skillGuide = fs.existsSync(skillPath) ? fs.readFileSync(skillPath, "utf8") : "";
+  // Route prompt to its authentic anatomical archetype (`quadruped` / `avian` / `aquatic` / `biped`)
+  // and load ONLY the matching visually-verified Golden Template so low-thinking LLMs produce refined results fast.
+  const route = routeArchetypeFromPrompt(prompt, process.cwd());
+  const goldenTemplateSource = baseScultaSource || readArchetypeTemplateSource(route);
   const scultaSpecBundle = await getScultaSpecBundle(config.scultaBin);
 
   const loader = new DefaultResourceLoader({
@@ -275,10 +277,11 @@ export async function runSandboxedPiModelingAgent(
 
   onProgress(
     "agent_init",
-    `Starting sandboxed Pi 3D modeling session (${llmRuntime.summary.provider}/${llmRuntime.summary.modelId})...`,
+    `Starting sandboxed Pi 3D session (${llmRuntime.summary.provider}/${llmRuntime.summary.modelId}, archetype=${route.archetype})...`,
     {
       provider: llmRuntime.summary.provider,
       modelId: llmRuntime.summary.modelId,
+      archetype: route.archetype,
     },
   );
 
@@ -322,23 +325,27 @@ export async function runSandboxedPiModelingAgent(
 
   try {
     const fullPrompt = [
-      "You are the Nuwa SaaS 3D Modeling Agent running inside an isolated job workspace.",
-      "Follow these modeling and Visual Self-QA rules strictly:",
-      skillGuide,
+      "You are the Nuwa SaaS 3D Modeling Agent inside an isolated job workspace.",
+      `Detected Target Archetype: **${route.archetype.toUpperCase()}** (${route.templateLabel}).`,
       "",
-      "=== OFFICIAL SCULTA-PIPE 0.4.7 SYNTAX REFERENCE (USE THIS DIRECTLY — DO NOT GUESS SYNTAX) ===",
+      "=== ARCHETYPE-SPECIFIC RULES (MUST FOLLOW) ===",
+      ...route.adaptationChecklist.map((line, i) => `${i + 1}. ${line}`),
+      "",
+      "=== GOLDEN TEMPLATE (100% COMPILE-VERIFIED & VISUALLY QA'D — ADAPT THIS STRUCTURE!) ===",
+      "Start from the proven proportions, helper functions, curves, grounding (z=0), and # @archetype / # @joint / # @bind structure below, and thoughtfully customize silhouette, species anatomy, details, and 4-6 color materials to fulfill the user's request authentically:",
+      "```sculta",
+      goldenTemplateSource || VERIFIED_SCULTA_MINI_EXAMPLE,
+      "```",
+      "",
+      "=== SCULTA-PIPE 0.4.7 SYNTAX REFERENCE ===",
       scultaSpecBundle,
       "",
-      "=== VERIFIED MULTI-PART SCULPTING EXAMPLE ===",
-      VERIFIED_SCULTA_MINI_EXAMPLE,
-      "",
-      "Job Execution Protocol:",
-      "1. Author a rich, multi-part, multi-material `source.sculta` using sculpted curves/surfaces (`revolve`, `bezier + sweep`, `tube`, `cone`, `extrude2d`, `_half | mirror(\"x\")`, distinct `| mat(...)` materials). NEVER degrade into disconnected floating spheres or a single monochrome `union([...])`.",
-      "2. Ensure every adjacent part overlaps/embeds cleanly (zero floating gaps), faces `-Y`, and rests firmly on `z = 0` (either feet/claws at `z = 0` or a sculpted base/perch aligned via `align_z0(0.0)`).",
-      "3. ALWAYS include `# @joint <name> <x> <y> <z>` and `# @bind <part> <joint>` headers for animated characters, birds, and animals using standard joint names (`hips`, `chest`, `head`, `left_ear`, `right_ear`, `left_shoulder`, `left_elbow`, `left_wrist`, `right_shoulder`, `right_elbow`, `right_wrist`, `left_hip`, `left_knee`, `left_ankle`, `right_hip`, `right_knee`, `right_ankle`, `tail`). Keep ALL facial parts (`head`, `neck`, `beak`, `eyes`, `crown`, `crest`, `snout`, `nose`, `hat`) bound to `head`, and keep left/right movable wings/arms/ears/legs as SEPARATE named parts (`def make_part(s=1)`) — NEVER merge movable limbs with `mirror(\"x\")`!",
-      "4. Call `sculta_build_and_qa` to compile `model.glb`, `preview.png`, `blueprint.svg`, and `rig.json`.",
-      "5. Call `read` on `preview.png` to visually inspect all 4 views (Front, Right, Top, ISO). If ANY part is floating, disconnected, misaligned, monochrome, or looks like primitive spheres, you MUST edit `source.sculta`, re-run `sculta_build_and_qa`, and re-read `preview.png` until every flaw is fixed.",
-      "6. End your final response with `QA_VERDICT: PASS` ONLY after the latest `preview.png` visually passes all checks.",
+      "=== FAST EXECUTION & VISUAL SELF-QA PROTOCOL ===",
+      "1. Write a clean, refined, multi-part `source.sculta` by adapting the Golden Template above (do NOT degrade to disconnected spheres or a single monochrome union; use `#` comments, never `//`; keep movable left/right limbs, wings, ears, and legs as separate named parts).",
+      "2. Call `sculta_build_and_qa` and verify `WT=ok NM=0 B=0` and zero `severeWarnings`.",
+      "3. Call `read` on `preview.png` to inspect Front (F), Right (R), Top (T), and ISO views. Verify: (a) matches the requested species & natural archetype posture (NEVER a standing humanoid unless biped!), (b) zero floating gaps or detached facial parts, (c) grounded cleanly at z=0, (d) crisp proportions and appealing color palette.",
+      "4. If ANY visual flaw exists, edit `source.sculta`, re-run `sculta_build_and_qa`, and re-read `preview.png` before finishing.",
+      "5. End your final reply with `QA_VERDICT: PASS` only after the latest `preview.png` passes visual inspection.",
       "",
       `User Request: ${prompt}`,
     ].join("\n");

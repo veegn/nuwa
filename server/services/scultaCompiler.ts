@@ -58,6 +58,7 @@ export interface ScultaCompileResult {
 
 export interface RigMetadata {
   name: string;
+  archetype?: "biped" | "quadruped" | "avian" | "aquatic";
   source: string;
   exportedAt: string;
   watertight: boolean;
@@ -75,9 +76,16 @@ const specCache = new Map<string, string>();
 export function parseRigMetadata(sourceText: string, name: string): RigMetadata {
   const joints: RigMetadata["joints"] = {};
   const partToJoint: Record<string, string> = {};
+  let archetype: RigMetadata["archetype"];
 
   for (const rawLine of sourceText.split(/\r?\n/)) {
     const line = rawLine.trim();
+    const archMatch = line.match(/^#\s*@archetype\s+(biped|quadruped|avian|aquatic)\b/i);
+    if (archMatch) {
+      archetype = archMatch[1].toLowerCase() as RigMetadata["archetype"];
+      continue;
+    }
+
     const jointMatch = line.match(
       /^#\s*@joint\s+([a-zA-Z0-9_]+)\s+(-?\d+(?:\.\d+)?)\s+(-?\d+(?:\.\d+)?)\s+(-?\d+(?:\.\d+)?)/,
     );
@@ -102,6 +110,7 @@ export function parseRigMetadata(sourceText: string, name: string): RigMetadata 
 
   return {
     name,
+    archetype,
     source: "source.sculta",
     exportedAt: new Date().toISOString(),
     watertight: false,

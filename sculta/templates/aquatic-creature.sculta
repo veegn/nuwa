@@ -1,0 +1,64 @@
+# Golden Template — Sleek Aquatic / Serpentine Creature (Default: Stylized Ocean Dolphin / Koi Base)
+# Archetype: aquatic (graceful S-curve swept body, separable pectoral fins, dorsal fin,
+#            broad fluked tail, subtle wave pedestal grounded at z = 0)
+#
+# @archetype aquatic
+# @joint hips 0.000 0.040 0.460
+# @joint chest 0.000 -0.160 0.480
+# @joint head 0.000 -0.340 0.490
+# @joint left_shoulder -0.110 -0.140 0.430
+# @joint right_shoulder 0.110 -0.140 0.430
+# @joint tail 0.000 0.250 0.440
+#
+# @bind wave_base hips
+# @bind body_main chest
+# @bind belly_panel chest
+# @bind dorsal_fin chest
+# @bind snout_rostrum head
+# @bind eye_left_gloss head
+# @bind eye_right_gloss head
+# @bind left_fin left_shoulder
+# @bind right_fin right_shoulder
+# @bind tail_fluke tail
+
+units("m")
+
+# ---- 1. Grounded Wave Pedestal strictly at z = 0 ----
+_ped_base = cyl(0.22, 0.06, segs=36) | bevel("top_rim", 0.018, segs=3) | align_z0(0.0)
+_ped_stem = tube(bezier([(0.0, 0.04, 0.05), (0.0, 0.08, 0.24), (0.0, 0.04, 0.41)], segs=16), r=0.028)
+wave_base = _ped_base | add(_ped_stem) | smooth(40) | mat("ocean_glass", color=(0.24, 0.58, 0.72), roughness=0.25)
+
+# ---- 2. Sleek Arched Streamlined Aquatic Body (facing -Y) ----
+_body_revolve = revolve([
+    (0.0,   0.000),
+    (0.032, 0.060),
+    (0.068, 0.180),
+    (0.105, 0.340),
+    (0.124, 0.520),
+    (0.112, 0.680),
+    (0.072, 0.765),
+    (0.0,   0.795)
+], segs=36) | scale(0.92, 1.04, 1.0) | rot(92, 0, 0) | move(0.0, 0.390, 0.465)
+body_main = _body_revolve | smooth(45) | mat("aqua_cobalt", color=(0.22, 0.52, 0.76), roughness=0.28)
+
+belly_panel = sphere(0.105, segs=28, rings=18) | scale(0.84, 2.35, 0.65) | move(0.0, -0.110, 0.435) | smooth(45) | mat("aqua_pearl", color=(0.92, 0.96, 0.98), roughness=0.32)
+
+# Snout & glossy eyes (bound to head)
+snout_rostrum = cone(0.056, 0.022, 0.165, segs=24) | rot(94, 0, 0) | move(0.0, -0.455, 0.468) | add(sphere(0.022, segs=18, rings=12) | move(0.0, -0.535, 0.462)) | smooth(45) | mat("aqua_cobalt", color=(0.22, 0.52, 0.76), roughness=0.28)
+
+_eye_proto = sphere(0.018, segs=20, rings=14) | smooth(45) | mat("eye_gloss", color=(0.06, 0.08, 0.12), roughness=0.06)
+eye_left_gloss = inst(_eye_proto, at=[(-0.076, -0.310, 0.478)], name="eye_left_gloss")
+eye_right_gloss = inst(_eye_proto, at=[(0.076, -0.310, 0.478)], name="eye_right_gloss")
+
+# Dorsal fin deeply embedded into back (zero gap)
+dorsal_fin = sweep([(-0.016, 0.0), (0.0, 0.055), (0.016, 0.0), (0.0, -0.055)], bezier([(0.0, -0.040, 0.515), (0.0, 0.055, 0.655), (0.0, 0.155, 0.715)], segs=18), scale_end=0.14) | smooth(45) | mat("aqua_deep", color=(0.14, 0.36, 0.58), roughness=0.28)
+
+# Separable left & right pectoral fins
+_fin_prof = [(-0.052, 0.0), (0.0, 0.014), (0.052, 0.0), (0.0, -0.014)]
+def make_pec_fin(s=1) = sweep(_fin_prof, bezier([(s*0.095, -0.145, 0.440), (s*0.215, -0.085, 0.385), (s*0.305, -0.010, 0.335)], segs=18), scale_end=0.18) | smooth(45)
+left_fin = make_pec_fin(-1) | mat("aqua_deep", color=(0.14, 0.36, 0.58), roughness=0.28)
+right_fin = make_pec_fin(1) | mat("aqua_deep", color=(0.14, 0.36, 0.58), roughness=0.28)
+
+# Broad symmetric tail fluke embedded seamlessly into tail peduncle (bound to tail joint)
+_fluke_half = sweep([(-0.058, 0.0), (0.0, 0.016), (0.058, 0.0), (0.0, -0.016)], bezier([(0.0, 0.345, 0.462), (-0.125, 0.435, 0.460), (-0.235, 0.515, 0.456)], segs=18), scale_end=0.16) | smooth(45)
+tail_fluke = _fluke_half | mirror("x") | mat("aqua_deep", color=(0.14, 0.36, 0.58), roughness=0.28)

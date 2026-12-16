@@ -6,6 +6,7 @@ import {
   buildAutoRig,
   type ActionName,
   type AutoRigInstance,
+  type ModelArchetype,
   type ModelRigConfig,
 } from "./rig/autoRig";
 import { applyMaterialPreset, type MaterialPresetId } from "./materials/presets";
@@ -212,6 +213,45 @@ async function initStudio() {
     }
   };
 
+  const ACTION_LABELS: Record<ModelArchetype, Record<ActionName, string>> = {
+    biped: {
+      idle: "Idle 待机",
+      wave: "Wave 挥手",
+      jump: "Jump 跳跃",
+      bow: "Bow 鞠躬",
+      apose: "A-Pose 基准",
+    },
+    quadruped: {
+      idle: "Idle 呼吸摇尾",
+      wave: "Perk 竖耳摇尾",
+      jump: "Hop 四足跳跃",
+      bow: "Bow 俯身嬉戏",
+      apose: "Rest 基准姿",
+    },
+    avian: {
+      idle: "Idle 停栖呼吸",
+      wave: "Flap 展翅扇动",
+      jump: "Soar 腾空起飞",
+      bow: "Bow 优雅颔首",
+      apose: "Rest 基准姿",
+    },
+    aquatic: {
+      idle: "Idle 悠游",
+      wave: "Swim 摆鳍游动",
+      jump: "Leap 跃出水面",
+      bow: "Dive 俯冲",
+      apose: "Rest 基准姿",
+    },
+  };
+
+  const syncActionLabels = (archetype: ModelArchetype) => {
+    const labels = ACTION_LABELS[archetype] || ACTION_LABELS.biped;
+    document.querySelectorAll<HTMLButtonElement>("[data-action]").forEach((btn) => {
+      const act = btn.dataset.action as ActionName | undefined;
+      if (act && labels[act]) btn.textContent = labels[act];
+    });
+  };
+
   /**
    * Dynamically load or hot-swap a Sculta GLB + Rig JSON into the WebGL viewport.
    */
@@ -240,8 +280,9 @@ async function initStudio() {
     applyMaterialPreset(autoRig.root, currentPreset);
     autoRig.setSkeletonVisible(skeletonVisible);
     autoRig.applyAction(currentAction, frozenTimeSec ?? 0);
+    syncActionLabels(autoRig.archetype);
 
-    telemetryEl.textContent = `WT=ok · ${autoRig.jointCount} Joints · ${autoRig.boundPartsCount} Rig Groups · ${meshCount} Meshes`;
+    telemetryEl.textContent = `WT=ok · ${autoRig.archetype.toUpperCase()} · ${autoRig.jointCount} Joints · ${autoRig.boundPartsCount} Rig Groups · ${meshCount} Meshes`;
 
     if (window.__NUWA_QA__) {
       window.__NUWA_QA__.jointCount = autoRig.jointCount;

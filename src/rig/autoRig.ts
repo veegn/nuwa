@@ -1,5 +1,7 @@
 import * as THREE from "three";
 
+export type ModelArchetype = "biped" | "quadruped" | "avian" | "aquatic";
+
 export type JointName =
   | "hips"
   | "chest"
@@ -18,6 +20,10 @@ export type JointName =
   | "right_hip"
   | "right_knee"
   | "right_ankle"
+  | "front_left_leg"
+  | "front_right_leg"
+  | "rear_left_leg"
+  | "rear_right_leg"
   | "tail";
 
 export type ActionName = "idle" | "wave" | "jump" | "bow" | "apose";
@@ -29,20 +35,21 @@ export interface RigJointEntry {
 
 export interface ModelRigConfig {
   name?: string;
+  archetype?: ModelArchetype;
   joints: Partial<Record<JointName, RigJointEntry>>;
   partToJoint?: Record<string, JointName>;
 }
 
 /**
- * Default humanoid 15-joint coordinates (Sculta Z-up -> Three.js Y-up).
- * Matches `sculta/plush-doll.sculta` header contract.
+ * Default fallback coordinates (Sculta Z-up -> Three.js Y-up).
+ * Humanoid 15-joint defaults match `sculta/plush-doll.sculta`.
  */
 export const DEFAULT_SCULTA_JOINTS: Record<JointName, [number, number, number]> = {
   hips: [0.0, 0.0, 0.44],
   chest: [0.0, 0.0, 0.62],
   head: [0.0, 0.0, 0.875],
-  left_ear: [-0.14, 0.0, 1.18],
-  right_ear: [0.14, 0.0, 1.18],
+  left_ear: [-0.08, -0.27, 0.62],
+  right_ear: [0.08, -0.27, 0.62],
   left_shoulder: [-0.18, 0.0, 0.775],
   left_elbow: [-0.275, 0.0, 0.63],
   left_wrist: [-0.355, 0.0, 0.505],
@@ -55,11 +62,15 @@ export const DEFAULT_SCULTA_JOINTS: Record<JointName, [number, number, number]> 
   right_hip: [0.095, 0.0, 0.425],
   right_knee: [0.105, 0.0, 0.26],
   right_ankle: [0.105, 0.0, 0.095],
-  tail: [0.0, 0.14, 0.44],
+  front_left_leg: [-0.095, -0.175, 0.275],
+  front_right_leg: [0.095, -0.175, 0.275],
+  rear_left_leg: [-0.105, 0.175, 0.285],
+  rear_right_leg: [0.105, 0.175, 0.285],
+  tail: [0.0, 0.24, 0.34],
 };
 
 /**
- * Universal 18-Joint parent hierarchy tree (15 humanoid + tail + left/right ears).
+ * Universal multi-archetype joint parent hierarchy (biped + quadruped + avian + aquatic).
  */
 export const JOINT_PARENTS: Record<JointName, JointName | null> = {
   hips: null,
@@ -73,12 +84,16 @@ export const JOINT_PARENTS: Record<JointName, JointName | null> = {
   right_shoulder: "chest",
   right_elbow: "right_shoulder",
   right_wrist: "right_elbow",
+  front_left_leg: "chest",
+  front_right_leg: "chest",
   left_hip: "hips",
   left_knee: "left_hip",
   left_ankle: "left_knee",
   right_hip: "hips",
   right_knee: "right_hip",
   right_ankle: "right_knee",
+  rear_left_leg: "hips",
+  rear_right_leg: "hips",
   tail: "hips",
 };
 
@@ -94,18 +109,19 @@ const ORDERED_JOINTS: JointName[] = [
   "right_shoulder",
   "right_elbow",
   "right_wrist",
+  "front_left_leg",
+  "front_right_leg",
   "left_hip",
   "left_knee",
   "left_ankle",
   "right_hip",
   "right_knee",
   "right_ankle",
+  "rear_left_leg",
+  "rear_right_leg",
   "tail",
 ];
 
-/**
- * Exact group node name -> AutoRig joint binding.
- */
 const DEFAULT_GROUP_TO_JOINT: Record<string, JointName> = {
   hips: "hips",
   pelvis: "hips",
@@ -122,13 +138,23 @@ const DEFAULT_GROUP_TO_JOINT: Record<string, JointName> = {
   left_upper_arm: "left_shoulder",
   left_wing: "left_shoulder",
   wing_left: "left_shoulder",
+  left_fin: "left_shoulder",
   left_forearm: "left_elbow",
   left_hand: "left_wrist",
   right_upper_arm: "right_shoulder",
   right_wing: "right_shoulder",
   wing_right: "right_shoulder",
+  right_fin: "right_shoulder",
   right_forearm: "right_elbow",
   right_hand: "right_wrist",
+  front_left_leg: "front_left_leg",
+  front_right_leg: "front_right_leg",
+  rear_left_leg: "rear_left_leg",
+  rear_right_leg: "rear_right_leg",
+  back_left_leg: "rear_left_leg",
+  back_right_leg: "rear_right_leg",
+  hind_left_leg: "rear_left_leg",
+  hind_right_leg: "rear_right_leg",
   left_thigh: "left_hip",
   left_leg: "left_hip",
   leg_left: "left_hip",
@@ -155,7 +181,7 @@ export function scultaToThree(x: number, y: number, z: number): THREE.Vector3 {
 
 /**
  * Infer a sensible joint assignment from a part's semantic name when explicit `# @bind`
- * metadata is missing (prevents eyes/beak/crown/wings from detaching onto hips).
+ * metadata is missing (prevents eyes/beak/crown/ears/wings from detaching onto hips).
  */
 function inferJointFromPartName(rawName: string): JointName | null {
   const n = rawName.toLowerCase().trim();
@@ -163,10 +189,20 @@ function inferJointFromPartName(rawName: string): JointName | null {
 
   if (DEFAULT_GROUP_TO_JOINT[n]) return DEFAULT_GROUP_TO_JOINT[n];
 
-  const isLeft = /(^|_)left($|_)|^l_|_l$/.test(n);
-  const isRight = /(^|_)right($|_)|^r_|_r$/.test(n);
+  const isLeft = /(^|_)left($|_)|^l_|_l$|left_/.test(n);
+  const isRight = /(^|_)right($|_)|^r_|_r$|right_/.test(n);
+  const isFront = /(front|fore)/.test(n);
+  const isRear = /(rear|back|hind)/.test(n);
 
-  // Ears (separable left/right for bunnies, foxes, bears)
+  // Quadruped explicit 4-leg detection
+  if (/(leg|paw|hoof)/.test(n) && (isFront || isRear)) {
+    if (isFront && isLeft) return "front_left_leg";
+    if (isFront && isRight) return "front_right_leg";
+    if (isRear && isLeft) return "rear_left_leg";
+    if (isRear && isRight) return "rear_right_leg";
+  }
+
+  // Ears (separable left/right for bunnies, foxes, cats, dogs)
   if (n.includes("ear")) {
     if (isLeft) return "left_ear";
     if (isRight) return "right_ear";
@@ -175,20 +211,20 @@ function inferJointFromPartName(rawName: string): JointName | null {
 
   // Head & all facial/cranial attachments MUST follow `head` so they never detach!
   if (
-    /(head|neck|beak|bill|eye|pupil|snout|muzzle|nose|mouth|blush|cheek|crown|crest|comb|hat|beret|helmet|hair|mane|horn|antler|face)/.test(
+    /(head|neck|beak|bill|eye|pupil|snout|rostrum|muzzle|nose|mouth|blush|cheek|crown|crest|comb|hat|beret|helmet|hair|mane|horn|antler|face)/.test(
       n,
     )
   ) {
     return "head";
   }
 
-  // Tail & tail plumes
-  if (/(tail|plume)/.test(n)) {
+  // Tail & tail plumes / flukes
+  if (/(tail|plume|fluke)/.test(n)) {
     return "tail";
   }
 
-  // Arms & wings (separable left/right -> shoulders/elbows/wrists; merged dual wings -> chest)
-  if (/(wrist|hand|paw|mitten|claw_front)/.test(n)) {
+  // Arms, wings, pectoral fins
+  if (/(wrist|hand|paw|mitten)/.test(n)) {
     if (isLeft) return "left_wrist";
     if (isRight) return "right_wrist";
   }
@@ -196,7 +232,7 @@ function inferJointFromPartName(rawName: string): JointName | null {
     if (isLeft) return "left_elbow";
     if (isRight) return "right_elbow";
   }
-  if (/(shoulder|upper_arm|arm|wing|feather|sleeve)/.test(n)) {
+  if (/(shoulder|upper_arm|arm|wing|feather|sleeve|fin)/.test(n)) {
     if (isLeft) return "left_shoulder";
     if (isRight) return "right_shoulder";
     return "chest";
@@ -219,8 +255,13 @@ function inferJointFromPartName(rawName: string): JointName | null {
     return "hips";
   }
 
+  // Grounded bases / perches stay on root hips
+  if (/(base|perch|rock|pedestal|stand)/.test(n)) {
+    return "hips";
+  }
+
   // Torso / body / breast / accessories
-  if (/(torso|chest|body|breast|belly|tummy|collar|scarf|cape|jacket|tunic|shell|btn|button|backpack|saddle)/.test(n)) {
+  if (/(torso|chest|body|breast|belly|tummy|ruff|collar|scarf|cape|jacket|tunic|shell|btn|button|backpack|saddle|dorsal)/.test(n)) {
     return "chest";
   }
 
@@ -248,10 +289,6 @@ function computeCombinedBox(nodes: THREE.Object3D[]): THREE.Box3 | null {
   return hasAny ? box : null;
 }
 
-/**
- * Compute an anatomically sensible pivot position in Three.js Y-up space from the
- * actual world bounding box of parts bound to a joint (used when `# @joint` is absent).
- */
 function inferPivotFromBox(
   joint: JointName,
   box: THREE.Box3,
@@ -264,17 +301,13 @@ function inferPivotFromBox(
 
   switch (joint) {
     case "head":
-      // Pivot at bottom-center of head/neck assembly
-      return new THREE.Vector3(center.x, box.min.y + size.y * 0.12, center.z);
+      return new THREE.Vector3(center.x, box.min.y + size.y * 0.14, center.z);
     case "left_ear":
     case "right_ear":
-      // Pivot at base of ear on skull
-      return new THREE.Vector3(center.x, box.min.y + size.y * 0.1, center.z);
+      return new THREE.Vector3(center.x, box.min.y + size.y * 0.08, center.z);
     case "left_shoulder":
-      // Pivot at inner (+X, closer to torso) upper edge of left arm/wing
       return new THREE.Vector3(box.max.x - size.x * 0.1, box.min.y + size.y * 0.55, center.z);
     case "right_shoulder":
-      // Pivot at inner (-X, closer to torso) upper edge of right arm/wing
       return new THREE.Vector3(box.min.x + size.x * 0.1, box.min.y + size.y * 0.55, center.z);
     case "left_elbow":
       return new THREE.Vector3(box.max.x - size.x * 0.15, box.max.y - size.y * 0.15, center.z);
@@ -283,32 +316,59 @@ function inferPivotFromBox(
     case "left_wrist":
     case "right_wrist":
       return new THREE.Vector3(center.x, box.max.y - size.y * 0.2, center.z);
+    case "front_left_leg":
+    case "front_right_leg":
+    case "rear_left_leg":
+    case "rear_right_leg":
     case "left_hip":
     case "right_hip":
     case "left_knee":
     case "right_knee":
     case "left_ankle":
     case "right_ankle":
-      // Leg segments pivot from their top joint
       return new THREE.Vector3(center.x, box.max.y - size.y * 0.12, center.z);
     case "tail":
-      // Tail pivots at its front-most (+Z in Three.js) root where it joins the body
-      return new THREE.Vector3(center.x, box.max.y - size.y * 0.15, box.max.z - size.z * 0.1);
+      return new THREE.Vector3(center.x, box.min.y + size.y * 0.25, box.max.z - size.z * 0.12);
     case "chest":
-      return new THREE.Vector3(center.x, box.min.y + size.y * 0.35, center.z);
+      return new THREE.Vector3(center.x, box.min.y + size.y * 0.42, center.z);
     case "hips":
     default: {
       const mCenter = new THREE.Vector3();
       const mSize = new THREE.Vector3();
       wholeModelBox.getCenter(mCenter);
       wholeModelBox.getSize(mSize);
-      return new THREE.Vector3(mCenter.x, wholeModelBox.min.y + mSize.y * 0.32, mCenter.z);
+      return new THREE.Vector3(mCenter.x, wholeModelBox.min.y + mSize.y * 0.34, mCenter.z);
     }
   }
 }
 
+function detectArchetype(
+  explicit: ModelArchetype | undefined,
+  activeJoints: Set<JointName>,
+  nodeNames: string[],
+): ModelArchetype {
+  if (explicit === "biped" || explicit === "quadruped" || explicit === "avian" || explicit === "aquatic") {
+    return explicit;
+  }
+
+  if (
+    activeJoints.has("front_left_leg") ||
+    activeJoints.has("front_right_leg") ||
+    activeJoints.has("rear_left_leg") ||
+    activeJoints.has("rear_right_leg")
+  ) {
+    return "quadruped";
+  }
+
+  const joined = nodeNames.join(" ").toLowerCase();
+  if (/(wing|beak|talon|crest|feather|plume)/.test(joined)) return "avian";
+  if (/(fluke|dorsal|rostrum|fin)/.test(joined)) return "aquatic";
+  return "biped";
+}
+
 export interface AutoRigInstance {
   root: THREE.Group;
+  archetype: ModelArchetype;
   joints: Record<JointName, THREE.Group>;
   restPositions: Record<JointName, THREE.Vector3>;
   skeletonOverlay: THREE.Group;
@@ -321,14 +381,10 @@ export interface AutoRigInstance {
 }
 
 /**
- * Build an adaptive hierarchical AutoRig around a loaded Sculta GLB scene.
+ * Build an archetype-aware hierarchical AutoRig around a loaded Sculta GLB scene.
  *
- * - Respects explicit `# @joint` & `# @bind` contracts from `rig.json` whenever present.
- * - Automatically binds semantic parts (`head/beak/eyes/crown`, `left_wing/right_wing`,
- *   `left_ear/right_ear`, `tail`, `body/breast`, `legs/talons`) and computes exact geometric
- *   bounding-box pivots when `# @joint` is omitted—preventing detached facial features or
- *   misaligned humanoid joints on creatures and custom assets.
- * - Uses `joint.attach(part)` to preserve world transforms while reparenting parts onto pivots.
+ * Supports `biped` (15-joint humanoid), `quadruped` (4-legged horizontal spine + ears + tail),
+ * `avian` (wings + neck/head + tail + perched legs), and `aquatic` (fins + tail fluke).
  */
 export function buildAutoRig(
   modelScene: THREE.Object3D,
@@ -340,7 +396,6 @@ export function buildAutoRig(
   modelScene.updateMatrixWorld(true);
   const wholeModelBox = new THREE.Box3().setFromObject(modelScene);
 
-  // Step 1: Collect candidate bindable nodes & assign each to a target joint BEFORE building pivots
   const assignments = new Map<JointName, THREE.Object3D[]>();
   const assignNode = (joint: JointName, node: THREE.Object3D) => {
     const list = assignments.get(joint) || [];
@@ -349,6 +404,7 @@ export function buildAutoRig(
   };
 
   const assignedSet = new Set<THREE.Object3D>();
+  const seenNames: string[] = [];
   let boundPartsCount = 0;
 
   const charRoot = modelScene.getObjectByName("char") || modelScene;
@@ -356,6 +412,7 @@ export function buildAutoRig(
 
   for (const node of candidateNodes) {
     if (!nodeHasMesh(node)) continue;
+    seenNames.push(node.name);
     const explicitJoint = rigConfig?.partToJoint?.[node.name];
     const groupJoint = DEFAULT_GROUP_TO_JOINT[node.name];
     const semanticJoint = inferJointFromPartName(node.name);
@@ -368,12 +425,10 @@ export function buildAutoRig(
     }
   }
 
-  // Fallback for explicit `partToJoint` entries nested deeper inside groups
   if (rigConfig?.partToJoint) {
     for (const [partName, jointName] of Object.entries(rigConfig.partToJoint)) {
       const node = modelScene.getObjectByName(partName);
-      if (!node || assignedSet.has(node) || !JOINT_PARENTS[jointName]) continue;
-      // Skip if an ancestor is already assigned
+      if (!node || assignedSet.has(node) || JOINT_PARENTS[jointName] === undefined) continue;
       let ancestorAssigned = false;
       let cur = node.parent;
       while (cur) {
@@ -384,6 +439,7 @@ export function buildAutoRig(
         cur = cur.parent;
       }
       if (!ancestorAssigned) {
+        seenNames.push(partName);
         assignNode(jointName, node);
         assignedSet.add(node);
         boundPartsCount++;
@@ -391,18 +447,13 @@ export function buildAutoRig(
     }
   }
 
-  // Any remaining unassigned mesh-bearing top-level children attach to `chest` (if chest exists) or `hips`
   const leftovers: THREE.Object3D[] = [];
   for (const child of [...charRoot.children]) {
-    if (!assignedSet.has(child) && nodeHasMesh(child)) {
-      leftovers.push(child);
-    }
+    if (!assignedSet.has(child) && nodeHasMesh(child)) leftovers.push(child);
   }
   if (charRoot !== modelScene) {
     for (const child of [...modelScene.children]) {
-      if (child !== charRoot && !assignedSet.has(child) && nodeHasMesh(child)) {
-        leftovers.push(child);
-      }
+      if (child !== charRoot && !assignedSet.has(child) && nodeHasMesh(child)) leftovers.push(child);
     }
   }
 
@@ -412,7 +463,6 @@ export function buildAutoRig(
     assignedSet.add(leftover);
   }
 
-  // Step 2: Determine active joints (explicitly configured joints + joints with parts + their ancestors)
   const hasExplicitRig = Boolean(rigConfig?.joints && Object.keys(rigConfig.joints).length > 0);
   const activeJoints = new Set<JointName>(["hips"]);
 
@@ -433,7 +483,9 @@ export function buildAutoRig(
     activateWithAncestors(j);
   }
 
-  // Step 3: Resolve joint world positions (explicit `rig.json` > geometric bbox inference > default)
+  const archetype = detectArchetype(rigConfig?.archetype, activeJoints, seenNames);
+
+  // Resolve joint world positions (explicit `rig.json` > geometric bbox inference > scaled default)
   const worldPos = {} as Record<JointName, THREE.Vector3>;
   for (const jointName of ORDERED_JOINTS) {
     const fromConfig = rigConfig?.joints?.[jointName];
@@ -456,7 +508,6 @@ export function buildAutoRig(
     }
 
     if (!hasExplicitRig && !wholeModelBox.isEmpty()) {
-      // Scale fallback joint linearly to the loaded model's height so unconfigured joints never float far away
       const mCenter = new THREE.Vector3();
       const mSize = new THREE.Vector3();
       wholeModelBox.getCenter(mCenter);
@@ -473,7 +524,6 @@ export function buildAutoRig(
     }
   }
 
-  // Step 4: Construct nested Group hierarchy with local offsets relative to parent joint
   const joints = {} as Record<JointName, THREE.Group>;
   const restPositions = {} as Record<JointName, THREE.Vector3>;
 
@@ -493,7 +543,6 @@ export function buildAutoRig(
     restPositions[name] = group.position.clone();
   }
 
-  // Step 5: Reparent assigned parts cleanly onto their joints using `joint.attach(node)`
   root.updateMatrixWorld(true);
   for (const [jointName, nodes] of assignments.entries()) {
     for (const node of nodes) {
@@ -501,14 +550,14 @@ export function buildAutoRig(
     }
   }
 
-  // Step 6: Build X-ray skeleton debug overlay (only active joints & bones!)
+  // X-ray skeleton debug overlay (only active joints & bones!)
   const activeOrderedJoints = ORDERED_JOINTS.filter((j) => activeJoints.has(j));
   const skeletonOverlay = new THREE.Group();
   skeletonOverlay.name = "skeleton_xray_overlay";
   skeletonOverlay.visible = false;
   root.add(skeletonOverlay);
 
-  const jointSphereGeo = new THREE.SphereGeometry(0.022, 16, 12);
+  const jointSphereGeo = new THREE.SphereGeometry(0.02, 16, 12);
   const jointMat = new THREE.MeshBasicMaterial({
     color: 0xffd166,
     depthTest: false,
@@ -586,27 +635,143 @@ export function buildAutoRig(
     }
   };
 
-  // Detect whether this rig is a humanoid with separable right arm/wrist or a winged/creature model
-  const hasRightArmRig = activeJoints.has("right_elbow") || activeJoints.has("right_wrist");
-  const hasSeparateShoulders = activeJoints.has("left_shoulder") && activeJoints.has("right_shoulder");
-
-  /**
-   * Deterministic procedural animation clips driven strictly by `timeSec`
-   * (shared between real-time Vite viewer and deterministic Remotion renders).
-   *
-   * Sign convention in Three.js Y-up (character facing +Z, left = -X, right = +X):
-   * - Left arm/wing raise outward/up:  rotation.z < 0
-   * - Right arm/wing raise outward/up: rotation.z > 0
-   * - Forward pitch (nod/bow): rotation.x > 0
-   */
-  const applyAction = (action: ActionName, timeSec: number) => {
-    resetPose();
-
-    if (action === "apose") {
-      updateSkeletonOverlay();
-      return;
+  const applyQuadrupedAction = (action: ActionName, timeSec: number) => {
+    if (action === "idle") {
+      const breathe = Math.sin(timeSec * 2.4);
+      const sway = Math.sin(timeSec * 1.5);
+      joints.chest.rotation.x = breathe * 0.03;
+      joints.head.rotation.y = Math.sin(timeSec * 1.1) * 0.16;
+      joints.head.rotation.z = Math.sin(timeSec * 1.6) * 0.05;
+      joints.left_ear.rotation.x = Math.sin(timeSec * 2.4) * 0.1;
+      joints.right_ear.rotation.x = Math.sin(timeSec * 2.4 + 0.5) * 0.1;
+      joints.tail.rotation.y = sway * 0.28;
+      joints.tail.rotation.x = breathe * 0.08;
+    } else if (action === "wave") {
+      // Quadruped "Perk & Wag": alert perked ears + playful head tilt + excited tail wag + cute front paw lift
+      const wag = Math.sin(timeSec * 8.5);
+      const perk = 0.5 + 0.5 * Math.sin(timeSec * 3.0);
+      joints.head.rotation.z = 0.18 * Math.sin(timeSec * 2.2);
+      joints.head.rotation.x = -0.14 * perk;
+      joints.left_ear.rotation.x = -0.22 * perk;
+      joints.right_ear.rotation.x = -0.22 * perk;
+      joints.left_ear.rotation.z = -0.1 * perk;
+      joints.right_ear.rotation.z = 0.1 * perk;
+      joints.front_right_leg.rotation.x = -0.55 * perk;
+      joints.tail.rotation.y = wag * 0.45;
+      joints.tail.rotation.x = 0.18;
+    } else if (action === "jump") {
+      // Authentic quadruped hop / bunny leap!
+      const cycle = (timeSec * 1.45) % 1;
+      const arc = Math.sin(cycle * Math.PI);
+      const lift = Math.pow(Math.max(0, arc), 1.3) * 0.26;
+      joints.hips.position.y = restPositions.hips.y + lift;
+      joints.hips.rotation.x = -0.22 * Math.cos(cycle * Math.PI) * arc;
+      joints.head.rotation.x = -0.14 * arc;
+      // Ears perk eagerly upright on takeoff
+      joints.left_ear.rotation.x = -0.28 * arc;
+      joints.right_ear.rotation.x = -0.28 * arc;
+      // Front legs reach forward (-X), rear legs kick backward (+X)
+      joints.front_left_leg.rotation.x = -0.68 * arc;
+      joints.front_right_leg.rotation.x = -0.68 * arc;
+      joints.rear_left_leg.rotation.x = 0.72 * arc;
+      joints.rear_right_leg.rotation.x = 0.72 * arc;
+      joints.tail.rotation.x = -0.35 * arc;
+    } else if (action === "bow") {
+      // Playful quadruped play-bow (front chest lowers forward, tail wags high)
+      const t = 0.5 - 0.5 * Math.cos(timeSec * 2.2);
+      const wag = Math.sin(timeSec * 7.5);
+      joints.chest.rotation.x = 0.34 * t;
+      joints.head.rotation.x = -0.22 * t;
+      joints.front_left_leg.rotation.x = -0.58 * t;
+      joints.front_right_leg.rotation.x = -0.58 * t;
+      joints.left_ear.rotation.x = -0.18 * t;
+      joints.right_ear.rotation.x = -0.18 * t;
+      joints.tail.rotation.x = 0.32 * t;
+      joints.tail.rotation.y = wag * 0.35 * t;
     }
+  };
 
+  const applyAvianAction = (action: ActionName, timeSec: number) => {
+    const hasWings = activeJoints.has("left_shoulder") && activeJoints.has("right_shoulder");
+    if (action === "idle") {
+      const breathe = Math.sin(timeSec * 2.2);
+      joints.chest.rotation.x = breathe * 0.04;
+      joints.head.rotation.y = Math.sin(timeSec * 1.1) * 0.18;
+      joints.head.rotation.x = breathe * 0.05;
+      if (hasWings) {
+        joints.left_shoulder.rotation.z = -0.06 + breathe * 0.06;
+        joints.right_shoulder.rotation.z = 0.06 - breathe * 0.06;
+      }
+      joints.tail.rotation.x = breathe * 0.09;
+    } else if (action === "wave") {
+      // Majestic symmetric wing flap + proud crest bob + flowing tail fan
+      const flap = Math.sin(timeSec * 5.6);
+      joints.chest.rotation.x = -0.08 + flap * 0.07;
+      joints.head.rotation.x = -0.08 - flap * 0.06;
+      joints.head.rotation.y = Math.sin(timeSec * 1.8) * 0.14;
+      if (hasWings) {
+        joints.left_shoulder.rotation.z = -0.48 * flap - 0.14;
+        joints.right_shoulder.rotation.z = 0.48 * flap + 0.14;
+        joints.left_shoulder.rotation.y = 0.15 * flap;
+        joints.right_shoulder.rotation.y = -0.15 * flap;
+      }
+      joints.tail.rotation.x = -0.16 - 0.18 * flap;
+    } else if (action === "jump") {
+      // Soar takeoff leap with deep wing downstroke
+      const cycle = (timeSec * 1.35) % 1;
+      const arc = Math.sin(cycle * Math.PI);
+      const wingStroke = Math.sin(timeSec * 8.0);
+      joints.hips.position.y = restPositions.hips.y + Math.pow(Math.max(0, arc), 1.25) * 0.3;
+      joints.chest.rotation.x = 0.14 * arc;
+      joints.head.rotation.x = -0.14 * arc;
+      if (hasWings) {
+        joints.left_shoulder.rotation.z = -0.58 * wingStroke - 0.18 * arc;
+        joints.right_shoulder.rotation.z = 0.58 * wingStroke + 0.18 * arc;
+      }
+      joints.left_hip.rotation.x = 0.45 * arc;
+      joints.right_hip.rotation.x = 0.45 * arc;
+      joints.tail.rotation.x = -0.28 * arc;
+    } else if (action === "bow") {
+      // Noble avian salute bow
+      const t = 0.5 - 0.5 * Math.cos(timeSec * 2.0);
+      joints.chest.rotation.x = 0.38 * t;
+      joints.head.rotation.x = 0.28 * t;
+      if (hasWings) {
+        joints.left_shoulder.rotation.z = 0.24 * t;
+        joints.right_shoulder.rotation.z = -0.24 * t;
+        joints.left_shoulder.rotation.y = -0.28 * t;
+        joints.right_shoulder.rotation.y = 0.28 * t;
+      }
+      joints.tail.rotation.x = 0.24 * t;
+    }
+  };
+
+  const applyAquaticAction = (action: ActionName, timeSec: number) => {
+    const swim = Math.sin(timeSec * 4.2);
+    if (action === "idle") {
+      joints.chest.rotation.x = Math.sin(timeSec * 2.0) * 0.04;
+      joints.tail.rotation.x = Math.sin(timeSec * 3.0) * 0.18;
+      joints.left_shoulder.rotation.z = Math.sin(timeSec * 2.6) * 0.14;
+      joints.right_shoulder.rotation.z = -Math.sin(timeSec * 2.6) * 0.14;
+    } else if (action === "wave") {
+      joints.chest.rotation.y = swim * 0.14;
+      joints.tail.rotation.x = Math.sin(timeSec * 6.0) * 0.38;
+      joints.left_shoulder.rotation.z = -0.25 + swim * 0.28;
+      joints.right_shoulder.rotation.z = 0.25 - swim * 0.28;
+    } else if (action === "jump") {
+      const cycle = (timeSec * 1.2) % 1;
+      const arc = Math.sin(cycle * Math.PI);
+      joints.hips.position.y = restPositions.hips.y + arc * 0.28;
+      joints.chest.rotation.x = -0.35 * Math.cos(cycle * Math.PI) * arc;
+      joints.tail.rotation.x = Math.sin(timeSec * 8.0) * 0.42;
+    } else if (action === "bow") {
+      const t = 0.5 - 0.5 * Math.cos(timeSec * 2.2);
+      joints.chest.rotation.x = 0.28 * t;
+      joints.tail.rotation.x = -0.3 * t;
+    }
+  };
+
+  const applyBipedAction = (action: ActionName, timeSec: number) => {
     if (action === "idle") {
       const breathe = Math.sin(timeSec * 2.4);
       const sway = Math.sin(timeSec * 1.2);
@@ -615,57 +780,32 @@ export function buildAutoRig(
       joints.chest.rotation.y = sway * 0.05;
       joints.head.rotation.y = Math.sin(timeSec * 1.2 - 0.5) * 0.12;
       joints.head.rotation.z = Math.sin(timeSec * 1.6) * 0.04;
-
-      // Subtle ear twitch (bunnies / animals)
       joints.left_ear.rotation.x = Math.sin(timeSec * 2.1) * 0.08;
       joints.right_ear.rotation.x = Math.sin(timeSec * 2.1 + 0.4) * 0.08;
-
-      // Graceful tail sway (phoenix / animals)
-      joints.tail.rotation.x = breathe * 0.09;
-      joints.tail.rotation.y = sway * 0.14;
-
-      // Relaxed arms/wings breathing sway (symmetric opposite signs on Z!)
-      joints.left_shoulder.rotation.z = 0.08 + breathe * 0.05;
-      joints.right_shoulder.rotation.z = -0.08 - breathe * 0.05;
+      joints.tail.rotation.y = sway * 0.16;
+      joints.left_shoulder.rotation.z = 0.08 + breathe * 0.04;
+      joints.right_shoulder.rotation.z = -0.08 - breathe * 0.04;
       joints.left_elbow.rotation.x = -0.14;
       joints.right_elbow.rotation.x = -0.14;
     } else if (action === "wave") {
       const waveCycle = Math.sin(timeSec * 7.5);
       const subtleBob = Math.sin(timeSec * 3.75);
+      joints.hips.position.y = restPositions.hips.y + Math.abs(subtleBob) * 0.012;
+      joints.chest.rotation.z = -0.06;
+      joints.chest.rotation.y = -0.08;
+      joints.head.rotation.z = 0.1;
+      joints.head.rotation.y = 0.08;
+      joints.head.rotation.x = -0.04 + subtleBob * 0.03;
 
-      if (hasRightArmRig) {
-        // Humanoid friendly right-hand wave (+X arm raised up & forward)
-        joints.hips.position.y = restPositions.hips.y + Math.abs(subtleBob) * 0.012;
-        joints.chest.rotation.z = -0.06;
-        joints.chest.rotation.y = -0.08;
-        joints.head.rotation.z = 0.1;
-        joints.head.rotation.y = 0.08;
-        joints.head.rotation.x = -0.04 + subtleBob * 0.03;
+      joints.right_shoulder.rotation.z = 1.48;
+      joints.right_shoulder.rotation.x = -0.22;
+      joints.right_elbow.rotation.z = 0.55 + waveCycle * 0.42;
+      joints.right_elbow.rotation.x = -0.18;
+      joints.right_wrist.rotation.z = waveCycle * 0.25;
 
-        joints.right_shoulder.rotation.z = 1.48;
-        joints.right_shoulder.rotation.x = -0.22;
-        joints.right_elbow.rotation.z = 0.55 + waveCycle * 0.42;
-        joints.right_elbow.rotation.x = -0.18;
-        joints.right_wrist.rotation.z = waveCycle * 0.25;
-
-        joints.left_shoulder.rotation.z = 0.22;
-        joints.left_elbow.rotation.z = -0.12;
-        joints.left_elbow.rotation.x = -0.18;
-      } else {
-        // Winged / creature greeting: majestic wing flap + cheerful head nod + tail fan + perked ears
-        const flap = Math.sin(timeSec * 5.2);
-        joints.hips.position.y = restPositions.hips.y + (0.5 + 0.5 * flap) * 0.035;
-        joints.chest.rotation.x = -0.08 + flap * 0.06;
-        joints.head.rotation.x = -0.1 + subtleBob * 0.08;
-        joints.head.rotation.y = Math.sin(timeSec * 2.2) * 0.14;
-        if (hasSeparateShoulders) {
-          joints.left_shoulder.rotation.z = -0.35 * flap - 0.18;
-          joints.right_shoulder.rotation.z = 0.35 * flap + 0.18;
-        }
-        joints.left_ear.rotation.z = -0.16 - 0.12 * flap;
-        joints.right_ear.rotation.z = 0.16 + 0.12 * flap;
-        joints.tail.rotation.x = -0.18 - 0.16 * flap;
-      }
+      joints.left_shoulder.rotation.z = 0.22;
+      joints.left_elbow.rotation.z = -0.12;
+      joints.left_elbow.rotation.x = -0.18;
     } else if (action === "jump") {
       const cycle = (timeSec * 1.4) % 1;
       const arc = Math.sin(cycle * Math.PI);
@@ -675,24 +815,14 @@ export function buildAutoRig(
       joints.hips.position.y = restPositions.hips.y + lift + squash;
       joints.chest.rotation.x = -arc * 0.12;
       joints.head.rotation.x = -arc * 0.14;
+      joints.left_ear.rotation.x = -0.25 * arc;
+      joints.right_ear.rotation.x = -0.25 * arc;
 
-      // Ears perk eagerly upward on jump (great for bunnies!)
-      joints.left_ear.rotation.x = -0.28 * arc;
-      joints.right_ear.rotation.x = -0.28 * arc;
-      joints.left_ear.rotation.z = -0.12 * arc;
-      joints.right_ear.rotation.z = 0.12 * arc;
-
-      // Tail trails gracefully downward during ascent
-      joints.tail.rotation.x = -0.32 * arc;
-
-      // Arms / wings celebrate or flap upward (opposite Z signs: left < 0, right > 0)
-      const shoulderLift = hasRightArmRig ? 1.25 : 0.65;
-      joints.left_shoulder.rotation.z = -shoulderLift * arc - 0.15;
-      joints.right_shoulder.rotation.z = shoulderLift * arc + 0.15;
+      joints.left_shoulder.rotation.z = -1.25 * arc - 0.15;
+      joints.right_shoulder.rotation.z = 1.25 * arc + 0.15;
       joints.left_elbow.rotation.x = -0.35 * arc;
       joints.right_elbow.rotation.x = -0.35 * arc;
 
-      // Knees tuck forward (hip flexion -X, knee bend +X so shin folds backward naturally)
       joints.left_hip.rotation.x = -0.55 * arc;
       joints.right_hip.rotation.x = -0.55 * arc;
       joints.left_knee.rotation.x = 0.85 * arc;
@@ -700,21 +830,32 @@ export function buildAutoRig(
     } else if (action === "bow") {
       const t = 0.5 - 0.5 * Math.cos(timeSec * 2.2);
       joints.hips.position.y = restPositions.hips.y - 0.025 * t;
-      joints.chest.rotation.x = 0.45 * t;
-      joints.head.rotation.x = 0.25 * t;
-      joints.left_ear.rotation.x = 0.18 * t;
-      joints.right_ear.rotation.x = 0.18 * t;
-      joints.tail.rotation.x = 0.28 * t;
-
-      // Arms / wings sweep gently back while bowing
-      joints.left_shoulder.rotation.z = 0.24 * t;
-      joints.right_shoulder.rotation.z = -0.24 * t;
+      joints.chest.rotation.x = 0.48 * t;
+      joints.head.rotation.x = 0.28 * t;
+      joints.left_shoulder.rotation.z = 0.26 * t;
+      joints.right_shoulder.rotation.z = -0.26 * t;
       joints.left_shoulder.rotation.x = 0.22 * t;
       joints.right_shoulder.rotation.x = 0.22 * t;
       joints.left_knee.rotation.x = 0.12 * t;
       joints.right_knee.rotation.x = 0.12 * t;
     }
+  };
 
+  const applyAction = (action: ActionName, timeSec: number) => {
+    resetPose();
+    if (action === "apose") {
+      updateSkeletonOverlay();
+      return;
+    }
+    if (archetype === "quadruped") {
+      applyQuadrupedAction(action, timeSec);
+    } else if (archetype === "avian") {
+      applyAvianAction(action, timeSec);
+    } else if (archetype === "aquatic") {
+      applyAquaticAction(action, timeSec);
+    } else {
+      applyBipedAction(action, timeSec);
+    }
     updateSkeletonOverlay();
   };
 
@@ -722,6 +863,7 @@ export function buildAutoRig(
 
   return {
     root,
+    archetype,
     joints,
     restPositions,
     skeletonOverlay,

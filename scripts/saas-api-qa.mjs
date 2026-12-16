@@ -18,6 +18,7 @@ import path from "node:path";
 import { createSaasServer } from "../dist-server/index.js";
 import { loadConfig } from "../dist-server/config.js";
 import { resolveLlmRuntime } from "../dist-server/services/llmConfig.js";
+import { routeArchetypeFromPrompt } from "../dist-server/services/archetypeRouter.js";
 
 async function waitForJobDone(baseUrl, jobId, apiKey, timeoutMs = 30000) {
   const deadline = Date.now() + timeoutMs;
@@ -61,6 +62,13 @@ async function main() {
     reasoning: false,
     thinkingLevel: "medium",
   };
+
+  // Verify Archetype Router selects natural animal archetypes (not humanoid) unless explicitly requested
+  assert.equal(routeArchetypeFromPrompt("帮我生成一个小兔子，需要会跳跃，竖耳朵动作").archetype, "quadruped");
+  assert.equal(routeArchetypeFromPrompt("生成一只小狐狸").archetype, "quadruped");
+  assert.equal(routeArchetypeFromPrompt("生成一只凤凰").archetype, "avian");
+  assert.equal(routeArchetypeFromPrompt("生成一只海豚").archetype, "aquatic");
+  assert.equal(routeArchetypeFromPrompt("生成一个穿衣服的拟人小熊手办").archetype, "biped");
 
   // Verify LLM custom endpoint + official provider resolution directly
   const customRuntime = resolveLlmRuntime(config.llm);
@@ -197,6 +205,7 @@ async function main() {
           elapsedMs: completed.elapsedMs,
           telemetry: completed.telemetry,
           checks: [
+            "archetype_router_quadruped_avian_aquatic_biped_ok",
             "llm_custom_endpoint_resolution_ok",
             "llm_official_provider_resolution_ok",
             "health_ok_no_secret_leak",
