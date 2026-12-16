@@ -530,7 +530,7 @@ async function initStudio() {
     }
 
     const payload: Record<string, string> = {
-      name: jobNameInput.value.trim() || "custom-3d-asset",
+      name: jobNameInput.value.trim() || (activeTab === "prompt" ? promptInput.value.trim().slice(0, 32) : "custom-sculta"),
       preset: currentPreset,
     };
 

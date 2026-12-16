@@ -17,6 +17,23 @@ export interface WatertightPartReport {
   ok: boolean;
 }
 
+export interface SceneBounds {
+  minX: number;
+  minY: number;
+  minZ: number;
+  maxX: number;
+  maxY: number;
+  maxZ: number;
+}
+
+export interface ScultaQualityReport {
+  bounds: SceneBounds | null;
+  partCount: number;
+  distinctMaterials: number;
+  warnings: string[];
+  severeWarnings: string[];
+}
+
 export interface ScultaCompileResult {
   ok: boolean;
   exitCode: number;
@@ -27,6 +44,7 @@ export interface ScultaCompileResult {
     allWatertight: boolean;
     parts: WatertightPartReport[];
   };
+  quality: ScultaQualityReport;
   files: {
     sourceSculta: string;
     modelGlb: string;
@@ -51,6 +69,8 @@ export interface RigMetadata {
   joints: Record<string, { sculta: [number, number, number]; three: [number, number, number] }>;
   partToJoint: Record<string, string>;
 }
+
+const specCache = new Map<string, string>();
 
 export function parseRigMetadata(sourceText: string, name: string): RigMetadata {
   const joints: RigMetadata["joints"] = {};
@@ -131,6 +151,94 @@ function parseWatertightOutput(output: string): ScultaCompileResult["watertight"
   };
 }
 
+function parseSceneBounds(output: string): SceneBounds | null {
+  let minX = Infinity;
+  let minY = Infinity;
+  let minZ = Infinity;
+  let maxX = -Infinity;
+  let maxY = -Infinity;
+  let maxZ = -Infinity;
+  let matched = false;
+
+  const regex =
+    /bbox=\[\s*(-?\d+(?:\.\d+)?),\s*(-?\d+(?:\.\d+)?),\s*(-?\d+(?:\.\d+)?)\s*\]\.\.\[\s*(-?\d+(?:\.\d+)?),\s*(-?\d+(?:\.\d+)?),\s*(-?\d+(?:\.\d+)?)\s*\]/g;
+  let m: RegExpExecArray | null;
+  while ((m = regex.exec(output)) !== null) {
+    matched = true;
+    minX = Math.min(minX, Number(m[1]));
+    minY = Math.min(minY, Number(m[2]));
+    minZ = Math.min(minZ, Number(m[3]));
+    maxX = Math.max(maxX, Number(m[4]));
+    maxY = Math.max(maxY, Number(m[5]));
+    maxZ = Math.max(maxZ, Number(m[6]));
+  }
+
+  return matched ? { minX, minY, minZ, maxX, maxY, maxZ } : null;
+}
+
+function analyzeGeometryQuality(
+  scultaSource: string,
+  output: string,
+  checkedParts: number,
+): ScultaQualityReport {
+  const bounds = parseSceneBounds(output);
+  const warnings: string[] = [];
+  const severeWarnings: string[] = [];
+
+  // Count distinct material names in mat("...") calls
+  const matNames = new Set<string>();
+  const matRegex = /\bmat\(\s*["']([^"']+)["']/g;
+  let mm: RegExpExecArray | null;
+  while ((mm = matRegex.exec(scultaSource)) !== null) {
+    matNames.add(mm[1]);
+  }
+  const colorCalls = (scultaSource.match(/\bcolor\(/g) || []).length;
+  const distinctMaterials = matNames.size > 0 ? matNames.size : colorCalls > 0 ? 1 : 0;
+
+  if (checkedParts <= 1) {
+    const msg =
+      "Model exported as only 1 monolithic part. Split into multiple named top-level parts with distinct `| mat(...)` colors/roughness instead of wrapping everything in one `union([...])`.";
+    warnings.push(msg);
+    severeWarnings.push(msg);
+  }
+
+  if (distinctMaterials <= 1) {
+    const msg =
+      "Model uses 0-1 materials/colors. Add rich multi-material contrast using `| mat(\"name\", color=(r,g,b), roughness=..., metallic=...)` across body, accents, eyes, and details.";
+    warnings.push(msg);
+    if (checkedParts <= 2) severeWarnings.push(msg);
+  }
+
+  if (bounds) {
+    if (bounds.minZ > 0.02) {
+      const msg = `Model floats above the ground plane (minZ=${bounds.minZ.toFixed(3)}m > 0). Ground feet/base cleanly at z=0 (e.g. align_z0(0.0) or connect a grounded perch/base).`;
+      warnings.push(msg);
+      severeWarnings.push(msg);
+    } else if (bounds.minZ < -0.02) {
+      warnings.push(`Model sinks below ground plane (minZ=${bounds.minZ.toFixed(3)}m < 0). Align base to z=0.`);
+    }
+  }
+
+  // Detect degenerate "disconnected sphere chain" anti-pattern
+  const sphereCount = (scultaSource.match(/\bsphere\s*\(/g) || []).length;
+  const hasSculptedPrims = /\b(revolve|sweep|loft|extrude2d|tube|cone|bezier|nurbs|arc_tube)\s*\(/.test(
+    scultaSource,
+  );
+  if (sphereCount >= 10 && !hasSculptedPrims) {
+    const msg = `Detected degenerate primitive-sphere stacking (${sphereCount} sphere() calls and 0 sculpted curves/surfaces). Use revolve(), bezier()+sweep(), tube(), cone(), and extrude2d() for smooth organic silhouettes.`;
+    warnings.push(msg);
+    severeWarnings.push(msg);
+  }
+
+  return {
+    bounds,
+    partCount: checkedParts,
+    distinctMaterials,
+    warnings,
+    severeWarnings,
+  };
+}
+
 function runCommandAsync(
   command: string,
   args: string[],
@@ -167,12 +275,69 @@ function runCommandAsync(
     child.on("close", (code) => {
       clearTimeout(timer);
       if (timedOut) {
-        resolve({ code: 124, stdout, stderr: `${stderr}\nSculta compile timed out after ${timeoutMs}ms`.trim() });
+        resolve({ code: 124, stdout, stderr: `${stderr}\nSculta command timed out after ${timeoutMs}ms`.trim() });
       } else {
         resolve({ code: code ?? 1, stdout, stderr });
       }
     });
   });
+}
+
+async function runScultaCli(
+  scultaBin: string,
+  args: string[],
+  cwd: string,
+  timeoutMs: number,
+): Promise<{ code: number; stdout: string; stderr: string }> {
+  let proc = await runCommandAsync(scultaBin, args, cwd, timeoutMs);
+  if (proc.code === 127) {
+    proc = await runCommandAsync("npx", ["-y", "sculta-3d", ...args], cwd, timeoutMs);
+  }
+  return proc;
+}
+
+/**
+ * Fetch and cache an official `sculta-3d spec [topic]` documentation snippet.
+ * Safe read-only helper so sandboxed Pi sessions never need `bash`.
+ */
+export async function getScultaSpecTopic(
+  scultaBin: string,
+  topic: "main" | "curves" | "scene" | "deform" | "uv" | "remesh" = "main",
+): Promise<string> {
+  const cacheKey = `${scultaBin}:${topic}`;
+  const cached = specCache.get(cacheKey);
+  if (cached) return cached;
+
+  const args = topic === "main" ? ["spec"] : ["spec", topic];
+  const proc = await runScultaCli(scultaBin, args, process.cwd(), 15000);
+  const text = (proc.stdout || proc.stderr || "").trim();
+  if (proc.code === 0 && text) {
+    specCache.set(cacheKey, text);
+  }
+  return text || `Failed to load sculta-3d spec (${topic}).`;
+}
+
+/**
+ * Fetch and cache the essential Sculta-Pipe syntax bundle (core + curves + scene)
+ * to pre-inject into headless Pi 3D modeling prompts.
+ */
+export async function getScultaSpecBundle(scultaBin: string): Promise<string> {
+  const [mainSpec, curvesSpec, sceneSpec] = await Promise.all([
+    getScultaSpecTopic(scultaBin, "main"),
+    getScultaSpecTopic(scultaBin, "curves"),
+    getScultaSpecTopic(scultaBin, "scene"),
+  ]);
+
+  return [
+    "### Sculta-Pipe Core Spec",
+    mainSpec,
+    "",
+    "### Sculta-Pipe Curves & Sweeps",
+    curvesSpec,
+    "",
+    "### Sculta-Pipe Multi-Part Scene & Instancing",
+    sceneSpec,
+  ].join("\n");
 }
 
 /**
@@ -216,15 +381,12 @@ export async function compileScultaInJobDir(options: {
   ];
 
   const startedAt = Date.now();
-  // Prefer direct `sculta-3d` binary (preinstalled in Docker), fallback to `npx -y sculta-3d`
-  let proc = await runCommandAsync(scultaBin, evalArgs, jobDir, timeoutMs);
-  if (proc.code === 127) {
-    proc = await runCommandAsync("npx", ["-y", "sculta-3d", ...evalArgs], jobDir, timeoutMs);
-  }
+  const proc = await runScultaCli(scultaBin, evalArgs, jobDir, timeoutMs);
   const elapsedMs = Date.now() - startedAt;
 
   const combined = [proc.stdout, proc.stderr].filter(Boolean).join("\n");
   const watertight = parseWatertightOutput(combined);
+  const quality = analyzeGeometryQuality(scultaSource, combined, watertight.checkedParts);
 
   const outputsReady =
     fs.existsSync(glbPath) &&
@@ -246,6 +408,7 @@ export async function compileScultaInJobDir(options: {
     elapsedMs,
     jointCount: Object.keys(rigMeta.joints).length,
     watertight,
+    quality,
     files: {
       sourceSculta: sourcePath,
       modelGlb: glbPath,

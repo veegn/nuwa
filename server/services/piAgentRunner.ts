@@ -8,7 +8,12 @@ import {
   getAgentDir,
   SessionManager,
 } from "@mariozechner/pi-coding-agent";
-import { compileScultaInJobDir, type ScultaCompileResult } from "./scultaCompiler.js";
+import {
+  compileScultaInJobDir,
+  getScultaSpecBundle,
+  getScultaSpecTopic,
+  type ScultaCompileResult,
+} from "./scultaCompiler.js";
 import { resolveLlmRuntime, type ResolvedLlmSummary } from "./llmConfig.js";
 import type { SaasConfig } from "../config.js";
 
@@ -28,6 +33,27 @@ export interface PiAgentRunResult {
   error?: string;
 }
 
+const VERIFIED_SCULTA_MINI_EXAMPLE = `
+# Verified Sculta-Pipe 0.4.7 Multi-Part Organic Sculpting Idioms (compiles cleanly with --scene --strict):
+units("m")
+# 1. Smooth sculpted torso via revolve() (r=0 at top & bottom to cap cleanly)
+body = revolve([(0, 0.25), (0.14, 0.35), (0.18, 0.55), (0.12, 0.72), (0, 0.78)], segs=36) | scale(0.85, 1.35, 1.0) | smooth(45) | mat("crimson_body", color=(0.82, 0.16, 0.12), roughness=0.45)
+# 2. Curved neck via bezier() + tube() embedded deeply into torso & head
+_neck_path = bezier([(0, -0.10, 0.68), (0, -0.22, 0.85), (0, -0.18, 1.02), (0, -0.24, 1.12)], segs=24)
+neck = tube(_neck_path, r=0.055) | smooth(45) | mat("flame_orange", color=(0.94, 0.42, 0.14), roughness=0.45)
+# 3. Tapered flowing feather/wing via bezier() + sweep(profile2d, path3d, scale_end=0.15)
+_feather_prof = [(-0.045, 0), (0, 0.015), (0.045, 0), (0, -0.015)]
+_tail_path = bezier([(0, 0.12, 0.45), (0, 0.42, 0.35), (0, 0.62, 0.14), (0, 0.75, 0.04)], segs=24)
+tail_center = sweep(_feather_prof, _tail_path, scale_end=0.15) | smooth(45) | mat("gold_plume", color=(0.98, 0.74, 0.18), metallic=0.35, roughness=0.30)
+# 4. Symmetric pair via _half | mirror("x") (IMPORTANT: mirror("x") keeps BOTH left & right sides together!)
+_wing_path = bezier([(-0.08, 0.0, 0.58), (-0.36, 0.04, 0.86), (-0.68, 0.08, 1.12), (-0.88, 0.04, 1.24)], segs=24)
+_wing_half = sweep([(-0.09, 0), (0, 0.025), (0.09, 0), (0, -0.025)], _wing_path, scale_end=0.18) | smooth(45)
+wings_primary = _wing_half | mirror("x") | mat("flame_wing", color=(0.96, 0.36, 0.12), roughness=0.40)
+# 5. Beak/claws via cone() pointing toward -Y (front), and grounded base strictly at z = 0
+beak = cone(0.038, 0.004, 0.11, segs=20) | rot(95, 0, 0) | move(0, -0.28, 1.12) | smooth(40) | mat("gold_beak", color=(0.98, 0.76, 0.22), metallic=0.4, roughness=0.28)
+perch_base = cyl(0.24, 0.08, segs=36) | bevel("top_rim", 0.02, segs=3) | align_z0(0.0) | smooth(40) | mat("obsidian_base", color=(0.16, 0.17, 0.22), roughness=0.65)
+`.trim();
+
 /**
  * Inspect current non-sensitive LLM runtime status (for `/api/health` and `/api/v1/meta`).
  */
@@ -35,13 +61,52 @@ export function getLlmStatus(config: SaasConfig): ResolvedLlmSummary {
   return resolveLlmRuntime(config.llm).summary;
 }
 
+function needsVisualRefinement(
+  latestCompile: ScultaCompileResult | null,
+  inspectedLatestPreview: boolean,
+  assistantSummary: string,
+): string[] {
+  const reasons: string[] = [];
+
+  if (!latestCompile || !latestCompile.ok) {
+    reasons.push("No passing watertight build exists yet. Fix source.sculta and call sculta_build_and_qa.");
+    return reasons;
+  }
+
+  if (!inspectedLatestPreview) {
+    reasons.push("You have not called `read` on `preview.png` after the latest compile.");
+  }
+
+  if (latestCompile.quality.severeWarnings.length > 0) {
+    for (const w of latestCompile.quality.severeWarnings) {
+      reasons.push(`Geometry QA warning: ${w}`);
+    }
+  }
+
+  const verdictPass = /QA_VERDICT:\s*PASS\b/i.test(assistantSummary);
+  const verdictFail = /QA_VERDICT:\s*FAIL\b/i.test(assistantSummary);
+  const admittedUnfixedDefect =
+    /(尚未达到|未达到.*标准|明显间隙|存在间隙|悬空|脱节|不连贯|not yet met|still has gaps|floating|disconnected)/i.test(
+      assistantSummary,
+    );
+
+  if (verdictFail || admittedUnfixedDefect || !verdictPass) {
+    reasons.push(
+      "Your summary either admitted unresolved visual defects (gaps/floating/mismatch) or omitted `QA_VERDICT: PASS`. Never stop with known visual defects—fix `source.sculta`, re-run `sculta_build_and_qa`, re-read `preview.png`, and confirm `QA_VERDICT: PASS`.",
+    );
+  }
+
+  return reasons;
+}
+
 /**
  * Execute `@mariozechner/pi-coding-agent` headlessly inside a strictly isolated per-job directory.
  *
  * Security boundary for third-party SaaS:
- * - Raw `bash` is explicitly disabled (`tools: ["read", "write", "edit", "sculta_build_and_qa"]`).
- * - Pi can only read/write/edit files inside `jobDir` and invoke the sandboxed `sculta_build_and_qa`
- *   compiler tool, then visually inspect `preview.png` via `read` to self-correct geometry.
+ * - Raw `bash` is explicitly disabled (`tools: ["read", "write", "edit", "sculta_spec", "sculta_build_and_qa"]`).
+ * - Pi receives the exact Sculta-Pipe 0.4.7 spec & verified idioms up front, can query `sculta_spec`
+ *   read-only, compiles via `sculta_build_and_qa`, visually inspects `preview.png` via `read`, and is
+ *   enforced through a Visual Self-QA refinement loop until geometry quality & visual inspection pass.
  */
 export async function runSandboxedPiModelingAgent(
   options: PiAgentRunOptions,
@@ -75,17 +140,48 @@ export async function runSandboxedPiModelingAgent(
   }
 
   let latestCompile: ScultaCompileResult | null = null;
+  let inspectedLatestPreview = false;
+
+  // Read-only Sculta spec lookup tool (safe replacement for `bash` running `sculta-3d spec`)
+  const scultaSpecTool = defineTool({
+    name: "sculta_spec",
+    label: "Read Sculta-Pipe 0.4.7 Syntax Spec",
+    description:
+      "Read official Sculta-Pipe 0.4.7 syntax documentation for a topic (`main`, `curves`, `scene`, `deform`, `uv`, `remesh`) without shell access.",
+    promptSnippet: "Inspect Sculta-Pipe 0.4.7 operators and parameters for main/curves/scene/deform/uv/remesh.",
+    parameters: Type.Object({
+      topic: Type.Optional(
+        Type.Union([
+          Type.Literal("main"),
+          Type.Literal("curves"),
+          Type.Literal("scene"),
+          Type.Literal("deform"),
+          Type.Literal("uv"),
+          Type.Literal("remesh"),
+        ]),
+      ),
+    }),
+    execute: async (_toolCallId, params) => {
+      const topic = params.topic ?? "main";
+      const text = await getScultaSpecTopic(config.scultaBin, topic);
+      return {
+        content: [{ type: "text", text }],
+        details: { topic },
+      };
+    },
+  });
 
   // Job-scoped Sculta compile & QA tool — prevents path escape outside jobDir
   const jobScultaTool = defineTool({
     name: "sculta_build_and_qa",
-    label: "Compile Sculta Model & Run Watertight QA",
+    label: "Compile Sculta Model & Run Watertight + Geometry QA",
     description:
-      "Compile source.sculta inside the isolated job workspace into model.glb, 1024px quad preview.png, blueprint.svg, and rig.json. Always inspect preview.png via read after compiling.",
+      "Compile source.sculta inside the isolated job workspace into model.glb, 1024px quad preview.png, blueprint.svg, and rig.json. Returns watertightness, bounding box, and geometry quality warnings. Always inspect preview.png via read after compiling.",
     promptSnippet:
-      "Compile source.sculta in the current job directory to model.glb + preview.png + blueprint.svg + rig.json and check WT=ok NM=0 B=0.",
+      "Compile source.sculta in the current job directory to model.glb + preview.png + blueprint.svg + rig.json and check WT=ok NM=0 B=0 + quality warnings.",
     promptGuidelines: [
       "Always inspect preview.png with the read tool after sculta_build_and_qa succeeds to verify front/right/top/iso views.",
+      "Fix all severeWarnings and any visual gaps/floating parts before finishing.",
     ],
     parameters: Type.Object({
       size: Type.Optional(Type.Number({ description: "Quad preview resolution (default 1024)" })),
@@ -107,12 +203,21 @@ export async function runSandboxedPiModelingAgent(
         previewSize: params.size ?? 1024,
       });
       latestCompile = res;
+      inspectedLatestPreview = false;
+
       onProgress(
         res.ok ? "visual_qa" : "compile_retry",
         res.ok
-          ? `Watertight PASS (${res.elapsedMs}ms, ${res.jointCount} joints). Running visual self-QA on preview.png...`
+          ? `Watertight PASS (${res.elapsedMs}ms, ${res.watertight.checkedParts} parts, ${res.quality.distinctMaterials} mats, ${res.jointCount} joints). Running visual self-QA on preview.png...`
           : `Compile failed (exit ${res.exitCode}). Agent will repair geometry.`,
-        { ok: res.ok, elapsedMs: res.elapsedMs, jointCount: res.jointCount },
+        {
+          ok: res.ok,
+          elapsedMs: res.elapsedMs,
+          checkedParts: res.watertight.checkedParts,
+          distinctMaterials: res.quality.distinctMaterials,
+          jointCount: res.jointCount,
+          qualityWarnings: res.quality.warnings,
+        },
       );
 
       const summary = JSON.stringify(
@@ -120,14 +225,18 @@ export async function runSandboxedPiModelingAgent(
           ok: res.ok,
           exitCode: res.exitCode,
           elapsedMs: res.elapsedMs,
+          checkedParts: res.watertight.checkedParts,
+          distinctMaterials: res.quality.distinctMaterials,
           jointCount: res.jointCount,
           allWatertight: res.watertight.allWatertight,
-          checkedParts: res.watertight.checkedParts,
+          bounds: res.quality.bounds,
+          qualityWarnings: res.quality.warnings,
+          severeWarnings: res.quality.severeWarnings,
           stdout: res.stdout.slice(0, 3500),
           stderr: res.stderr.slice(0, 2000),
           nextStep: res.ok
-            ? "Use the read tool on preview.png to visually inspect front/right/top/iso views and verify no clipping or inverted parts."
-            : "Fix the Sculta syntax or geometry error in source.sculta and call sculta_build_and_qa again.",
+            ? "Call `read` on `preview.png` right now to visually inspect front/right/top/iso views. Fix ALL severeWarnings and any visual gaps, floating parts, or poor proportions before finishing."
+            : "Fix the Sculta syntax or geometry error in source.sculta (use `sculta_spec` if unsure about syntax) and call sculta_build_and_qa again.",
         },
         null,
         2,
@@ -139,9 +248,10 @@ export async function runSandboxedPiModelingAgent(
     },
   });
 
-  // Load workspace Sculta modeling skill to guide Pi's modeling & Visual Self-QA loop
+  // Load workspace Sculta modeling skill + live cached Sculta 0.4.7 spec bundle
   const skillPath = path.resolve(process.cwd(), ".pi/skills/sculta-3d-modeling/SKILL.md");
   const skillGuide = fs.existsSync(skillPath) ? fs.readFileSync(skillPath, "utf8") : "";
+  const scultaSpecBundle = await getScultaSpecBundle(config.scultaBin);
 
   const loader = new DefaultResourceLoader({
     cwd: jobDir,
@@ -167,8 +277,8 @@ export async function runSandboxedPiModelingAgent(
     thinkingLevel: llmRuntime.thinkingLevel,
     resourceLoader: loader,
     sessionManager: SessionManager.inMemory(),
-    tools: ["read", "write", "edit", "sculta_build_and_qa"],
-    customTools: [jobScultaTool],
+    tools: ["read", "write", "edit", "sculta_spec", "sculta_build_and_qa"],
+    customTools: [scultaSpecTool, jobScultaTool],
   });
 
   let assistantSummary = "";
@@ -177,6 +287,12 @@ export async function runSandboxedPiModelingAgent(
       onProgress("agent_tool", `Pi executing tool: ${event.toolName}`, {
         toolName: event.toolName,
       });
+      if (event.toolName === "read") {
+        const argsJson = JSON.stringify(event.args || {});
+        if (argsJson.includes("preview.png")) {
+          inspectedLatestPreview = true;
+        }
+      }
     } else if (event.type === "message_end" && event.message.role === "assistant") {
       const textParts = event.message.content
         .filter((c): c is { type: "text"; text: string } => c.type === "text")
@@ -187,23 +303,60 @@ export async function runSandboxedPiModelingAgent(
     }
   });
 
+  const startedAt = Date.now();
+  const maxRefinementRounds = 2;
+
   try {
     const fullPrompt = [
       "You are the Nuwa SaaS 3D Modeling Agent running inside an isolated job workspace.",
       "Follow these modeling and Visual Self-QA rules strictly:",
       skillGuide,
       "",
-      "Job instructions:",
-      "1. Author or edit `source.sculta` in the current working directory to fulfill the user's 3D request.",
-      "2. Include `# @joint <name> <x> <y> <z>` and `# @bind <part> <joint>` annotations if building a rigged character.",
-      "3. Call `sculta_build_and_qa` to compile `model.glb`, `preview.png`, `blueprint.svg`, and `rig.json`.",
-      "4. Call `read` on `preview.png` to visually inspect all 4 views (F/R/T/ISO), fix any clipping/orientation/symmetry flaws, and re-run `sculta_build_and_qa` until `WT=ok NM=0 B=0` and visually verified.",
-      "5. Reply with a concise final summary of the verified 3D asset.",
+      "=== OFFICIAL SCULTA-PIPE 0.4.7 SYNTAX REFERENCE (USE THIS DIRECTLY — DO NOT GUESS SYNTAX) ===",
+      scultaSpecBundle,
+      "",
+      "=== VERIFIED MULTI-PART SCULPTING EXAMPLE ===",
+      VERIFIED_SCULTA_MINI_EXAMPLE,
+      "",
+      "Job Execution Protocol:",
+      "1. Author a rich, multi-part, multi-material `source.sculta` using sculpted curves/surfaces (`revolve`, `bezier + sweep`, `tube`, `cone`, `extrude2d`, `_half | mirror(\"x\")`, distinct `| mat(...)` materials). NEVER degrade into disconnected floating spheres or a single monochrome `union([...])`.",
+      "2. Ensure every adjacent part overlaps/embeds cleanly (zero floating gaps), faces `-Y`, and rests firmly on `z = 0` (either feet/claws at `z = 0` or a sculpted base/perch aligned via `align_z0(0.0)`).",
+      "3. For humanoid characters, include `# @joint` and `# @bind` annotations and `group(\"char/...\")`. For non-humanoid creatures/props (birds, phoenix, dragons, buildings, vehicles), prioritize iconic silhouette, layered sculpted parts, and multi-material richness.",
+      "4. Call `sculta_build_and_qa` to compile `model.glb`, `preview.png`, `blueprint.svg`, and `rig.json`.",
+      "5. Call `read` on `preview.png` to visually inspect all 4 views (Front, Right, Top, ISO). If ANY part is floating, disconnected, misaligned, monochrome, or looks like primitive spheres, you MUST edit `source.sculta`, re-run `sculta_build_and_qa`, and re-read `preview.png` until every flaw is fixed.",
+      "6. End your final response with `QA_VERDICT: PASS` ONLY after the latest `preview.png` visually passes all checks.",
       "",
       `User Request: ${prompt}`,
     ].join("\n");
 
     await session.prompt(fullPrompt);
+
+    // Visual Self-QA Refinement Gate: never let the agent quit early with known visual/geometry defects
+    for (let round = 1; round <= maxRefinementRounds; round++) {
+      if (Date.now() - startedAt > config.jobTimeoutMs * 0.85) break;
+      const issues = needsVisualRefinement(latestCompile, inspectedLatestPreview, assistantSummary);
+      if (issues.length === 0) break;
+
+      onProgress(
+        "visual_refinement",
+        `Visual QA gate triggered refinement round ${round}/${maxRefinementRounds}: ${issues[0]}`,
+        { round, issues },
+      );
+
+      const fixPrompt = [
+        `Visual Self-QA Gate (Refinement Round ${round}/${maxRefinementRounds}) — DO NOT STOP YET.`,
+        "The following issues must be fixed before this 3D model can be delivered:",
+        ...issues.map((item, idx) => `${idx + 1}. ${item}`),
+        "",
+        "Required actions right now:",
+        "- Edit `source.sculta` to resolve EVERY defect above (connect all floating gaps deeply, ground cleanly to z = 0, use sculpted `revolve`/`bezier + sweep`/`tube`/`cone` curves, and split into distinct multi-material named parts).",
+        "- Call `sculta_build_and_qa` and verify `WT=ok NM=0 B=0` with zero `severeWarnings`.",
+        "- Call `read` on the newly generated `preview.png` and verify all 4 views (F/R/T/ISO) look cohesive and match the user's request.",
+        "- Finish with a concise summary ending with `QA_VERDICT: PASS`.",
+      ].join("\n");
+
+      await session.prompt(fixPrompt);
+    }
 
     // Ensure final compile artifact exists even if agent edited source.sculta last
     if (!latestCompile && fs.existsSync(sourcePath)) {
