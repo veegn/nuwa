@@ -2,8 +2,13 @@ import fs from "node:fs";
 import path from "node:path";
 import { validateWebhookUrl } from "../auth.js";
 
-export type ReferenceProvider = "sketchfab" | "polyhaven" | "polypizza" | "custom-url";
-export type AllowedCcLicense = "CC0" | "CC-BY";
+export type ReferenceProvider =
+  | "google-images"
+  | "sketchfab"
+  | "polyhaven"
+  | "polypizza"
+  | "custom-url";
+export type AllowedCcLicense = "CC0" | "CC-BY" | "VISUAL-REF";
 export type RemixMode = "rebuild" | "kitbash";
 
 export interface CcReferenceAsset {
@@ -16,6 +21,9 @@ export interface CcReferenceAsset {
   attribution: string;
   sourceUrl: string;
   thumbnailUrl: string;
+  imageUrl?: string;
+  width?: number;
+  height?: number;
   downloadGlbUrl?: string;
   faceCount?: number;
   tags: string[];
@@ -23,49 +31,77 @@ export interface CcReferenceAsset {
 }
 
 export interface SearchReferenceOptions {
-  provider?: "all" | "sketchfab" | "polyhaven" | "polypizza";
+  provider?: "all" | "google-images" | "sketchfab" | "polyhaven" | "polypizza";
   limit?: number;
+  googleCseApiKey?: string;
+  googleCseCx?: string;
+  serperApiKey?: string;
+  serpapiApiKey?: string;
   polyPizzaApiKey?: string;
   sketchfabApiToken?: string;
+}
+
+export interface SearchReferenceResult {
+  queryEn: string;
+  searchQuery?: string;
+  googleConfigured: boolean;
+  backendUsed?: "google-cse" | "serper" | "serpapi" | "direct-url" | "3d-catalog" | "none";
+  setupHint?: string;
+  results: CcReferenceAsset[];
 }
 
 /**
  * Common Chinese -> English 3D keyword mapping so Chinese prompts hit rich CC0/CC-BY results.
  */
 const ZH_TO_EN_KEYWORDS: Array<[RegExp, string]> = [
-  [/小狐狸|狐狸|赤狐/g, "fox"],
-  [/小兔子|兔子|垂耳兔|玉兔/g, "rabbit bunny"],
-  [/小猫|猫咪|猫/g, "cat"],
-  [/小狗|狗狗|柯基|柴犬|狗/g, "dog"],
-  [/凤凰|朱雀/g, "phoenix bird"],
-  [/猫头鹰/g, "owl"],
-  [/老鹰|雄鹰|鹰/g, "eagle"],
-  [/飞龙|巨龙|东方龙|龙/g, "dragon"],
-  [/海豚/g, "dolphin"],
-  [/鲸鱼|鲸/g, "whale"],
-  [/鲨鱼/g, "shark"],
-  [/锦鲤|金鱼|小鱼|鱼/g, "fish"],
-  [/熊猫/g, "panda"],
-  [/小熊|北极熊|棕熊|熊/g, "bear"],
-  [/梅花鹿|麋鹿|小鹿|鹿/g, "deer"],
-  [/老虎|虎/g, "tiger"],
-  [/狮子|狮/g, "lion"],
-  [/骏马|小马|独角兽|马/g, "horse"],
-  [/大象|小象/g, "elephant"],
-  [/恐龙|霸王龙/g, "dinosaur"],
-  [/椅子|扶手椅|座椅/g, "chair"],
-  [/桌子|茶几/g, "table"],
-  [/花瓶|陶罐/g, "vase"],
-  [/宝箱|木箱/g, "chest"],
-  [/宝剑|长剑|剑/g, "sword"],
-  [/机器人|机甲/g, "robot"],
-  [/汽车|跑车|小车/g, "car"],
-  [/树木|松树|大树|树/g, "tree"],
-  [/灯笼|台灯|路灯/g, "lamp lantern"],
-  [/房子|小屋|亭子/g, "house"],
-  [/皇冠|王冠/g, "crown"],
-  [/帽子|贝雷帽/g, "hat"],
+  [/小狐狸|狐狸|赤狐/, "fox"],
+  [/小兔子|兔子|垂耳兔|玉兔/, "rabbit bunny"],
+  [/小猫|猫咪|猫/, "cat"],
+  [/小狗|狗狗|柯基|柴犬|狗/, "dog"],
+  [/凤凰|朱雀/, "phoenix bird"],
+  [/猫头鹰/, "owl"],
+  [/老鹰|雄鹰|鹰/, "eagle"],
+  [/飞龙|巨龙|东方龙|龙/, "dragon"],
+  [/海豚/, "dolphin"],
+  [/鲸鱼|鲸/, "whale"],
+  [/鲨鱼/, "shark"],
+  [/锦鲤|金鱼|小鱼|鱼/, "fish"],
+  [/熊猫/, "panda"],
+  [/小熊|北极熊|棕熊|熊/, "bear"],
+  [/梅花鹿|麋鹿|小鹿|鹿/, "deer"],
+  [/老虎|虎/, "tiger"],
+  [/狮子|狮/, "lion"],
+  [/骏马|小马|独角兽|马/, "horse"],
+  [/大象|小象/, "elephant"],
+  [/恐龙|霸王龙/, "dinosaur"],
+  [/椅子|扶手椅|座椅/, "chair"],
+  [/桌子|茶几/, "table"],
+  [/花瓶|陶罐/, "vase"],
+  [/宝箱|木箱/, "chest"],
+  [/宝剑|长剑|剑/, "sword"],
+  [/机器人|机甲/, "robot"],
+  [/汽车|跑车|小车/, "car"],
+  [/树木|松树|大树|树/, "tree"],
+  [/灯笼|台灯|路灯/, "lamp lantern"],
+  [/房子|小屋|亭子/, "house"],
+  [/皇冠|王冠/, "crown"],
+  [/帽子|贝雷帽/, "hat"],
 ];
+
+const PROP_OBJECT_KEYWORDS = new Set([
+  "chair",
+  "table",
+  "vase",
+  "chest",
+  "sword",
+  "car",
+  "tree",
+  "lamp",
+  "lantern",
+  "house",
+  "crown",
+  "hat",
+]);
 
 export function extractSearchQueryEn(rawQuery: string): string {
   const trimmed = rawQuery.trim();
@@ -84,11 +120,34 @@ export function extractSearchQueryEn(rawQuery: string): string {
 }
 
 /**
+ * Build a Google Images query specifically targeting 4-view / turnaround orthographic reference sheets
+ * so multimodal 3D reconstruction gets Front, Side, Back, and Top proportions in one sheet.
+ */
+export function buildGoogleTurnaroundQuery(rawQuery: string): { subjectEn: string; searchQuery: string } {
+  const subjectEn = extractSearchQueryEn(rawQuery);
+  const alreadyHasViewTerms = /(turnaround|orthographic|model sheet|4 view|three view|front.*side|reference sheet)/i.test(
+    subjectEn,
+  );
+  if (alreadyHasViewTerms) {
+    return { subjectEn, searchQuery: subjectEn };
+  }
+  const tokens = subjectEn.toLowerCase().split(/\s+/);
+  const isProp = tokens.some((t) => PROP_OBJECT_KEYWORDS.has(t));
+  const suffix = isProp
+    ? "orthographic 4 view reference sheet front side top"
+    : "3d character turnaround sheet front side back view";
+  return {
+    subjectEn,
+    searchQuery: `${subjectEn} ${suffix}`.trim(),
+  };
+}
+
+/**
  * Strict CC Commercial-Remix License Filter:
  * - Allows ONLY CC0 (Public Domain) and CC-BY (Attribution).
  * - Blocks NC (NonCommercial), ND (NoDerivs), SA (ShareAlike), Editorial, Standard.
  */
-export function classifyAllowedCcLicense(rawLabel: string | undefined): AllowedCcLicense | null {
+export function classifyAllowedCcLicense(rawLabel: string | undefined): "CC0" | "CC-BY" | null {
   if (!rawLabel) return null;
   const s = rawLabel.toLowerCase();
   if (/(noncommercial|non-commercial|\bnc\b|noderiv|no-deriv|\bnd\b|sharealike|share-alike|\bsa\b|standard|editorial)/i.test(s)) {
@@ -97,6 +156,58 @@ export function classifyAllowedCcLicense(rawLabel: string | undefined): AllowedC
   if (/(cc0|public domain|cc-0)/i.test(s)) return "CC0";
   if (/(cc attribution|cc-by|cc by|\bby\b)/i.test(s)) return "CC-BY";
   return null;
+}
+
+/**
+ * License resolver separating 3D mesh redistribution (`kitbashRequested: true` -> strict CC0/CC-BY only)
+ * from 2D visual reference rebuild (`kitbashRequested: false` -> also allows Google Image visual refs).
+ */
+export function classifyReferenceLicense(
+  rawLabel: string | undefined,
+  options: { kitbashRequested?: boolean } = {},
+): AllowedCcLicense | null {
+  const strict = classifyAllowedCcLicense(rawLabel);
+  if (strict) return strict;
+  if (!options.kitbashRequested && rawLabel && /(visual[-_\s]?ref|google[-_\s]?images|turnaround|reference image)/i.test(rawLabel)) {
+    return "VISUAL-REF";
+  }
+  return null;
+}
+
+/**
+ * Wrap a direct pasted image URL into a safe Visual-Rebuild reference asset.
+ */
+export function buildDirectImageReference(rawUrl: string, title?: string): CcReferenceAsset {
+  const trimmed = rawUrl.trim();
+  const check = validateWebhookUrl(trimmed);
+  if (!check.valid) {
+    throw new Error(`Invalid reference image URL: ${check.error}`);
+  }
+  let host = "custom-image";
+  let fallbackTitle = "四视图参考图";
+  try {
+    const parsed = new URL(trimmed);
+    host = parsed.hostname;
+    const base = path.basename(parsed.pathname).replace(/\.[a-z0-9]+$/i, "").replace(/[-_]+/g, " ").trim();
+    if (base) fallbackTitle = base.slice(0, 60);
+  } catch {
+    // Ignore parse error after validateWebhookUrl
+  }
+  const cleanTitle = (title || fallbackTitle).slice(0, 100);
+  return {
+    id: `image-url:${Buffer.from(trimmed).toString("base64url").slice(0, 20)}`,
+    provider: "custom-url",
+    title: cleanTitle,
+    author: host,
+    license: "VISUAL-REF",
+    licenseLabel: "Visual Reference Image",
+    attribution: `Visual 4-View Reference (${host}) — ${trimmed}`,
+    sourceUrl: trimmed,
+    thumbnailUrl: trimmed,
+    imageUrl: trimmed,
+    tags: ["4-view", "turnaround", "visual-ref"],
+    supportsKitbash: false,
+  };
 }
 
 // In-memory cache for Poly Haven 100% CC0 3D models catalog (TTL 15 min)
@@ -319,47 +430,380 @@ async function searchPolyPizza(
   }
 }
 
+export function isGoogleImagesConfigured(options: SearchReferenceOptions): boolean {
+  return Boolean(
+    (options.googleCseApiKey && options.googleCseCx) ||
+      options.serperApiKey ||
+      options.serpapiApiKey,
+  );
+}
+
+function scoreTurnaroundSheetCandidate(item: CcReferenceAsset): number {
+  let score = 0;
+  const t = item.title.toLowerCase();
+  if (/(turnaround|orthographic|model sheet|4[- ]view|three[- ]view|三视图|四视图)/.test(t)) score += 6;
+  if (/(front|side|back|character sheet|reference)/.test(t)) score += 3;
+  if (item.width && item.height && item.width >= 500) {
+    const ratio = item.width / Math.max(1, item.height);
+    // Turnaround sheets are typically landscape or square (1.0 .. 2.4)
+    if (ratio >= 0.95 && ratio <= 2.6) score += 3;
+  }
+  return score;
+}
+
+export function parseGoogleCseItems(data: {
+  items?: Array<{
+    title?: string;
+    link?: string;
+    displayLink?: string;
+    image?: {
+      contextLink?: string;
+      thumbnailLink?: string;
+      width?: number;
+      height?: number;
+    };
+  }>;
+}): CcReferenceAsset[] {
+  const out: CcReferenceAsset[] = [];
+  for (const item of data.items || []) {
+    if (!item.link || !item.title) continue;
+    const sourceUrl = item.image?.contextLink || item.link;
+    const host = item.displayLink || "google-images";
+    out.push({
+      id: `google-img:${Buffer.from(item.link).toString("base64url").slice(0, 20)}`,
+      provider: "google-images",
+      title: item.title.slice(0, 100),
+      author: host,
+      license: "VISUAL-REF",
+      licenseLabel: "Google Picture Turnaround Ref",
+      attribution: `"${item.title.slice(0, 70)}" via Google Images (${host}) — ${sourceUrl}`,
+      sourceUrl,
+      thumbnailUrl: item.image?.thumbnailLink || item.link,
+      imageUrl: item.link,
+      width: item.image?.width,
+      height: item.image?.height,
+      tags: ["google-images", "4-view", "turnaround"],
+      supportsKitbash: false,
+    });
+  }
+  return out;
+}
+
+export function parseSerperImagesPayload(data: {
+  images?: Array<{
+    title?: string;
+    imageUrl?: string;
+    thumbnailUrl?: string;
+    source?: string;
+    link?: string;
+    imageWidth?: number;
+    imageHeight?: number;
+  }>;
+}): CcReferenceAsset[] {
+  const out: CcReferenceAsset[] = [];
+  for (const item of data.images || []) {
+    if (!item.imageUrl || !item.title) continue;
+    const sourceUrl = item.link || item.imageUrl;
+    const host = item.source || "google-images";
+    out.push({
+      id: `google-img:${Buffer.from(item.imageUrl).toString("base64url").slice(0, 20)}`,
+      provider: "google-images",
+      title: item.title.slice(0, 100),
+      author: host,
+      license: "VISUAL-REF",
+      licenseLabel: "Google Picture Turnaround Ref",
+      attribution: `"${item.title.slice(0, 70)}" via Google Images (${host}) — ${sourceUrl}`,
+      sourceUrl,
+      thumbnailUrl: item.thumbnailUrl || item.imageUrl,
+      imageUrl: item.imageUrl,
+      width: item.imageWidth,
+      height: item.imageHeight,
+      tags: ["google-images", "4-view", "turnaround"],
+      supportsKitbash: false,
+    });
+  }
+  return out;
+}
+
+export function parseSerpApiImagesPayload(data: {
+  images_results?: Array<{
+    title?: string;
+    original?: string;
+    thumbnail?: string;
+    source?: string;
+    link?: string;
+    original_width?: number;
+    original_height?: number;
+  }>;
+}): CcReferenceAsset[] {
+  const out: CcReferenceAsset[] = [];
+  for (const item of data.images_results || []) {
+    const imgUrl = item.original || item.thumbnail;
+    if (!imgUrl || !item.title) continue;
+    const sourceUrl = item.link || imgUrl;
+    const host = item.source || "google-images";
+    out.push({
+      id: `google-img:${Buffer.from(imgUrl).toString("base64url").slice(0, 20)}`,
+      provider: "google-images",
+      title: item.title.slice(0, 100),
+      author: host,
+      license: "VISUAL-REF",
+      licenseLabel: "Google Picture Turnaround Ref",
+      attribution: `"${item.title.slice(0, 70)}" via Google Images (${host}) — ${sourceUrl}`,
+      sourceUrl,
+      thumbnailUrl: item.thumbnail || imgUrl,
+      imageUrl: imgUrl,
+      width: item.original_width,
+      height: item.original_height,
+      tags: ["google-images", "4-view", "turnaround"],
+      supportsKitbash: false,
+    });
+  }
+  return out;
+}
+
+async function searchGoogleTurnaroundImages(
+  searchQuery: string,
+  limit: number,
+  options: SearchReferenceOptions,
+): Promise<{
+  backendUsed: "google-cse" | "serper" | "serpapi" | "none";
+  results: CcReferenceAsset[];
+}> {
+  // 1. Official Google Custom Search JSON API (searchType=image)
+  if (options.googleCseApiKey && options.googleCseCx) {
+    try {
+      const url = new URL("https://www.googleapis.com/customsearch/v1");
+      url.searchParams.set("key", options.googleCseApiKey);
+      url.searchParams.set("cx", options.googleCseCx);
+      url.searchParams.set("q", searchQuery);
+      url.searchParams.set("searchType", "image");
+      url.searchParams.set("num", String(Math.min(10, Math.max(4, limit))));
+      url.searchParams.set("imgSize", "large");
+      url.searchParams.set("safe", "active");
+      const res = await fetch(url.toString(), { signal: AbortSignal.timeout(8000) });
+      if (res.ok) {
+        const parsed = parseGoogleCseItems((await res.json()) as Parameters<typeof parseGoogleCseItems>[0]);
+        parsed.sort((a, b) => scoreTurnaroundSheetCandidate(b) - scoreTurnaroundSheetCandidate(a));
+        return { backendUsed: "google-cse", results: parsed.slice(0, limit) };
+      }
+    } catch {
+      // Fall through to next provider if configured
+    }
+  }
+
+  // 2. Serper.dev Google Images API
+  if (options.serperApiKey) {
+    try {
+      const res = await fetch("https://google.serper.dev/images", {
+        method: "POST",
+        headers: {
+          "X-API-KEY": options.serperApiKey,
+          "Content-Type": "application/json",
+        },
+        body: JSON.stringify({ q: searchQuery, num: Math.min(20, Math.max(6, limit * 2)) }),
+        signal: AbortSignal.timeout(8000),
+      });
+      if (res.ok) {
+        const parsed = parseSerperImagesPayload((await res.json()) as Parameters<typeof parseSerperImagesPayload>[0]);
+        parsed.sort((a, b) => scoreTurnaroundSheetCandidate(b) - scoreTurnaroundSheetCandidate(a));
+        return { backendUsed: "serper", results: parsed.slice(0, limit) };
+      }
+    } catch {
+      // Fall through
+    }
+  }
+
+  // 3. SerpAPI Google Images
+  if (options.serpapiApiKey) {
+    try {
+      const url = new URL("https://serpapi.com/search.json");
+      url.searchParams.set("engine", "google_images");
+      url.searchParams.set("q", searchQuery);
+      url.searchParams.set("api_key", options.serpapiApiKey);
+      const res = await fetch(url.toString(), { signal: AbortSignal.timeout(8000) });
+      if (res.ok) {
+        const parsed = parseSerpApiImagesPayload((await res.json()) as Parameters<typeof parseSerpApiImagesPayload>[0]);
+        parsed.sort((a, b) => scoreTurnaroundSheetCandidate(b) - scoreTurnaroundSheetCandidate(a));
+        return { backendUsed: "serpapi", results: parsed.slice(0, limit) };
+      }
+    } catch {
+      // Fall through
+    }
+  }
+
+  return { backendUsed: "none", results: [] };
+}
+
+export interface ReferenceConfigKeys {
+  googleCseApiKey?: string;
+  googleCseCx?: string;
+  serperApiKey?: string;
+  serpapiApiKey?: string;
+  polyPizzaApiKey?: string;
+  sketchfabApiToken?: string;
+}
+
+export function searchReferencesWithConfig(
+  rawQuery: string,
+  keys: ReferenceConfigKeys,
+  options: { provider?: SearchReferenceOptions["provider"]; limit?: number } = {},
+): Promise<SearchReferenceResult> {
+  return searchCcReferences(rawQuery, {
+    provider: options.provider,
+    limit: options.limit,
+    googleCseApiKey: keys.googleCseApiKey,
+    googleCseCx: keys.googleCseCx,
+    serperApiKey: keys.serperApiKey,
+    serpapiApiKey: keys.serpapiApiKey,
+    polyPizzaApiKey: keys.polyPizzaApiKey,
+    sketchfabApiToken: keys.sketchfabApiToken,
+  });
+}
+
 /**
- * Search across enabled online CC0 / CC-BY 3D model catalogs in parallel.
+ * Shared parser/validator for `body.referenceAsset` across `/generate` and `/resume` endpoints.
+ */
+export function parseIncomingReferenceAsset(
+  raw: Record<string, unknown>,
+  kitbashRequested: boolean,
+): { asset?: CcReferenceAsset; error?: string } {
+  const rawLic =
+    typeof raw.licenseLabel === "string"
+      ? raw.licenseLabel
+      : typeof raw.license === "string"
+        ? raw.license
+        : undefined;
+  const license = classifyReferenceLicense(rawLic, { kitbashRequested });
+  if (!license) {
+    return {
+      error: kitbashRequested
+        ? "Reference asset license not permitted for GLB kitbashing. Only CC0 and CC-BY assets are allowed."
+        : "Reference asset license not permitted.",
+    };
+  }
+
+  const dlUrl = typeof raw.downloadGlbUrl === "string" ? raw.downloadGlbUrl.trim() : undefined;
+  if (dlUrl) {
+    const check = validateWebhookUrl(dlUrl);
+    if (!check.valid) return { error: `Invalid reference downloadGlbUrl: ${check.error}` };
+  }
+  const imageUrl = typeof raw.imageUrl === "string" ? raw.imageUrl.trim() : undefined;
+  if (imageUrl) {
+    const check = validateWebhookUrl(imageUrl);
+    if (!check.valid) return { error: `Invalid reference imageUrl: ${check.error}` };
+  }
+  const thumbnailUrl = typeof raw.thumbnailUrl === "string" ? raw.thumbnailUrl.trim() : "";
+  if (thumbnailUrl) {
+    const check = validateWebhookUrl(thumbnailUrl);
+    if (!check.valid) return { error: `Invalid reference thumbnailUrl: ${check.error}` };
+  }
+
+  const provider: ReferenceProvider =
+    raw.provider === "google-images" ||
+    raw.provider === "sketchfab" ||
+    raw.provider === "polyhaven" ||
+    raw.provider === "polypizza" ||
+    raw.provider === "custom-url"
+      ? raw.provider
+      : "custom-url";
+
+  const title = typeof raw.title === "string" ? raw.title.slice(0, 120) : "Turnaround Reference";
+  const author = typeof raw.author === "string" ? raw.author.slice(0, 80) : "Web Source";
+  const sourceUrl = typeof raw.sourceUrl === "string" ? raw.sourceUrl : dlUrl || imageUrl || "";
+  const licenseLabel = typeof raw.licenseLabel === "string" ? raw.licenseLabel : license;
+
+  return {
+    asset: {
+      id: typeof raw.id === "string" ? raw.id : "custom:ref",
+      provider,
+      title,
+      author,
+      license,
+      licenseLabel,
+      attribution:
+        typeof raw.attribution === "string" && raw.attribution.trim()
+          ? raw.attribution
+          : `"${title}" (${licenseLabel}) — ${sourceUrl}`,
+      sourceUrl,
+      thumbnailUrl: thumbnailUrl || imageUrl || "",
+      imageUrl,
+      width: typeof raw.width === "number" ? raw.width : undefined,
+      height: typeof raw.height === "number" ? raw.height : undefined,
+      downloadGlbUrl: dlUrl,
+      faceCount: typeof raw.faceCount === "number" ? raw.faceCount : undefined,
+      tags: Array.isArray(raw.tags) ? raw.tags.map(String).slice(0, 8) : [],
+      supportsKitbash:
+        provider === "google-images"
+          ? false
+          : Boolean(dlUrl || provider === "polyhaven" || raw.supportsKitbash),
+    },
+  };
+}
+
+/**
+ * Search 4-view turnaround reference images from Google Images by default
+ * (supports direct image URL paste cleanly too; legacy 3D catalogs only when explicitly requested).
  */
 export async function searchCcReferences(
   rawQuery: string,
   options: SearchReferenceOptions = {},
-): Promise<{ queryEn: string; results: CcReferenceAsset[] }> {
+): Promise<SearchReferenceResult> {
   const provider = options.provider || "all";
   const limit = Math.max(1, Math.min(20, options.limit || 8));
-  const queryEn = extractSearchQueryEn(rawQuery);
+  const trimmed = rawQuery.trim();
 
-  const tasks: Array<Promise<CcReferenceAsset[]>> = [];
-  if (provider === "all" || provider === "polypizza") {
-    tasks.push(searchPolyPizza(queryEn, limit, options.polyPizzaApiKey));
+  // Direct pasted image URL (e.g. copied from Google Images in browser)
+  if (/^https?:\/\/\S+/i.test(trimmed)) {
+    const direct = buildDirectImageReference(trimmed);
+    return {
+      queryEn: direct.title,
+      searchQuery: trimmed,
+      googleConfigured: true,
+      backendUsed: "direct-url",
+      results: [direct],
+    };
   }
-  if (provider === "all" || provider === "sketchfab") {
-    tasks.push(searchSketchfab(queryEn, limit, options.sketchfabApiToken));
+
+  const { subjectEn, searchQuery } = buildGoogleTurnaroundQuery(trimmed);
+
+  // Explicit legacy 3D mesh catalog search (only when explicitly requested via ?provider=sketchfab|polyhaven|polypizza)
+  if (provider === "sketchfab" || provider === "polyhaven" || provider === "polypizza") {
+    const tasks: Array<Promise<CcReferenceAsset[]>> = [];
+    if (provider === "polypizza") tasks.push(searchPolyPizza(subjectEn, limit, options.polyPizzaApiKey));
+    if (provider === "sketchfab") tasks.push(searchSketchfab(subjectEn, limit, options.sketchfabApiToken));
+    if (provider === "polyhaven") tasks.push(searchPolyHaven(subjectEn, limit));
+    const settled = await Promise.all(tasks);
+    return {
+      queryEn: subjectEn,
+      searchQuery: subjectEn,
+      googleConfigured: isGoogleImagesConfigured(options),
+      backendUsed: "3d-catalog",
+      results: settled.flat().slice(0, limit),
+    };
   }
-  if (provider === "all" || provider === "polyhaven") {
-    tasks.push(searchPolyHaven(queryEn, limit));
+
+  // Primary Default: Google Picture 4-View Turnaround Sheets
+  const googleConfigured = isGoogleImagesConfigured(options);
+  if (!googleConfigured) {
+    return {
+      queryEn: subjectEn,
+      searchQuery,
+      googleConfigured: false,
+      backendUsed: "none",
+      setupHint:
+        "尚未配置 Google Picture 检索密钥。请在服务端 .env 配置 GOOGLE_CSE_API_KEY + GOOGLE_CSE_CX（或 SERPER_API_KEY / SERPAPI_API_KEY）以自动检索 Google 四视图；也可直接将 Google 图片链接粘贴到检索框立即使用。",
+      results: [],
+    };
   }
 
-  const settled = await Promise.all(tasks);
-  const merged = settled.flat();
-
-  // Prefer CC0 & lower-poly assets with direct kitbash GLB support first
-  merged.sort((a, b) => {
-    const scoreA =
-      (a.supportsKitbash ? 4 : 0) +
-      (a.license === "CC0" ? 2 : 0) +
-      (a.faceCount && a.faceCount < 25000 ? 2 : 0);
-    const scoreB =
-      (b.supportsKitbash ? 4 : 0) +
-      (b.license === "CC0" ? 2 : 0) +
-      (b.faceCount && b.faceCount < 25000 ? 2 : 0);
-    return scoreB - scoreA;
-  });
-
+  const googleRes = await searchGoogleTurnaroundImages(searchQuery, limit, options);
   return {
-    queryEn,
-    results: merged.slice(0, limit),
+    queryEn: subjectEn,
+    searchQuery,
+    googleConfigured: true,
+    backendUsed: googleRes.backendUsed,
+    results: googleRes.results,
   };
 }
 
@@ -503,28 +947,33 @@ export async function prepareReferenceInJobDir(options: {
   const { asset, jobDir, wantGlb, maxGlbBytes = 6 * 1024 * 1024, sketchfabApiToken, polyPizzaApiKey } =
     options;
 
-  const allowed = classifyAllowedCcLicense(asset.licenseLabel || asset.license);
+  const allowed = classifyReferenceLicense(asset.licenseLabel || asset.license, {
+    kitbashRequested: wantGlb,
+  });
   if (!allowed) {
     throw new Error(
-      `Reference asset license "${asset.licenseLabel}" is not allowed. Only CC0 and CC-BY licenses are permitted for commercial SaaS remixing.`,
+      `Reference asset license "${asset.licenseLabel}" is not allowed${wantGlb ? " for GLB kitbashing (requires CC0 or CC-BY)" : ""}.`,
     );
   }
 
   fs.mkdirSync(jobDir, { recursive: true });
   const result: PreparedReferenceFiles = { asset };
 
-  // 1. Download visual thumbnail so Pi can inspect silhouette, proportions, and palette via `read`
-  if (asset.thumbnailUrl) {
+  // 1. Download full-res turnaround sheet (or thumbnail fallback) so Pi Vision `read` sees crisp 4-view outlines
+  const imgCandidates = [...new Set([asset.imageUrl, asset.thumbnailUrl].filter((u): u is string => Boolean(u)))];
+  for (const candidateUrl of imgCandidates) {
     try {
-      const { buffer, contentType } = await downloadPublicBuffer(asset.thumbnailUrl, 2 * 1024 * 1024);
+      const { buffer, contentType } = await downloadPublicBuffer(candidateUrl, 4 * 1024 * 1024);
+      if (!contentType.startsWith("image/") && buffer.length < 16) continue;
       const ext = contentType.includes("png") ? "png" : contentType.includes("webp") ? "webp" : "jpg";
       const thumbFilename = `ref_thumb.${ext}`;
       const thumbPath = path.join(jobDir, thumbFilename);
       fs.writeFileSync(thumbPath, buffer);
       result.thumbPath = thumbPath;
       result.thumbFilename = thumbFilename;
+      break;
     } catch {
-      // Non-fatal: proceed even if external thumbnail CDN fails
+      // Try next URL candidate (e.g. thumbnailUrl fallback)
     }
   }
 

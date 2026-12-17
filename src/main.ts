@@ -26,14 +26,15 @@ type CameraViewMode = "front" | "iso" | "side" | "top" | "theatre";
 
 interface CcReferenceDto {
   id: string;
-  provider: "sketchfab" | "polyhaven" | "polypizza" | "custom-url";
+  provider: "google-images" | "sketchfab" | "polyhaven" | "polypizza" | "custom-url";
   title: string;
   author: string;
-  license: "CC0" | "CC-BY";
+  license: "CC0" | "CC-BY" | "VISUAL-REF";
   licenseLabel: string;
   attribution: string;
   sourceUrl: string;
   thumbnailUrl: string;
+  imageUrl?: string;
   downloadGlbUrl?: string;
   faceCount?: number;
   tags: string[];
@@ -1763,6 +1764,14 @@ async function initStudio() {
     refResultsGrid.querySelectorAll<HTMLElement>(".ref-card").forEach((el) => {
       el.classList.toggle("selected", el.dataset.refId === selectedReference?.id);
     });
+    const kitbashOpt = remixModeSelect.querySelector<HTMLOptionElement>('option[value="kitbash"]');
+    if (kitbashOpt) {
+      const blocked = Boolean(selectedReference && !selectedReference.supportsKitbash);
+      kitbashOpt.disabled = blocked;
+      if (blocked && remixModeSelect.value === "kitbash") {
+        remixModeSelect.value = "rebuild";
+      }
+    }
     syncComposerContextUi();
   };
 
@@ -1773,9 +1782,9 @@ async function initStudio() {
 
   refSearchBtn.addEventListener("click", async () => {
     if (!saasApiAvailable) await detectSaasBackend();
-    const q = (refQueryInput.value.trim() || promptInput.value.trim()).slice(0, 80);
+    const q = (refQueryInput.value.trim() || promptInput.value.trim()).slice(0, 300);
     if (!q) {
-      showNoticeMessage("请先输入检索关键词或 3D 需求描述后再搜索 CC0/CC-BY 参考模型。");
+      showNoticeMessage("请输入检索关键词（如 狐狸 / fox）或直接粘贴四视图图片 URL。");
       return;
     }
     refSearchBtn.disabled = true;
@@ -1784,7 +1793,13 @@ async function initStudio() {
       const res = await fetch(`/api/v1/references/search?q=${encodeURIComponent(q)}&limit=6`, {
         headers: getApiHeaders(),
       });
-      const data = (await res.json()) as { results?: CcReferenceDto[]; error?: string };
+      const data = (await res.json()) as {
+        results?: CcReferenceDto[];
+        googleConfigured?: boolean;
+        backendUsed?: string;
+        setupHint?: string;
+        error?: string;
+      };
       if (!res.ok) {
         showNoticeMessage(`参考检索失败: ${data.error || res.statusText}`);
         return;
@@ -1793,8 +1808,11 @@ async function initStudio() {
       refResultsGrid.innerHTML = "";
       refResultsGrid.classList.remove("hidden");
       if (list.length === 0) {
-        refResultsGrid.innerHTML =
-          '<div class="jobs-empty" style="grid-column:span 2">未找到符合 CC0/CC-BY 协议的模型，换个英文或动物/物体关键词试试</div>';
+        const hint =
+          !data.googleConfigured && data.setupHint
+            ? data.setupHint
+            : "Google Picture 暂未返回匹配的四视图，可换英文关键词（如 fox turnaround sheet）或直接粘贴图片 URL。";
+        refResultsGrid.innerHTML = `<div class="jobs-empty" style="grid-column:span 2;line-height:1.45">${hint}</div>`;
         return;
       }
       for (const item of list) {
@@ -1802,13 +1820,18 @@ async function initStudio() {
         card.className = "ref-card";
         card.dataset.refId = item.id;
         card.title = item.attribution;
+        const badgeLabel =
+          item.provider === "google-images"
+            ? "4-VIEW"
+            : `${item.license}${item.supportsKitbash ? " · GLB" : ""}`;
+        const providerLabel = item.provider === "google-images" ? "Google" : item.provider;
         card.innerHTML = `
           <img src="${item.thumbnailUrl}" alt="${item.title}" loading="lazy" />
           <div class="ref-card-meta">
             <div class="ref-card-title">${item.title}</div>
             <div class="ref-card-sub">
-              <span class="ref-license-tag">${item.license}${item.supportsKitbash ? " · GLB" : ""}</span>
-              <span>${item.provider}</span>
+              <span class="ref-license-tag">${badgeLabel}</span>
+              <span>${providerLabel}</span>
             </div>
           </div>
         `;
@@ -1817,6 +1840,9 @@ async function initStudio() {
           updateSelectedReferenceUi();
         });
         refResultsGrid.appendChild(card);
+      }
+      if (data.backendUsed === "direct-url" && list.length === 1) {
+        selectedReference = list[0];
       }
       updateSelectedReferenceUi();
     } catch (err) {
@@ -2441,8 +2467,15 @@ async function initStudio() {
 
       const remixSel = document.createElement("select");
       remixSel.className = "hitl-select";
-      remixSel.innerHTML = `<option value="rebuild">视觉参考重建（完整绑骨）</option><option value="kitbash">GLB 直引二创</option>`;
+      remixSel.innerHTML = `<option value="rebuild">四视图视觉重建（完整绑骨）</option><option value="kitbash">GLB 直引二创</option>`;
       remixSel.value = plan.remixMode || "rebuild";
+      const syncHitlRemixOpt = () => {
+        const kbOpt = remixSel.querySelector<HTMLOptionElement>('option[value="kitbash"]');
+        if (!kbOpt) return;
+        const disableKb = Boolean(selectedCand && !selectedCand.supportsKitbash);
+        kbOpt.disabled = disableKb;
+        if (disableKb && remixSel.value === "kitbash") remixSel.value = "rebuild";
+      };
       slot.appendChild(remixSel);
 
       const candGrid = document.createElement("div");
@@ -2455,6 +2488,7 @@ async function initStudio() {
         noneCard.innerHTML = `<div class="hitl-cand-none">✨ 纯 AI 原创</div><div class="hitl-cand-meta">不引用外部</div>`;
         noneCard.addEventListener("click", () => {
           selectedCand = null;
+          syncHitlRemixOpt();
           renderCands();
         });
         candGrid.appendChild(noneCard);
@@ -2462,14 +2496,17 @@ async function initStudio() {
           const c = document.createElement("button");
           c.type = "button";
           c.className = `hitl-cand-card${selectedCand?.id === cand.id ? " selected" : ""}`;
-          c.innerHTML = `<img src="${cand.thumbnailUrl}" alt="${cand.title}" /><div class="hitl-cand-meta">${cand.license} · ${cand.title}</div>`;
+          const tag = cand.provider === "google-images" ? "Google 4-View" : cand.license;
+          c.innerHTML = `<img src="${cand.thumbnailUrl}" alt="${cand.title}" /><div class="hitl-cand-meta">${tag} · ${cand.title}</div>`;
           c.addEventListener("click", () => {
             selectedCand = cand;
             if (cand.supportsKitbash) remixSel.value = "kitbash";
+            syncHitlRemixOpt();
             renderCands();
           });
           candGrid.appendChild(c);
         }
+        syncHitlRemixOpt();
       };
       renderCands();
       slot.appendChild(candGrid);

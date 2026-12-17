@@ -47,6 +47,10 @@ export interface SaasConfig {
   browserExecutable: string | undefined;
   polyPizzaApiKey: string | undefined;
   sketchfabApiToken: string | undefined;
+  googleCseApiKey: string | undefined;
+  googleCseCx: string | undefined;
+  serperApiKey: string | undefined;
+  serpapiApiKey: string | undefined;
   maxReferenceGlbBytes: number;
 }
 
@@ -183,6 +187,10 @@ export function loadConfig(cwd = process.cwd(), options?: { skipDotEnv?: boolean
     browserExecutable: process.env.REMOTION_BROWSER_EXECUTABLE || process.env.CHROME_PATH || undefined,
     polyPizzaApiKey: (process.env.POLY_PIZZA_API_KEY || "").trim() || undefined,
     sketchfabApiToken: (process.env.SKETCHFAB_API_TOKEN || "").trim() || undefined,
+    googleCseApiKey: (process.env.GOOGLE_CSE_API_KEY || "").trim() || undefined,
+    googleCseCx: (process.env.GOOGLE_CSE_CX || "").trim() || undefined,
+    serperApiKey: (process.env.SERPER_API_KEY || "").trim() || undefined,
+    serpapiApiKey: (process.env.SERPAPI_API_KEY || "").trim() || undefined,
     maxReferenceGlbBytes: Math.max(
       512 * 1024,
       Number(process.env.MAX_REF_GLB_BYTES || 6 * 1024 * 1024),

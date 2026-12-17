@@ -20,8 +20,12 @@ import { loadConfig } from "../dist-server/config.js";
 import { resolveLlmRuntime } from "../dist-server/services/llmConfig.js";
 import { routeArchetypeFromPrompt } from "../dist-server/services/archetypeRouter.js";
 import {
+  buildGoogleTurnaroundQuery,
   classifyAllowedCcLicense,
+  classifyReferenceLicense,
   extractSearchQueryEn,
+  parseGoogleCseItems,
+  parseSerperImagesPayload,
 } from "../dist-server/services/referenceSearch.js";
 import { inspectGlbBounds, mergeBaseAndAddonsGlb } from "../dist-server/services/glbKitbasher.js";
 import { runRigQaValidation } from "../dist-server/services/rigQaValidator.js";
@@ -78,6 +82,42 @@ async function main() {
   assert.equal(classifyAllowedCcLicense("CC Attribution-ShareAlike"), null);
   assert.equal(classifyAllowedCcLicense("Standard"), null);
   assert.equal(extractSearchQueryEn("生成一只可爱的小狐狸"), "fox");
+  assert.equal(classifyReferenceLicense("Visual Reference Image", { kitbashRequested: false }), "VISUAL-REF");
+  assert.equal(classifyReferenceLicense("Visual Reference Image", { kitbashRequested: true }), null);
+
+  // Verify Google Picture 4-View turnaround query builder & payload parsers
+  const foxTurnaround = buildGoogleTurnaroundQuery("生成一只可爱的小狐狸");
+  assert.equal(foxTurnaround.subjectEn, "fox");
+  assert.match(foxTurnaround.searchQuery, /turnaround/i);
+  assert.match(foxTurnaround.searchQuery, /front side/i);
+  const cseParsed = parseGoogleCseItems({
+    items: [
+      {
+        title: "Fox Character Turnaround Sheet",
+        link: "https://example.com/fox-sheet.png",
+        displayLink: "example.com",
+        image: { thumbnailLink: "https://example.com/fox-thumb.jpg", width: 1200, height: 800 },
+      },
+    ],
+  });
+  assert.equal(cseParsed.length, 1);
+  assert.equal(cseParsed[0].provider, "google-images");
+  assert.equal(cseParsed[0].license, "VISUAL-REF");
+  assert.equal(cseParsed[0].supportsKitbash, false);
+  const serperParsed = parseSerperImagesPayload({
+    images: [
+      {
+        title: "Bear Orthographic 4 View",
+        imageUrl: "https://example.com/bear-4view.png",
+        thumbnailUrl: "https://example.com/bear-thumb.jpg",
+        source: "artstation.com",
+        imageWidth: 1024,
+        imageHeight: 768,
+      },
+    ],
+  });
+  assert.equal(serperParsed.length, 1);
+  assert.equal(serperParsed[0].imageUrl, "https://example.com/bear-4view.png");
 
   // Verify pure-Node GLB Kitbasher bounds inspection & scene merge
   const sampleGlb = path.resolve(process.cwd(), "public/model-sculta.glb");
@@ -318,6 +358,28 @@ async function main() {
     });
     assert.equal(badLicRes.status, 400, "CC-BY-NC reference asset must be rejected");
 
+    // 9.5 Verify Google Picture 4-view reference search (direct URL paste & unconfigured hint)
+    const unconfRefSearch = await fetch(
+      `${baseUrl}/api/v1/references/search?q=${encodeURIComponent("小狐狸")}`,
+      { headers: { "X-API-Key": "sk_test_tenant_a" } },
+    );
+    assert.equal(unconfRefSearch.status, 200);
+    const unconfRefJson = await unconfRefSearch.json();
+    assert.equal(unconfRefJson.queryEn, "fox");
+    assert.match(unconfRefJson.searchQuery || "", /turnaround/i);
+    assert.equal(unconfRefJson.googleConfigured, false);
+
+    const directUrlSearch = await fetch(
+      `${baseUrl}/api/v1/references/search?q=${encodeURIComponent("https://example.com/fox-turnaround.png")}`,
+      { headers: { "X-API-Key": "sk_test_tenant_a" } },
+    );
+    assert.equal(directUrlSearch.status, 200);
+    const directUrlJson = await directUrlSearch.json();
+    assert.equal(directUrlJson.backendUsed, "direct-url");
+    assert.equal(directUrlJson.results.length, 1);
+    assert.equal(directUrlJson.results[0].license, "VISUAL-REF");
+    assert.equal(directUrlJson.results[0].supportsKitbash, false);
+
     // 10. Verify HITL Rig Rebind (`POST /api/v1/jobs/:jobId/rig-rebind`) persists into rig.json + source.sculta
     const rebindRes = await fetch(`${baseUrl}/api/v1/jobs/${jobId}/rig-rebind`, {
       method: "POST",
@@ -513,6 +575,7 @@ async function main() {
             "hitl_plan_gate_nonblocking_queue_release_ok",
             "rig_qa_validator_gate_and_rig_json_ok",
             "agent_chat_conversational_routing_ok",
+            "google_images_turnaround_search_and_url_paste_ok",
           ],
         },
         null,

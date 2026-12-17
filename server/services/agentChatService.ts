@@ -4,7 +4,7 @@ import { completeSimple } from "@mariozechner/pi-ai";
 import type { SaasConfig } from "../config.js";
 import type { JobRecord } from "./jobManager.js";
 import { resolveLlmRuntime } from "./llmConfig.js";
-import { searchCcReferences, type CcReferenceAsset } from "./referenceSearch.js";
+import { searchReferencesWithConfig, type CcReferenceAsset } from "./referenceSearch.js";
 import { routeArchetypeFromPrompt } from "./archetypeRouter.js";
 
 export type AgentChatAction = "reply" | "generate" | "edit" | "search_refs";
@@ -40,7 +40,7 @@ export interface AgentChatResponse {
 const PURE_GREETING_RE = /^(你好|您好|hi|hello|hey|在吗|哈喽|早上好|下午好|晚上好)[！!？?.\s]*$/i;
 const HELP_OR_CAPABILITY_RE = /(你能做什么|你是谁|怎么用|有什么功能|支持哪些|工作流|怎么操作|help)/i;
 const SEARCH_REF_RE =
-  /((找|搜|检索|查|推荐|有没有|看看).{0,16}(cc0|cc-by|参考模型|参考图|公共模型|公开模型|素材|原型)|(cc0|cc-by).{0,12}(参考|模型|检索))/i;
+  /((找|搜|检索|查|推荐|有没有|看看).{0,18}(google|四视图|三视图|正交视图|turnaround|参考图|参考模型|参考|素材)|(google|四视图|三视图).{0,12}(参考|图|检索|搜))/i;
 const EXPLICIT_NEW_GEN_RE = /^(重新生成|新建|新做|重做一个|从零生成|帮我新建|帮我新做)/i;
 const CONCRETE_BUILD_RE =
   /(生成|创建|建模|做一[只个张条座辆]|捏一|雕塑|把.{1,20}(改|换|变|加|删|去掉|放大|缩小|拉长|缩短|调|移)|在.{1,16}(加上|添加|戴上|挂上|配一个)|针对部件|重绑|修复动作|修复绑骨|去掉|删除|换色|配色改成|换个颜色|戴一顶|wear|add a|make a|change the|recolor)/i;
@@ -115,7 +115,7 @@ function defaultSuggestionsForContext(
     { label: "🦊 Q版四足小柴犬", prompt: "一只Q版小柴犬公仔，戴着暖橙色围巾，自然四足站立" },
     { label: "🐻 学院风小熊手办", prompt: "一只穿着鼠尾草绿毛衣和贝雷帽的毛绒泰迪熊公仔" },
     { label: "🦅 展翅金色凤凰", prompt: "一只展翅停栖在黑曜石底座上的火焰金色凤凰雕塑" },
-    { label: "🔍 搜索狐狸 CC0 参考", prompt: "帮我搜一下狐狸的 CC0 参考模型" },
+    { label: "🔍 搜索狐狸 Google 四视图", prompt: "帮我搜一下狐狸的 Google 四视图参考图" },
   ];
 }
 
@@ -227,22 +227,21 @@ export async function runAgentChatTurn(options: {
     };
   }
 
-  // 2. Online CC0 / CC-BY reference search inside conversation
+  // 2. Online Google Picture 4-view turnaround reference search inside conversation
   if (forceAction === "auto" && SEARCH_REF_RE.test(rawMessage) && !hasReferenceAttached) {
     const q = extractSearchQuery(rawMessage);
-    const searchRes = await searchCcReferences(q, {
-      limit: 6,
-      polyPizzaApiKey: config.polyPizzaApiKey,
-      sketchfabApiToken: config.sketchfabApiToken,
-    });
+    const searchRes = await searchReferencesWithConfig(q, config, { limit: 6 });
     const count = searchRes.results.length;
+    const reply = !searchRes.googleConfigured
+      ? searchRes.setupHint ||
+        "尚未配置 Google Picture 检索密钥，请在服务端配置 `GOOGLE_CSE_API_KEY + GOOGLE_CSE_CX` 或 `SERPER_API_KEY`，或点击左侧「🔍 参考」直接粘贴四视图图片 URL。"
+      : count > 0
+        ? `已为你从 **Google Picture** 检索到 **${count}** 张「${searchRes.queryEn || q}」**四视图 / Turnaround 参考图**（检索词：\`${searchRes.searchQuery}\`）。点击下方卡片即可挂载用于 3D 雕塑重建：`
+        : `Google Picture 暂未返回匹配的「${q}」四视图参考图，建议换用简单英文关键词（如 \`fox\`、\`cat\`、\`owl\`、\`mecha\`）或直接在参考栏粘贴四视图图片链接。`;
     return {
       action: "search_refs",
       references: searchRes.results,
-      reply:
-        count > 0
-          ? `已为你从公开库检索到 **${count}** 个符合 **CC0 / CC-BY** 商用许可的「${searchRes.queryEn || q}」参考模型。点击下方卡片即可设为当前参考图：`
-          : `未找到完全匹配的 CC0 / CC-BY「${q}」模型，建议换用简单英文关键词（如 \`fox\`、\`cat\`、\`owl\`、\`chair\`），或直接让我为你纯 AI 原创建模！`,
+      reply,
       suggestedPrompts: defaultSuggestionsForContext(activeJob, selectedPart, rigContext),
     };
   }

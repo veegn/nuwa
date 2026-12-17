@@ -22,7 +22,7 @@ import {
 import { resolveLlmRuntime, type ResolvedLlmSummary } from "./llmConfig.js";
 import {
   prepareReferenceInJobDir,
-  searchCcReferences,
+  searchReferencesWithConfig,
   type CcReferenceAsset,
   type PreparedReferenceFiles,
   type RemixMode,
@@ -232,15 +232,11 @@ export async function runSandboxedPiModelingAgent(
     fs.writeFileSync(sourcePath, baseScultaSource, "utf8");
   }
 
-  // Optional Online CC0/CC-BY Reference Retrieval & Preparation
+  // Optional Online Google Picture 4-View Reference Retrieval & Preparation
   let selectedRef: CcReferenceAsset | undefined = referenceAsset;
   if (!selectedRef && autoSearchReference) {
-    onProgress("reference_search", "Searching public CC0/CC-BY 3D catalogs for visual reference...");
-    const found = await searchCcReferences(prompt, {
-      limit: 5,
-      polyPizzaApiKey: config.polyPizzaApiKey,
-      sketchfabApiToken: config.sketchfabApiToken,
-    });
+    onProgress("reference_search", "Searching Google Picture for 4-view turnaround reference sheets...");
+    const found = await searchReferencesWithConfig(prompt, config, { limit: 5 });
     if (found.results.length > 0) {
       selectedRef =
         remixMode === "kitbash"
@@ -622,7 +618,7 @@ export async function runSandboxedPiModelingAgent(
       );
       if (preparedRef.thumbFilename) {
         referenceBlock.push(
-          `Reference Image File in workspace: \`${preparedRef.thumbFilename}\` — CALL \`read("${preparedRef.thumbFilename}")\` FIRST to study its exact silhouette, proportions, posture, and color scheme!`,
+          `4-View / Turnaround Reference Image in workspace: \`${preparedRef.thumbFilename}\` — CALL \`read("${preparedRef.thumbFilename}")\` FIRST!`,
         );
       }
 
@@ -641,7 +637,7 @@ export async function runSandboxedPiModelingAgent(
         );
       } else {
         referenceBlock.push(
-          "REMIX MODE: **VISUAL-GUIDED PARAMETRIC REBUILD** — Use the reference thumbnail & proportions as visual inspiration, then build a clean, watertight, multi-part, fully rigged remix in `source.sculta` incorporating the user's modifications!",
+          "REMIX MODE: **4-VIEW / TURNAROUND VISUAL REBUILD** — Inspect ALL orthographic views visible in `ref_thumb.*` (Front, Side, Back, Top / 3/4) to match exact head-to-body ratio, side-profile spine & snout depth, limb attachments, outfit layers, and color palette cleanly inside `source.sculta` (Sculta Z-up, `-Y` front, watertight + 15-joint rigged)!",
         );
       }
     }

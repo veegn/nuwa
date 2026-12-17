@@ -380,13 +380,18 @@ export function createAssistantTurnView(initialReply = ""): AgentTurnView {
         div.className = "ref-card";
         div.dataset.refId = item.id;
         div.title = item.attribution;
+        const badgeTag =
+          item.provider === "google-images"
+            ? "4-VIEW"
+            : `${item.license}${item.supportsKitbash ? " · GLB" : ""}`;
+        const providerTag = item.provider === "google-images" ? "Google" : item.provider;
         div.innerHTML = `
           <img src="${escapeHtml(item.thumbnailUrl)}" alt="${escapeHtml(item.title)}" loading="lazy" />
           <div class="ref-card-meta">
             <div class="ref-card-title">${escapeHtml(item.title)}</div>
             <div class="ref-card-sub">
-              <span class="ref-license-tag">${escapeHtml(item.license)}${item.supportsKitbash ? " · GLB" : ""}</span>
-              <span>${escapeHtml(item.provider)}</span>
+              <span class="ref-license-tag">${escapeHtml(badgeTag)}</span>
+              <span>${escapeHtml(providerTag)}</span>
             </div>
           </div>
         `;

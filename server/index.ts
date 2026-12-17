@@ -8,8 +8,9 @@ import { getArtifactContentType, SaasJobManager, type JobMode } from "./services
 import { getLlmStatus } from "./services/piAgentRunner.js";
 import { runAgentChatTurn, type AgentChatTurnInput, type AgentRigContext } from "./services/agentChatService.js";
 import {
-  classifyAllowedCcLicense,
-  searchCcReferences,
+  isGoogleImagesConfigured,
+  parseIncomingReferenceAsset,
+  searchReferencesWithConfig,
   type CcReferenceAsset,
   type RemixMode,
 } from "./services/referenceSearch.js";
@@ -173,11 +174,13 @@ export function createSaasServer(config: SaasConfig = loadConfig()) {
         actions: ["idle", "wave", "jump", "bow", "apose"],
         templates: jobs.listTemplates(),
         referenceProviders: {
+          googleImages: isGoogleImagesConfigured(config),
+          googleImagesDirectUrl: true,
           sketchfab: true,
           sketchfabKitbashDownload: Boolean(config.sketchfabApiToken),
           polyhaven: true,
           polypizza: Boolean(config.polyPizzaApiKey),
-          allowedLicenses: ["CC0", "CC-BY"],
+          allowedLicenses: ["VISUAL-REF", "CC0", "CC-BY"],
         },
       });
       return;
@@ -197,23 +200,29 @@ export function createSaasServer(config: SaasConfig = loadConfig()) {
       }
       const providerParam = (url.searchParams.get("provider") || "all").toLowerCase();
       const provider =
-        providerParam === "sketchfab" || providerParam === "polyhaven" || providerParam === "polypizza"
+        providerParam === "google-images" ||
+        providerParam === "sketchfab" ||
+        providerParam === "polyhaven" ||
+        providerParam === "polypizza"
           ? providerParam
           : "all";
       const limit = Math.min(20, Math.max(1, Number(url.searchParams.get("limit") || 8)));
 
-      const result = await searchCcReferences(q, {
-        provider,
-        limit,
-        polyPizzaApiKey: config.polyPizzaApiKey,
-        sketchfabApiToken: config.sketchfabApiToken,
-      });
-      sendJson(res, 200, {
-        query: q,
-        queryEn: result.queryEn,
-        allowedLicenses: ["CC0", "CC-BY"],
-        results: result.results,
-      });
+      try {
+        const result = await searchReferencesWithConfig(q, config, { provider, limit });
+        sendJson(res, 200, {
+          query: q,
+          queryEn: result.queryEn,
+          searchQuery: result.searchQuery,
+          googleConfigured: result.googleConfigured,
+          backendUsed: result.backendUsed,
+          setupHint: result.setupHint,
+          allowedLicenses: ["VISUAL-REF", "CC0", "CC-BY"],
+          results: result.results,
+        });
+      } catch (err) {
+        sendJson(res, 400, { error: err instanceof Error ? err.message : String(err) });
+      }
       return;
     }
 
@@ -361,56 +370,15 @@ export function createSaasServer(config: SaasConfig = loadConfig()) {
 
           let referenceAsset: CcReferenceAsset | undefined;
           if (body.referenceAsset && typeof body.referenceAsset === "object") {
-            const raw = body.referenceAsset as Record<string, unknown>;
-            const license = classifyAllowedCcLicense(
-              typeof raw.licenseLabel === "string"
-                ? raw.licenseLabel
-                : typeof raw.license === "string"
-                  ? raw.license
-                  : undefined,
+            const parsedRef = parseIncomingReferenceAsset(
+              body.referenceAsset as Record<string, unknown>,
+              remixMode === "kitbash",
             );
-            if (!license) {
-              sendJson(res, 400, {
-                error: "Reference asset license not permitted. Only CC0 and CC-BY assets are allowed.",
-              });
+            if (!parsedRef.asset) {
+              sendJson(res, 400, { error: parsedRef.error || "Invalid referenceAsset" });
               return;
             }
-            const dlUrl = typeof raw.downloadGlbUrl === "string" ? raw.downloadGlbUrl.trim() : undefined;
-            if (dlUrl) {
-              const check = validateWebhookUrl(dlUrl);
-              if (!check.valid) {
-                sendJson(res, 400, { error: `Invalid reference downloadGlbUrl: ${check.error}` });
-                return;
-              }
-            }
-            const title = typeof raw.title === "string" ? raw.title.slice(0, 120) : "CC Reference Model";
-            const author = typeof raw.author === "string" ? raw.author.slice(0, 80) : "Creator";
-            const sourceUrl = typeof raw.sourceUrl === "string" ? raw.sourceUrl : dlUrl || "";
-            const licenseLabel = typeof raw.licenseLabel === "string" ? raw.licenseLabel : license;
-            referenceAsset = {
-              id: typeof raw.id === "string" ? raw.id : "custom:ref",
-              provider:
-                raw.provider === "sketchfab" ||
-                raw.provider === "polyhaven" ||
-                raw.provider === "polypizza" ||
-                raw.provider === "custom-url"
-                  ? raw.provider
-                  : "custom-url",
-              title,
-              author,
-              license,
-              licenseLabel,
-              attribution:
-                typeof raw.attribution === "string" && raw.attribution.trim()
-                  ? raw.attribution
-                  : `"${title}" by ${author} (${licenseLabel}) — ${sourceUrl}`,
-              sourceUrl,
-              thumbnailUrl: typeof raw.thumbnailUrl === "string" ? raw.thumbnailUrl : "",
-              downloadGlbUrl: dlUrl,
-              faceCount: typeof raw.faceCount === "number" ? raw.faceCount : undefined,
-              tags: Array.isArray(raw.tags) ? raw.tags.map(String).slice(0, 8) : [],
-              supportsKitbash: Boolean(dlUrl || raw.provider === "polyhaven" || raw.supportsKitbash),
-            };
+            referenceAsset = parsedRef.asset;
           }
 
           if (webhookUrl) {
@@ -612,56 +580,15 @@ export function createSaasServer(config: SaasConfig = loadConfig()) {
             if (body.referenceAsset === null) {
               referenceAsset = null;
             } else if (body.referenceAsset && typeof body.referenceAsset === "object") {
-              const raw = body.referenceAsset as Record<string, unknown>;
-              const license = classifyAllowedCcLicense(
-                typeof raw.licenseLabel === "string"
-                  ? raw.licenseLabel
-                  : typeof raw.license === "string"
-                    ? raw.license
-                    : undefined,
+              const parsedRef = parseIncomingReferenceAsset(
+                body.referenceAsset as Record<string, unknown>,
+                remixMode === "kitbash",
               );
-              if (!license) {
-                sendJson(res, 400, {
-                  error: "Reference asset license not permitted. Only CC0 and CC-BY assets are allowed.",
-                });
+              if (!parsedRef.asset) {
+                sendJson(res, 400, { error: parsedRef.error || "Invalid referenceAsset" });
                 return;
               }
-              const dlUrl = typeof raw.downloadGlbUrl === "string" ? raw.downloadGlbUrl.trim() : undefined;
-              if (dlUrl) {
-                const check = validateWebhookUrl(dlUrl);
-                if (!check.valid) {
-                  sendJson(res, 400, { error: `Invalid reference downloadGlbUrl: ${check.error}` });
-                  return;
-                }
-              }
-              const title = typeof raw.title === "string" ? raw.title.slice(0, 120) : "CC Reference Model";
-              const author = typeof raw.author === "string" ? raw.author.slice(0, 80) : "Creator";
-              const sourceUrl = typeof raw.sourceUrl === "string" ? raw.sourceUrl : dlUrl || "";
-              const licenseLabel = typeof raw.licenseLabel === "string" ? raw.licenseLabel : license;
-              referenceAsset = {
-                id: typeof raw.id === "string" ? raw.id : "custom:ref",
-                provider:
-                  raw.provider === "sketchfab" ||
-                  raw.provider === "polyhaven" ||
-                  raw.provider === "polypizza" ||
-                  raw.provider === "custom-url"
-                    ? raw.provider
-                    : "custom-url",
-                title,
-                author,
-                license,
-                licenseLabel,
-                attribution:
-                  typeof raw.attribution === "string" && raw.attribution.trim()
-                    ? raw.attribution
-                    : `"${title}" by ${author} (${licenseLabel}) — ${sourceUrl}`,
-                sourceUrl,
-                thumbnailUrl: typeof raw.thumbnailUrl === "string" ? raw.thumbnailUrl : "",
-                downloadGlbUrl: dlUrl,
-                faceCount: typeof raw.faceCount === "number" ? raw.faceCount : undefined,
-                tags: Array.isArray(raw.tags) ? raw.tags.map(String).slice(0, 8) : [],
-                supportsKitbash: Boolean(dlUrl || raw.provider === "polyhaven" || raw.supportsKitbash),
-              };
+              referenceAsset = parsedRef.asset;
             }
 
             const result = jobs.resumeJob(tenantId, jobId, {

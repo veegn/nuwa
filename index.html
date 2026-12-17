@@ -258,22 +258,22 @@
                     <button
                       class="starter-chip"
                       type="button"
-                      data-starter="帮我搜一下狐狸的 CC0 参考模型"
+                      data-starter="帮我搜一下狐狸的 Google 四视图参考图"
                     >
                       <span>🔍</span>
                       <div>
-                        <strong>搜索 CC0 参考二创</strong>
-                        <small>对话内检索公开 3D 素材</small>
+                        <strong>搜索 Google 四视图</strong>
+                        <small>获取三/四视图正交参考</small>
                       </div>
                     </button>
                   </div>
                 </div>
               </div>
 
-              <!-- Collapsible Inline CC0 / CC-BY Reference Popover (above composer) -->
+              <!-- Collapsible Inline Google Picture 4-View Reference Popover (above composer) -->
               <div class="ref-popover hidden" id="ref-popover" data-testid="ref-popover">
                 <div class="ref-popover-head">
-                  <span>在线 CC0 / CC-BY 参考与命名</span>
+                  <span>Google 四视图参考图与命名</span>
                   <div class="ref-popover-head-actions">
                     <button class="btn-link hidden" id="btn-clear-ref" type="button">清除已选</button>
                     <button class="btn-icon-xs icon-btn-sm" id="btn-close-ref-popover" type="button" title="收起参考检索" aria-label="收起参考检索">
@@ -287,7 +287,7 @@
                   <input id="input-job-name" type="text" placeholder="资产名称（可选，如 shiba-mascot）" />
                 </div>
                 <div class="ref-search-row">
-                  <input id="input-ref-query" type="text" placeholder="搜索参考模型（如 fox / 狐狸 / chair）" />
+                  <input id="input-ref-query" type="text" placeholder="搜索四视图关键词（如 fox / 狐狸）或粘贴图片 URL" />
                   <button class="btn btn-compact" id="btn-ref-search" data-testid="search-cc-refs" type="button">
                     检索
                   </button>
@@ -295,11 +295,11 @@
                 <div class="ref-options-row">
                   <label class="checkbox-label">
                     <input id="chk-auto-ref" type="checkbox" />
-                    <span>自动检索参考</span>
+                    <span>自动检索四视图</span>
                   </label>
-                  <select id="select-remix-mode" aria-label="二创模式">
-                    <option value="rebuild">视觉参考重建（完整绑骨）</option>
-                    <option value="kitbash">GLB 直引二创（加配件）</option>
+                  <select id="select-remix-mode" aria-label="参考模式">
+                    <option value="rebuild">四视图视觉重建（完整绑骨）</option>
+                    <option value="kitbash">GLB 直引二创（仅限 CC 3D 资产）</option>
                   </select>
                 </div>
                 <div class="ref-results-grid hidden" id="ref-results-grid" data-testid="ref-results-grid"></div>
@@ -344,9 +344,9 @@
                       id="btn-toggle-ref-popover"
                       data-testid="btn-toggle-ref-popover"
                       type="button"
-                      title="检索 CC0/CC-BY 参考模型与自定义名称"
+                      title="检索 Google 四视图参考图或粘贴图片 URL"
                     >
-                      🔍 参考
+                      🖼 四视图
                     </button>
                     <label
                       class="composer-hitl-pill"
