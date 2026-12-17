@@ -27,6 +27,7 @@ import { inspectGlbBounds, mergeBaseAndAddonsGlb, type GlbBoundsReport } from ".
 import type { SaasConfig } from "../config.js";
 
 export interface PiAgentRunOptions {
+  jobId?: string;
   jobDir: string;
   jobName: string;
   prompt: string;
@@ -36,6 +37,7 @@ export interface PiAgentRunOptions {
   remixMode?: RemixMode;
   config: SaasConfig;
   onProgress: (stage: string, message: string, data?: Record<string, unknown>) => void;
+  onStream?: (kind: "code" | "thought" | "status", content: string, parts?: string[]) => void;
 }
 
 export interface PiAgentRunResult {
@@ -139,10 +141,37 @@ function needsVisualRefinement(
  *   read-only, compiles via `sculta_build_and_qa`, visually inspects `preview.png` via `read`, and is
  *   enforced through a Visual Self-QA refinement loop until geometry quality & visual inspection pass.
  */
+function extractScultaPartNames(code: string): string[] {
+  const parts: string[] = [];
+  for (const line of code.split(/\r?\n/)) {
+    const m = line.match(/^([a-zA-Z][a-zA-Z0-9_]*)\s*=/);
+    if (m && !m[1].startsWith("_")) {
+      parts.push(m[1]);
+    }
+  }
+  return [...new Set(parts)].slice(0, 24);
+}
+
+function describeToolAction(toolName: string, args: unknown): string {
+  const rec = (args && typeof args === "object" ? args : {}) as Record<string, unknown>;
+  const targetPath = typeof rec.path === "string" ? rec.path : "";
+  if (toolName === "read") {
+    if (targetPath.includes("preview.png")) return "多模态视觉自检：查看四视图 preview.png";
+    if (targetPath.includes("ref_thumb")) return `观察 CC 参考图：${targetPath}`;
+    return targetPath ? `读取工作区文件：${targetPath}` : "读取工作区文件";
+  }
+  if (toolName === "write") return `编写 3D 建模脚本：${targetPath || "source.sculta"}`;
+  if (toolName === "edit") return `精修纠偏 3D 脚本：${targetPath || "source.sculta"}`;
+  if (toolName === "sculta_spec") return `查阅 Sculta 语法手册 (${String(rec.topic || "main")})`;
+  if (toolName === "sculta_build_and_qa") return "执行 sculta-3d 水密编译与四视图渲染";
+  return `Pi 执行工具：${toolName}`;
+}
+
 export async function runSandboxedPiModelingAgent(
   options: PiAgentRunOptions,
 ): Promise<PiAgentRunResult> {
   const {
+    jobId,
     jobDir,
     jobName,
     prompt,
@@ -152,6 +181,7 @@ export async function runSandboxedPiModelingAgent(
     remixMode = "rebuild",
     config,
     onProgress,
+    onStream,
   } = options;
 
   if (!config.enablePiAgent) {
@@ -222,6 +252,23 @@ export async function runSandboxedPiModelingAgent(
       } else {
         effectiveRemixMode = "rebuild";
       }
+      const artifactBase = jobId ? `/api/v1/jobs/${jobId}/artifacts` : "";
+      onProgress(
+        "reference_ready",
+        `CC 参考就绪：“${preparedRef.asset.title}” (${preparedRef.asset.license})`,
+        {
+          title: preparedRef.asset.title,
+          license: preparedRef.asset.license,
+          provider: preparedRef.asset.provider,
+          effectiveMode: effectiveRemixMode,
+          thumbUrl:
+            preparedRef.thumbFilename && artifactBase
+              ? `${artifactBase}/${preparedRef.thumbFilename}`
+              : undefined,
+          refGlbUrl:
+            preparedRef.glbPath && artifactBase ? `${artifactBase}/ref.glb` : undefined,
+        },
+      );
     } catch (err) {
       onProgress(
         "reference_warning",
@@ -233,6 +280,7 @@ export async function runSandboxedPiModelingAgent(
 
   let latestCompile: ScultaCompileResult | null = null;
   let inspectedLatestPreview = false;
+  let previewIteration = 0;
 
   // Read-only Sculta spec lookup tool (safe replacement for `bash` running `sculta-3d spec`)
   const scultaSpecTool = defineTool({
@@ -297,20 +345,54 @@ export async function runSandboxedPiModelingAgent(
       latestCompile = res;
       inspectedLatestPreview = false;
 
-      onProgress(
-        res.ok ? "visual_qa" : "compile_retry",
-        res.ok
-          ? `Watertight PASS (${res.elapsedMs}ms, ${res.watertight.checkedParts} parts, ${res.quality.distinctMaterials} mats, ${res.jointCount} joints). Running visual self-QA on preview.png...`
-          : `Compile failed (exit ${res.exitCode}). Agent will repair geometry.`,
-        {
-          ok: res.ok,
-          elapsedMs: res.elapsedMs,
-          checkedParts: res.watertight.checkedParts,
-          distinctMaterials: res.quality.distinctMaterials,
-          jointCount: res.jointCount,
-          qualityWarnings: res.quality.warnings,
-        },
-      );
+      if (res.ok) {
+        previewIteration++;
+        // Save per-iteration quad snapshot (preview_v1.png .. preview_v6.png) for live visual gallery
+        const iterFile = previewIteration <= 6 ? `preview_v${previewIteration}.png` : "preview.png";
+        if (previewIteration <= 6 && fs.existsSync(res.files.previewPng)) {
+          try {
+            fs.copyFileSync(res.files.previewPng, path.join(jobDir, iterFile));
+          } catch {
+            // Non-fatal
+          }
+        }
+        const artifactBase = jobId ? `/api/v1/jobs/${jobId}/artifacts` : "";
+        const partNames = extractScultaPartNames(code);
+        onProgress(
+          "preview_ready",
+          `第 ${previewIteration} 轮水密通过 (${res.elapsedMs}ms · ${res.watertight.checkedParts} 部件 · ${res.quality.distinctMaterials} 材质 · ${res.jointCount} 关节)，实时推送 3D 预览并开始视觉自检`,
+          {
+            iteration: previewIteration,
+            ok: true,
+            elapsedMs: res.elapsedMs,
+            checkedParts: res.watertight.checkedParts,
+            distinctMaterials: res.quality.distinctMaterials,
+            jointCount: res.jointCount,
+            qualityWarnings: res.quality.warnings,
+            parts: partNames,
+            modelUrl: artifactBase ? `${artifactBase}/model.glb?v=${previewIteration}` : undefined,
+            rigUrl: artifactBase ? `${artifactBase}/rig.json?v=${previewIteration}` : undefined,
+            previewUrl: artifactBase ? `${artifactBase}/${iterFile}?v=${previewIteration}` : undefined,
+          },
+        );
+      } else {
+        const shortErr = (res.stderr || res.stdout || "syntax error")
+          .split(/\r?\n/)
+          .find((l) => l.trim().length > 0)
+          ?.slice(0, 140);
+        onProgress(
+          "compile_retry",
+          `编译未通过 (exit ${res.exitCode})：${shortErr || "几何校验失败"} — Agent 自动修复中...`,
+          {
+            ok: false,
+            elapsedMs: res.elapsedMs,
+            checkedParts: res.watertight.checkedParts,
+            distinctMaterials: res.quality.distinctMaterials,
+            jointCount: res.jointCount,
+            qualityWarnings: res.quality.warnings,
+          },
+        );
+      }
 
       const summary = JSON.stringify(
         {
@@ -376,11 +458,55 @@ export async function runSandboxedPiModelingAgent(
   });
 
   let assistantSummary = "";
+  let lastStreamEmitAt = 0;
+  let lastCodeStreamEmitAt = 0;
+  let liveThoughtBuffer = "";
+
   const unsubscribe = session.subscribe((event) => {
-    if (event.type === "tool_execution_start") {
-      onProgress("agent_tool", `Pi executing tool: ${event.toolName}`, {
+    if (event.type === "message_update" && onStream) {
+      const ev = event.assistantMessageEvent;
+      const now = Date.now();
+      if (ev.type === "text_delta" || ev.type === "thinking_delta") {
+        liveThoughtBuffer += ev.delta;
+        if (liveThoughtBuffer.length > 600) {
+          liveThoughtBuffer = liveThoughtBuffer.slice(-600);
+        }
+        if (now - lastStreamEmitAt >= 260) {
+          lastStreamEmitAt = now;
+          onStream("thought", liveThoughtBuffer.trim());
+        }
+      } else if (ev.type === "toolcall_delta" && now - lastCodeStreamEmitAt >= 280) {
+        const block = ev.partial?.content?.[ev.contentIndex] as
+          | { type?: string; name?: string; arguments?: Record<string, unknown> }
+          | undefined;
+        if (block?.type === "toolCall" && (block.name === "write" || block.name === "edit")) {
+          const argsObj = block.arguments || {};
+          const rawCode =
+            typeof argsObj.content === "string"
+              ? argsObj.content
+              : typeof argsObj.newText === "string"
+                ? argsObj.newText
+                : "";
+          if (rawCode.length > 0) {
+            lastCodeStreamEmitAt = now;
+            const lines = rawCode.split(/\r?\n/);
+            const tail = lines.slice(-22).join("\n");
+            onStream("code", tail, extractScultaPartNames(rawCode));
+          }
+        }
+      }
+    } else if (event.type === "tool_execution_start") {
+      liveThoughtBuffer = "";
+      onProgress("agent_tool", describeToolAction(event.toolName, event.args), {
         toolName: event.toolName,
       });
+      if (event.toolName === "write" && onStream) {
+        const content = (event.args as Record<string, unknown> | undefined)?.content;
+        if (typeof content === "string") {
+          const tail = content.split(/\r?\n/).slice(-22).join("\n");
+          onStream("code", tail, extractScultaPartNames(content));
+        }
+      }
       if (event.toolName === "read") {
         const argsJson = JSON.stringify(event.args || {});
         if (argsJson.includes("preview.png")) {
@@ -393,6 +519,7 @@ export async function runSandboxedPiModelingAgent(
         .map((c) => c.text);
       if (textParts.length > 0) {
         assistantSummary = textParts.join("\n").trim();
+        if (onStream) onStream("thought", assistantSummary.slice(0, 600));
       }
     }
   });

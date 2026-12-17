@@ -19,6 +19,13 @@ export interface JobEventEntry {
   data?: Record<string, unknown>;
 }
 
+export interface JobStreamChunk {
+  ts: string;
+  kind: "code" | "thought" | "status";
+  content: string;
+  parts?: string[];
+}
+
 export interface JobRecord {
   id: string;
   tenantId: string;
@@ -73,6 +80,12 @@ const SAFE_ARTIFACT_FILES: Record<string, string> = {
   "ref_thumb.png": "image/png",
   "ref_thumb.webp": "image/webp",
   "preview.png": "image/png",
+  "preview_v1.png": "image/png",
+  "preview_v2.png": "image/png",
+  "preview_v3.png": "image/png",
+  "preview_v4.png": "image/png",
+  "preview_v5.png": "image/png",
+  "preview_v6.png": "image/png",
   "blueprint.svg": "image/svg+xml; charset=utf-8",
   "rig.json": "application/json; charset=utf-8",
   "source.sculta": "text/plain; charset=utf-8",
@@ -172,6 +185,33 @@ export class SaasJobManager {
     };
   }
 
+  subscribeStream(
+    tenantId: string,
+    jobId: string,
+    listener: (chunk: JobStreamChunk) => void,
+  ): () => void {
+    const channel = `stream:${tenantId}:${jobId}`;
+    this.emitter.on(channel, listener);
+    return () => {
+      this.emitter.off(channel, listener);
+    };
+  }
+
+  private emitStream(
+    job: JobRecord,
+    kind: JobStreamChunk["kind"],
+    content: string,
+    parts?: string[],
+  ): void {
+    const chunk: JobStreamChunk = {
+      ts: new Date().toISOString(),
+      kind,
+      content,
+      parts,
+    };
+    this.emitter.emit(`stream:${job.tenantId}:${job.id}`, chunk);
+  }
+
   private emitProgress(job: JobRecord, stage: string, message: string, data?: Record<string, unknown>): void {
     const entry: JobEventEntry = {
       ts: new Date().toISOString(),
@@ -179,6 +219,10 @@ export class SaasJobManager {
       message,
       data,
     };
+    // Keep artifact URLs fresh on live preview/reference milestones so clients can hot-load mid-generation
+    if (stage === "preview_ready" || stage === "reference_ready" || stage === "kitbash_merge") {
+      job.artifacts = this.buildArtifactUrls(job.id, this.getJobDir(job.tenantId, job.id));
+    }
     job.events.push(entry);
     if (job.events.length > 80) job.events.splice(0, job.events.length - 80);
     this.saveJob(job);
@@ -371,6 +415,7 @@ export class SaasJobManager {
       if (job.mode === "prompt") {
         const baseTemplate = job.templateId ? this.readTemplateSource(job.templateId) ?? undefined : undefined;
         const result = await runSandboxedPiModelingAgent({
+          jobId: job.id,
           jobDir,
           jobName: job.name,
           prompt: job.prompt || "Build a cute stylized 3D plush companion in A-Pose",
@@ -380,6 +425,7 @@ export class SaasJobManager {
           remixMode: job.remixMode,
           config: this.config,
           onProgress: (stage, message, data) => this.emitProgress(job, stage, message, data),
+          onStream: (kind, content, parts) => this.emitStream(job, kind, content, parts),
         });
 
         job.elapsedMs = Date.now() - startedAt;

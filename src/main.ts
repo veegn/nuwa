@@ -30,6 +30,20 @@ interface CcReferenceDto {
   supportsKitbash: boolean;
 }
 
+interface JobEventDto {
+  ts: string;
+  stage: string;
+  message: string;
+  data?: Record<string, unknown>;
+}
+
+interface JobStreamDto {
+  ts: string;
+  kind: "code" | "thought" | "status";
+  content: string;
+  parts?: string[];
+}
+
 interface SaasJobDto {
   id: string;
   name: string;
@@ -48,6 +62,7 @@ interface SaasJobDto {
     jointCount: number;
   };
   artifacts: Record<string, string>;
+  events?: JobEventDto[];
 }
 
 interface NuwaQaHandle {
@@ -181,6 +196,54 @@ async function initStudio() {
   let autoRig: AutoRigInstance | null = null;
   let meshCount = 0;
 
+  // Progressive 3D Build-Up Animation state (staggered bottom-to-top scale-in on live job loads)
+  interface BuildUpEntry {
+    mesh: THREE.Mesh;
+    targetScale: THREE.Vector3;
+    delaySec: number;
+    durationSec: number;
+  }
+  let buildUpEntries: BuildUpEntry[] = [];
+  let buildUpStartSec = 0;
+  let buildUpActive = false;
+  let liveTurntableActive = false;
+
+  const easeOutBack = (x: number): number => {
+    const c1 = 1.70158;
+    const c3 = c1 + 1;
+    return 1 + c3 * Math.pow(x - 1, 3) + c1 * Math.pow(x - 1, 2);
+  };
+
+  const triggerBuildUpAnimation = (rootObj: THREE.Object3D, nowSec: number) => {
+    rootObj.updateMatrixWorld(true);
+    const meshes: Array<{ mesh: THREE.Mesh; centerY: number }> = [];
+    const tmpBox = new THREE.Box3();
+    const tmpCenter = new THREE.Vector3();
+
+    rootObj.traverse((obj) => {
+      if (!(obj instanceof THREE.Mesh) || obj.userData.__isRigHelper) return;
+      tmpBox.setFromObject(obj);
+      tmpBox.getCenter(tmpCenter);
+      meshes.push({ mesh: obj, centerY: Number.isFinite(tmpCenter.y) ? tmpCenter.y : 0 });
+    });
+
+    // Sort bottom-to-top so base -> legs -> torso -> head -> ears/wings/hat grow upward cleanly
+    meshes.sort((a, b) => a.centerY - b.centerY);
+    const count = Math.max(1, meshes.length);
+    buildUpEntries = meshes.map(({ mesh }, idx) => {
+      const targetScale = mesh.scale.clone();
+      mesh.scale.set(0.001, 0.001, 0.001);
+      return {
+        mesh,
+        targetScale,
+        delaySec: (idx / count) * 0.65,
+        durationSec: 0.42,
+      };
+    });
+    buildUpStartSec = nowSec;
+    buildUpActive = buildUpEntries.length > 0;
+  };
+
   const setActiveButton = (selector: string, matchAttr: string, value: string) => {
     document.querySelectorAll<HTMLButtonElement>(selector).forEach((btn) => {
       btn.classList.toggle("active", btn.dataset[matchAttr] === value);
@@ -270,10 +333,16 @@ async function initStudio() {
     });
   };
 
+  const clock = new THREE.Clock();
+
   /**
    * Dynamically load or hot-swap a Sculta GLB + Rig JSON into the WebGL viewport.
    */
-  const loadAsset = async (modelUrl: string, rigUrl?: string) => {
+  const loadAsset = async (
+    modelUrl: string,
+    rigUrl?: string,
+    options?: { animateBuildUp?: boolean },
+  ) => {
     telemetryEl.textContent = "Loading 3D asset...";
     const [rigConfig, gltf] = await Promise.all([
       rigUrl
@@ -287,6 +356,8 @@ async function initStudio() {
     if (autoRig) {
       scene.remove(autoRig.root);
     }
+    buildUpActive = false;
+    buildUpEntries = [];
 
     meshCount = 0;
     gltf.scene.traverse((obj) => {
@@ -299,6 +370,10 @@ async function initStudio() {
     autoRig.setSkeletonVisible(skeletonVisible);
     autoRig.applyAction(currentAction, frozenTimeSec ?? 0);
     syncActionLabels(autoRig.archetype);
+
+    if (options?.animateBuildUp) {
+      triggerBuildUpAnimation(autoRig.root, clock.getElapsedTime());
+    }
 
     telemetryEl.textContent = `WT=ok · ${autoRig.archetype.toUpperCase()} · ${autoRig.jointCount} Joints · ${autoRig.boundPartsCount} Rig Groups · ${meshCount} Meshes`;
 
@@ -365,10 +440,149 @@ async function initStudio() {
   const refSelectedPill = document.getElementById("ref-selected-pill") as HTMLElement;
   const refResultsGrid = document.getElementById("ref-results-grid") as HTMLElement;
 
+  // Live Modeling Process Panel elements
+  const livePanel = document.getElementById("live-process-panel") as HTMLElement;
+  const liveDot = document.getElementById("live-dot") as HTMLElement;
+  const liveStageTitle = document.getElementById("live-stage-title") as HTMLElement;
+  const liveTimerEl = document.getElementById("live-timer") as HTMLElement;
+  const liveViewToggleBtn = document.getElementById("btn-live-view-toggle") as HTMLButtonElement;
+  const liveMinimizeBtn = document.getElementById("btn-live-minimize") as HTMLButtonElement;
+  const liveCloseBtn = document.getElementById("btn-live-close") as HTMLButtonElement;
+  const livePartsRow = document.getElementById("live-parts-row") as HTMLElement;
+  const liveCodeEl = document.getElementById("live-code") as HTMLElement;
+  const liveLogEl = document.getElementById("live-log") as HTMLUListElement;
+  const liveThoughtEl = document.getElementById("live-thought") as HTMLElement;
+  const liveSnapshotsEl = document.getElementById("live-snapshots") as HTMLElement;
+
   let activeTab: "prompt" | "sculta" = "prompt";
   let activeEventSource: EventSource | null = null;
   let saasApiAvailable = false;
   let selectedReference: CcReferenceDto | null = null;
+  let liveViewMode: "code" | "log" = "code";
+  let liveTimerHandle: number | null = null;
+  let liveStartedAtMs = 0;
+  let lastLoadedPreviewVersion = 0;
+  let loadedRefGlbForJob: string | null = null;
+  const addedSnapshotUrls = new Set<string>();
+
+  const formatDuration = (ms: number): string => {
+    const totalSec = Math.max(0, Math.floor(ms / 1000));
+    const m = String(Math.floor(totalSec / 60)).padStart(2, "0");
+    const s = String(totalSec % 60).padStart(2, "0");
+    return `${m}:${s}`;
+  };
+
+  const stopLiveTimer = () => {
+    if (liveTimerHandle !== null) {
+      window.clearInterval(liveTimerHandle);
+      liveTimerHandle = null;
+    }
+  };
+
+  const setLiveStep = (stepKey: "route" | "code" | "compile" | "qa" | "done") => {
+    const order = ["route", "code", "compile", "qa", "done"];
+    const targetIdx = order.indexOf(stepKey);
+    livePanel.querySelectorAll<HTMLElement>(".step-pill").forEach((el) => {
+      const idx = order.indexOf(el.dataset.step || "");
+      el.classList.toggle("done", idx >= 0 && (idx < targetIdx || stepKey === "done"));
+      el.classList.toggle("active", idx === targetIdx && stepKey !== "done");
+    });
+  };
+
+  const renderLiveParts = (parts?: string[]) => {
+    if (!parts || parts.length === 0) return;
+    livePartsRow.classList.remove("hidden");
+    livePartsRow.innerHTML = "";
+    for (const p of parts.slice(0, 16)) {
+      const span = document.createElement("span");
+      span.className = "part-chip";
+      span.textContent = p;
+      livePartsRow.appendChild(span);
+    }
+  };
+
+  const appendLiveLog = (stage: string, message: string) => {
+    const li = document.createElement("li");
+    li.innerHTML = `<span class="log-stage">[${stage}]</span>${message.replace(/</g, "&lt;")}`;
+    liveLogEl.appendChild(li);
+    const wrap = liveLogEl.parentElement;
+    if (wrap) wrap.scrollTop = wrap.scrollHeight;
+  };
+
+  const addLiveSnapshot = (url: string, label: string) => {
+    const cleanUrl = withApiKeyQuery(url);
+    if (addedSnapshotUrls.has(cleanUrl)) return;
+    addedSnapshotUrls.add(cleanUrl);
+    liveSnapshotsEl.classList.remove("hidden");
+    const card = document.createElement("a");
+    card.className = "snap-card";
+    card.href = cleanUrl;
+    card.target = "_blank";
+    card.rel = "noopener noreferrer";
+    card.innerHTML = `<img src="${cleanUrl}" alt="${label}" /><span>${label}</span>`;
+    liveSnapshotsEl.appendChild(card);
+  };
+
+  let hasReceivedLiveCode = false;
+
+  const setLiveViewMode = (mode: "code" | "log") => {
+    liveViewMode = mode;
+    liveCodeEl.classList.toggle("hidden", liveViewMode !== "code");
+    liveLogEl.classList.toggle("hidden", liveViewMode !== "log");
+    liveViewToggleBtn.textContent = liveViewMode === "code" ? "切换日志" : "切换代码";
+  };
+
+  const syncLivePanelDrawerOffset = () => {
+    livePanel.classList.toggle("drawer-open", drawer.classList.contains("open"));
+  };
+
+  const resetLivePanel = (jobTitle: string, mode: "prompt" | "sculta" = "prompt") => {
+    stopLiveTimer();
+    liveStartedAtMs = Date.now();
+    lastLoadedPreviewVersion = 0;
+    loadedRefGlbForJob = null;
+    hasReceivedLiveCode = false;
+    addedSnapshotUrls.clear();
+    syncLivePanelDrawerOffset();
+    livePanel.classList.remove("hidden", "minimized");
+    liveDot.className = "live-dot";
+    liveStageTitle.textContent = `正在建模：${jobTitle}`;
+    liveTimerEl.textContent = "00:00";
+    livePartsRow.classList.add("hidden");
+    livePartsRow.innerHTML = "";
+    liveCodeEl.textContent = "# Agent 正在规划体态骨架与参数化建模脚本...";
+    liveLogEl.innerHTML = "";
+    liveThoughtEl.classList.add("hidden");
+    liveThoughtEl.textContent = "";
+    liveSnapshotsEl.classList.add("hidden");
+    liveSnapshotsEl.innerHTML = "";
+    setLiveViewMode(mode === "sculta" ? "log" : "code");
+    setLiveStep("route");
+    liveTurntableActive = true;
+
+    liveTimerHandle = window.setInterval(() => {
+      liveTimerEl.textContent = formatDuration(Date.now() - liveStartedAtMs);
+    }, 500);
+  };
+
+  liveViewToggleBtn.addEventListener("click", () => {
+    setLiveViewMode(liveViewMode === "code" ? "log" : "code");
+  });
+
+  liveMinimizeBtn.addEventListener("click", () => {
+    const min = livePanel.classList.toggle("minimized");
+    liveMinimizeBtn.textContent = min ? "+" : "–";
+  });
+
+  liveCloseBtn.addEventListener("click", () => {
+    livePanel.classList.add("hidden");
+    liveTurntableActive = false;
+  });
+
+  // Pause live auto-turntable as soon as user drags the 3D viewport manually
+  controls.addEventListener("start", () => {
+    liveTurntableActive = false;
+  });
 
   apiKeyInput.value = localStorage.getItem("nuwa_api_key") || "";
   apiKeyInput.addEventListener("change", () => {
@@ -444,11 +658,11 @@ async function initStudio() {
     }
   };
 
-  const loadJobIntoViewport = async (job: SaasJobDto) => {
+  const loadJobIntoViewport = async (job: SaasJobDto, animateBuildUp = false) => {
     if (job.status !== "succeeded" || !job.artifacts["model.glb"]) return;
     const modelUrl = withApiKeyQuery(job.artifacts["model.glb"]);
     const rigUrl = job.artifacts["rig.json"] ? withApiKeyQuery(job.artifacts["rig.json"]) : undefined;
-    await loadAsset(modelUrl, rigUrl);
+    await loadAsset(modelUrl, rigUrl, { animateBuildUp });
     if (job.preset && ["plush", "clay", "cyber-metal", "blueprint"].includes(job.preset)) {
       setPreset(job.preset as MaterialPresetId);
     }
@@ -491,26 +705,103 @@ async function initStudio() {
     }
   };
 
-  const watchJobEvents = (jobId: string) => {
+  const watchJobEvents = (jobId: string, jobTitle?: string, jobMode?: "prompt" | "sculta") => {
     activeEventSource?.close();
+    if (jobTitle) resetLivePanel(jobTitle, jobMode ?? "prompt");
+
     const es = new EventSource(withApiKeyQuery(`/api/v1/jobs/${jobId}/events`));
     activeEventSource = es;
 
-    const handleUpdate = (raw: string) => {
+    const processMilestone = (ev: JobEventDto, job: SaasJobDto) => {
+      appendLiveLog(ev.stage, ev.message);
+      liveStageTitle.textContent = ev.message.slice(0, 48);
+
+      if (ev.stage === "agent_init" || ev.stage === "reference_search") {
+        setLiveStep("route");
+      } else if (ev.stage === "reference_ready") {
+        setLiveStep("route");
+        const thumbUrl = typeof ev.data?.thumbUrl === "string" ? ev.data.thumbUrl : "";
+        const refGlbUrl = typeof ev.data?.refGlbUrl === "string" ? ev.data.refGlbUrl : "";
+        if (thumbUrl) addLiveSnapshot(thumbUrl, "CC 参考图");
+        // In Kitbash mode, immediately place the CC base model on the 3D stage while accessories are sculpted!
+        if (refGlbUrl && loadedRefGlbForJob !== job.id) {
+          loadedRefGlbForJob = job.id;
+          void loadAsset(withApiKeyQuery(refGlbUrl), undefined, { animateBuildUp: true });
+        }
+      } else if (ev.stage === "agent_tool") {
+        const tn = String(ev.data?.toolName || "");
+        if (tn === "write" || tn === "edit" || tn === "sculta_spec") setLiveStep("code");
+        else if (tn === "sculta_build_and_qa") setLiveStep("compile");
+        else if (tn === "read") setLiveStep("qa");
+      } else if (ev.stage === "compiling" || ev.stage === "compile_retry") {
+        setLiveStep("compile");
+      } else if (ev.stage === "preview_ready") {
+        setLiveStep("qa");
+        const iter = Number(ev.data?.iteration || 1);
+        const parts = Array.isArray(ev.data?.parts) ? (ev.data.parts as string[]) : undefined;
+        renderLiveParts(parts);
+        const previewUrl = typeof ev.data?.previewUrl === "string" ? ev.data.previewUrl : "";
+        const modelUrl = typeof ev.data?.modelUrl === "string" ? ev.data.modelUrl : "";
+        const rigUrl = typeof ev.data?.rigUrl === "string" ? ev.data.rigUrl : "";
+        if (previewUrl) {
+          addLiveSnapshot(previewUrl, `v${iter} 四视图`);
+        }
+        // LIVE 3D HOT-LOAD: immediately materialize the current iteration onto the 3D turntable!
+        if (modelUrl && iter > lastLoadedPreviewVersion) {
+          lastLoadedPreviewVersion = iter;
+          void loadAsset(
+            withApiKeyQuery(modelUrl),
+            rigUrl ? withApiKeyQuery(rigUrl) : undefined,
+            { animateBuildUp: true },
+          );
+        }
+      } else if (ev.stage === "visual_refinement") {
+        setLiveStep("code");
+      } else if (ev.stage === "kitbash_merge") {
+        setLiveStep("done");
+      }
+    };
+
+    const handleUpdate = (raw: string, isSnapshot: boolean) => {
       try {
-        const payload = JSON.parse(raw) as { job: SaasJobDto; event?: { message: string } };
+        const payload = JSON.parse(raw) as { job: SaasJobDto; event?: JobEventDto };
         const job = payload.job;
         statusBox.classList.remove("hidden");
         statusText.textContent = payload.event?.message || `状态: ${job.status}`;
         renderArtifactsForJob(job);
 
+        if (isSnapshot && Array.isArray(job.events)) {
+          for (const pastEv of job.events.slice(-10)) {
+            processMilestone(pastEv, job);
+          }
+        } else if (payload.event) {
+          processMilestone(payload.event, job);
+        }
+
         if (job.status === "succeeded") {
-          void loadJobIntoViewport(job);
+          stopLiveTimer();
+          setLiveStep("done");
+          liveDot.className = "live-dot done";
+          liveStageTitle.textContent = `建模完成 · ${job.name}`;
+          liveTurntableActive = false;
+          if (!hasReceivedLiveCode) {
+            setLiveViewMode("log");
+          }
+          if (job.artifacts["preview.png"] && addedSnapshotUrls.size === 0) {
+            addLiveSnapshot(job.artifacts["preview.png"], "最终四视图");
+          }
+          // Always load final model (especially important after kitbash_merge!)
+          const shouldAnimate = job.effectiveRemixMode === "kitbash" || lastLoadedPreviewVersion === 0;
+          void loadJobIntoViewport(job, shouldAnimate);
           void refreshJobs();
           if (job.videoStatus !== "queued" && job.videoStatus !== "rendering") {
             es.close();
           }
         } else if (job.status === "failed") {
+          stopLiveTimer();
+          liveDot.className = "live-dot error";
+          liveStageTitle.textContent = `建模失败：${job.error || "Unknown error"}`;
+          liveTurntableActive = false;
           statusText.textContent = `失败: ${job.error || "Unknown error"}`;
           void refreshJobs();
           es.close();
@@ -520,8 +811,26 @@ async function initStudio() {
       }
     };
 
-    es.addEventListener("snapshot", (ev) => handleUpdate((ev as MessageEvent).data));
-    es.addEventListener("progress", (ev) => handleUpdate((ev as MessageEvent).data));
+    es.addEventListener("snapshot", (ev) => handleUpdate((ev as MessageEvent).data, true));
+    es.addEventListener("progress", (ev) => handleUpdate((ev as MessageEvent).data, false));
+    es.addEventListener("stream", (ev) => {
+      try {
+        const chunk = JSON.parse((ev as MessageEvent).data) as JobStreamDto;
+        if (chunk.kind === "code" && chunk.content) {
+          hasReceivedLiveCode = true;
+          setLiveStep("code");
+          liveCodeEl.textContent = chunk.content;
+          const wrap = liveCodeEl.parentElement;
+          if (wrap) wrap.scrollTop = wrap.scrollHeight;
+          renderLiveParts(chunk.parts);
+        } else if (chunk.kind === "thought" && chunk.content) {
+          liveThoughtEl.classList.remove("hidden");
+          liveThoughtEl.textContent = chunk.content.slice(-220);
+        }
+      } catch {
+        // Ignore malformed stream chunk
+      }
+    });
     es.onerror = () => {
       es.close();
     };
@@ -575,6 +884,7 @@ async function initStudio() {
   toggleDrawerBtn.addEventListener("click", () => {
     const opening = !drawer.classList.contains("open");
     drawer.classList.toggle("open", opening);
+    syncLivePanelDrawerOffset();
     if (opening && !saasApiAvailable) {
       void detectSaasBackend();
     }
@@ -582,6 +892,7 @@ async function initStudio() {
 
   closeDrawerBtn.addEventListener("click", () => {
     drawer.classList.remove("open");
+    syncLivePanelDrawerOffset();
   });
 
   loadTemplateBtn.addEventListener("click", async () => {
@@ -729,7 +1040,7 @@ async function initStudio() {
         return;
       }
       statusText.textContent = `任务已入队: ${data.job.id}`;
-      watchJobEvents(data.job.id);
+      watchJobEvents(data.job.id, data.job.name, data.job.mode === "sculta" ? "sculta" : "prompt");
     } catch (err) {
       statusText.textContent = `网络错误: ${String(err)}`;
     } finally {
@@ -740,6 +1051,7 @@ async function initStudio() {
   // Only auto-probe backend when drawer is opened (keeps static Vite preview 100% zero console errors!)
   if (params.get("drawer") === "1") {
     drawer.classList.add("open");
+    syncLivePanelDrawerOffset();
     void detectSaasBackend();
   }
 
@@ -763,12 +1075,39 @@ async function initStudio() {
     loadAsset,
   };
 
-  const clock = new THREE.Clock();
-
   const animate = () => {
     requestAnimationFrame(animate);
-    const elapsed = frozenTimeSec !== null ? frozenTimeSec : clock.getElapsedTime();
+    const nowSec = clock.getElapsedTime();
+    const elapsed = frozenTimeSec !== null ? frozenTimeSec : nowSec;
     autoRig?.applyAction(currentAction, elapsed);
+
+    // Update staggered bottom-to-top 3D build-up animation when active
+    if (buildUpActive && buildUpEntries.length > 0) {
+      const dt = nowSec - buildUpStartSec;
+      let allDone = true;
+      for (const entry of buildUpEntries) {
+        const localT = (dt - entry.delaySec) / entry.durationSec;
+        if (localT <= 0) {
+          entry.mesh.scale.set(0.001, 0.001, 0.001);
+          allDone = false;
+        } else if (localT < 1) {
+          const factor = Math.max(0.001, easeOutBack(localT));
+          entry.mesh.scale.copy(entry.targetScale).multiplyScalar(factor);
+          allDone = false;
+        } else {
+          entry.mesh.scale.copy(entry.targetScale);
+        }
+      }
+      if (allDone) buildUpActive = false;
+    }
+
+    // Gentle live turntable orbit while a modeling job is actively building
+    if (liveTurntableActive && autoRig && currentCamMode !== "theatre") {
+      autoRig.root.rotation.y += 0.006;
+    } else if (autoRig && Math.abs(autoRig.root.rotation.y) > 0.001) {
+      autoRig.root.rotation.y *= 0.88;
+      if (Math.abs(autoRig.root.rotation.y) < 0.002) autoRig.root.rotation.y = 0;
+    }
 
     if (currentCamMode === "theatre") {
       const t = elapsed % theatreRig.durationSeconds;

@@ -436,6 +436,10 @@ export function createSaasServer(config: SaasConfig = loadConfig()) {
             writeEvent("progress", { event: entry, job: updatedJob });
           });
 
+          const unsubscribeStream = jobs.subscribeStream(tenantId, jobId, (chunk) => {
+            writeEvent("stream", chunk);
+          });
+
           const heartbeat = setInterval(() => {
             res.write(": keepalive\n\n");
           }, 15_000);
@@ -443,6 +447,7 @@ export function createSaasServer(config: SaasConfig = loadConfig()) {
           req.on("close", () => {
             clearInterval(heartbeat);
             unsubscribe();
+            unsubscribeStream();
           });
           return;
         }

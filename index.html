@@ -123,6 +123,47 @@
         </div>
       </aside>
 
+      <!-- Live Modeling Process Visualization Overlay (visible during active/recent generation) -->
+      <section
+        class="live-process-panel hidden"
+        id="live-process-panel"
+        data-testid="live-process-panel"
+        aria-label="Live Modeling Process"
+      >
+        <div class="live-header">
+          <div class="live-title-row">
+            <span class="live-dot" id="live-dot"></span>
+            <strong id="live-stage-title">实时建模过程</strong>
+            <span class="live-timer" id="live-timer">00:00</span>
+          </div>
+          <div class="live-header-actions">
+            <button class="btn-link" id="btn-live-view-toggle" type="button">切换日志</button>
+            <button class="btn-icon" id="btn-live-minimize" title="折叠/展开" aria-label="Toggle live panel">–</button>
+            <button class="btn-icon" id="btn-live-close" title="关闭" aria-label="Close live panel">✕</button>
+          </div>
+        </div>
+
+        <div class="live-body" id="live-body">
+          <div class="live-stepper" id="live-stepper">
+            <span class="step-pill" data-step="route">1. 路由/参考</span>
+            <span class="step-pill" data-step="code">2. 编写脚本</span>
+            <span class="step-pill" data-step="compile">3. 水密编译</span>
+            <span class="step-pill" data-step="qa">4. 四视图自检</span>
+            <span class="step-pill" data-step="done">5. 绑骨交付</span>
+          </div>
+
+          <div class="live-parts-row hidden" id="live-parts-row"></div>
+
+          <div class="live-console-wrap">
+            <pre class="live-code" id="live-code" data-testid="live-code"># 等待 Agent 开始编写 Sculta-Pipe 建模脚本...</pre>
+            <ul class="live-log hidden" id="live-log" data-testid="live-log"></ul>
+          </div>
+
+          <div class="live-thought hidden" id="live-thought"></div>
+          <div class="live-snapshots hidden" id="live-snapshots" data-testid="live-snapshots"></div>
+        </div>
+      </section>
+
       <aside class="hud-panel" aria-label="Studio Controls">
         <section class="control-group">
           <h2>Action 动作测试</h2>
