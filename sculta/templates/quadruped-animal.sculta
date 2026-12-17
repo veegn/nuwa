@@ -1,34 +1,35 @@
-# Golden Template — Natural Quadruped Animal (Default: Stylized Woodland Fox / Bunny Base)
-# Archetype: quadruped (horizontal spine along -Y front to +Y rear, 4 bent legs grounded at z = 0)
-# Low-thinking adaptation guide:
-#   - Change palette colors, ear length/curve (long upright for bunny, triangular for fox/cat),
-#     muzzle length (short for cat/bunny, tapered for fox/wolf/deer), and tail curve (fluffy round
-#     puff for bunny, sweeping curved plume for fox/cat/squirrel).
-#   - Keep # @archetype, # @joint, and # @bind updated if you move joint centers!
+# Golden Template — Organic Sculpted Quadruped Animal (Stylized Woodland Fox Base)
+# Archetype: quadruped (horizontal spine along -Y front to +Y rear, 4 sculpted legs grounded at z = 0)
+# Sculpting techniques used (Sculta-Pipe 0.4.7):
+#   - `remesh(voxel_size=...)` melts organic volumes (cranium+cheeks+snout, chest+waist+haunch) seamlessly
+#   - `deform("bend"|"taper")` sculpts curved expressive ears, arched paws, and flowing scarf tails
+#   - `nurbs()` + `sweep(..., scale_end=...)` creates tapered muscular legs and sweeping fox tail
+#   - `vcolor(low=..., high=..., axis="z", ao=0.18)` bakes smooth fur gradients & crevice AO into glTF COLOR_0
 #
 # @archetype quadruped
-# @joint hips 0.000 0.160 0.300
-# @joint chest 0.000 -0.140 0.330
-# @joint head 0.000 -0.290 0.470
-# @joint left_ear -0.075 -0.275 0.625
-# @joint right_ear 0.075 -0.275 0.625
-# @joint front_left_leg -0.095 -0.175 0.275
-# @joint front_right_leg 0.095 -0.175 0.275
-# @joint rear_left_leg -0.105 0.175 0.285
-# @joint rear_right_leg 0.105 0.175 0.285
-# @joint tail 0.000 0.285 0.310
+# @joint hips 0.000 0.165 0.305
+# @joint chest 0.000 -0.145 0.335
+# @joint head 0.000 -0.295 0.480
+# @joint left_ear -0.078 -0.275 0.625
+# @joint right_ear 0.078 -0.275 0.625
+# @joint front_left_leg -0.092 -0.175 0.280
+# @joint front_right_leg 0.092 -0.175 0.280
+# @joint rear_left_leg -0.104 0.178 0.290
+# @joint rear_right_leg 0.104 0.178 0.290
+# @joint tail 0.000 0.275 0.320
 #
 # @bind torso_body chest
 # @bind chest_ruff chest
-# @bind belly_fur chest
-# @bind neck_part head
+# @bind neck_scarf chest
+# @bind scarf_tail chest
 # @bind head_main head
-# @bind muzzle_part head
 # @bind nose_gloss head
 # @bind eye_left_gloss head
 # @bind eye_right_gloss head
-# @bind cheek_left head
-# @bind cheek_right head
+# @bind eye_catch_left head
+# @bind eye_catch_right head
+# @bind brow_left head
+# @bind brow_right head
 # @bind left_ear left_ear
 # @bind left_ear_inner left_ear
 # @bind right_ear right_ear
@@ -38,92 +39,172 @@
 # @bind rear_left_leg rear_left_leg
 # @bind rear_right_leg rear_right_leg
 # @bind tail_main tail
-# @bind tail_tip tail
 
 units("m")
 
-# ---- 1. Sculpted Horizontal Torso (chest -> waist -> haunch along -Y to +Y) ----
-# Smooth organic spine via bezier + tube + chest/rump volumes (zero faceting!)
-_spine_path = bezier([
-    (0.0, -0.230, 0.335),
-    (0.0, -0.095, 0.348),
-    (0.0,  0.075, 0.326),
-    (0.0,  0.235, 0.306)
-], segs=28)
-_torso_mid = tube(_spine_path, r=0.118) | scale(1.02, 1.0, 0.96)
-_chest_cap = sphere(0.126, segs=32, rings=22) | scale(1.02, 1.08, 0.98) | move(0.0, -0.205, 0.338)
-_rump_cap = sphere(0.128, segs=32, rings=22) | scale(1.06, 1.10, 0.96) | move(0.0, 0.205, 0.306)
-torso_body = _torso_mid | add(_chest_cap) | add(_rump_cap) | smooth(45) | mat("fur_primary", color=(0.86, 0.44, 0.20), roughness=0.88)
+# ---- 1. Seamless Clay-Fused Horizontal Torso (`remesh` melts chest, waist, haunch & neck base) ----
+_spine_curve = nurbs([
+    (0.0, -0.245, 0.345),
+    (0.0, -0.105, 0.352),
+    (0.0,  0.075, 0.324),
+    (0.0,  0.235, 0.312)
+], segs=26)
+_spine_core = tube(_spine_curve, r=0.108) | scale(1.04, 1.0, 0.94)
+_ribcage = sphere(0.132, segs=28, rings=20) | scale(1.05, 1.16, 1.02) | move(0.0, -0.185, 0.342)
+_pelvis_bulk = sphere(0.130, segs=28, rings=20) | scale(1.06, 1.14, 0.98) | move(0.0, 0.195, 0.312)
+_neck_base = tube(bezier([(0.0, -0.215, 0.365), (0.0, -0.265, 0.435), (0.0, -0.292, 0.500)], segs=16), r=0.072)
+torso_body = (
+    _spine_core
+    | add(_ribcage)
+    | add(_pelvis_bulk)
+    | add(_neck_base)
+    | remesh(voxel_size=0.014)
+    | smooth(55)
+    | vcolor(low=(0.97, 0.92, 0.84), high=(0.85, 0.39, 0.16), axis="z", ao=0.18)
+    | mat("fur_organic", color=(1.0, 1.0, 1.0), roughness=0.88)
+)
 
-# Cream chest ruff & soft underbelly
-chest_ruff = sphere(0.112, segs=28, rings=20) | scale(0.95, 0.85, 1.08) | move(0.0, -0.255, 0.335) | smooth(45) | mat("fur_cream", color=(0.96, 0.92, 0.86), roughness=0.90)
-belly_fur = sphere(0.115, segs=28, rings=20) | scale(0.86, 1.85, 0.62) | move(0.0, 0.005, 0.245) | smooth(45) | mat("fur_cream", color=(0.96, 0.92, 0.86), roughness=0.90)
+# Sculpted fluffy chest ruff with soft taper
+chest_ruff = (
+    sphere(0.114, segs=28, rings=20)
+    | scale(0.98, 0.82, 1.12)
+    | deform("taper", axis="z", factor=-0.22, subdivs=4)
+    | move(0.0, -0.258, 0.355)
+    | smooth(55)
+    | vcolor(low=(0.92, 0.86, 0.78), high=(0.99, 0.96, 0.91), axis="z", ao=0.15)
+    | mat("fur_cream", color=(1.0, 1.0, 1.0), roughness=0.90)
+)
 
-# ---- 2. Neck, Sculpted Head, Tapered Muzzle & Glossy Eyes (all bound to head) ----
-_neck_path = bezier([
-    (0.0, -0.215, 0.365),
-    (0.0, -0.260, 0.440),
-    (0.0, -0.290, 0.515)
-], segs=18)
-neck_part = tube(_neck_path, r=0.076) | smooth(45) | mat("fur_primary", color=(0.86, 0.44, 0.20), roughness=0.88)
+# Cozy bent explorer scarf collar + flowing ribbon tail (adds rich silhouette & color contrast)
+neck_scarf = (
+    torus(0.096, 0.030, segs=32, rings=18)
+    | scale(1.02, 1.08, 0.92)
+    | rot(26, 0, 0)
+    | move(0.0, -0.258, 0.432)
+    | smooth(50)
+    | vcolor(low=(0.24, 0.46, 0.40), high=(0.48, 0.74, 0.64), axis="z", ao=0.20)
+    | mat("scarf_knit", color=(1.0, 1.0, 1.0), roughness=0.86)
+)
+scarf_tail = (
+    sweep(
+        [(-0.028, 0.0), (0.0, 0.011), (0.028, 0.0), (0.0, -0.011)],
+        bezier([(0.058, -0.278, 0.415), (0.088, -0.305, 0.352), (0.098, -0.320, 0.275)], segs=18),
+        scale_end=1.35,
+    )
+    | smooth(48)
+    | vcolor(low=(0.24, 0.46, 0.40), high=(0.50, 0.76, 0.66), axis="z", ao=0.16)
+    | mat("scarf_knit", color=(1.0, 1.0, 1.0), roughness=0.86)
+)
 
-head_main = sphere(0.132, segs=36, rings=26) | scale(1.04, 1.08, 0.94) | move(0.0, -0.305, 0.545) | smooth(45) | mat("fur_primary", color=(0.86, 0.44, 0.20), roughness=0.88)
+# ---- 2. Seamless Clay-Fused Fox Head (`remesh` melts cranium + fluffy cheeks + tapered snout!) ----
+_skull = sphere(0.132, segs=32, rings=24) | scale(1.04, 1.08, 0.96) | move(0.0, -0.305, 0.555)
+_cheek_l = sphere(0.068, segs=24, rings=16) | scale(1.08, 0.92, 0.76) | rot(0, 0, 16) | move(-0.072, -0.342, 0.516)
+_cheek_r = sphere(0.068, segs=24, rings=16) | scale(1.08, 0.92, 0.76) | rot(0, 0, -16) | move(0.072, -0.342, 0.516)
+_snout_cone = cone(0.064, 0.020, 0.138, segs=24) | rot(92, 0, 0) | move(0.0, -0.440, 0.518)
+_snout_tip = sphere(0.022, segs=18, rings=14) | move(0.0, -0.496, 0.515)
+head_main = (
+    _skull
+    | add(_cheek_l)
+    | add(_cheek_r)
+    | add(_snout_cone)
+    | add(_snout_tip)
+    | remesh(voxel_size=0.010)
+    | smooth(55)
+    | vcolor(low=(0.98, 0.94, 0.88), high=(0.86, 0.40, 0.16), axis="z", ao=0.15)
+    | mat("fur_head_grad", color=(1.0, 1.0, 1.0), roughness=0.88)
+)
 
-# Tapered fox/animal snout facing -Y
-_muzzle_base = cone(0.064, 0.024, 0.115, segs=24) | rot(92, 0, 0) | move(0.0, -0.430, 0.518)
-_muzzle_tip = sphere(0.026, segs=20, rings=14) | move(0.0, -0.482, 0.515)
-muzzle_part = _muzzle_base | add(_muzzle_tip) | smooth(45) | mat("fur_cream", color=(0.96, 0.92, 0.86), roughness=0.88)
+# Glossy nose, expressive glossy eyes + tiny white specular catchlights + warm brows
+nose_gloss = (
+    sphere(0.022, segs=20, rings=14)
+    | scale(1.18, 0.85, 0.82)
+    | move(0.0, -0.514, 0.525)
+    | smooth(45)
+    | mat("eye_gloss", color=(0.08, 0.08, 0.11), roughness=0.08)
+)
 
-nose_gloss = sphere(0.020, segs=20, rings=14) | scale(1.15, 0.85, 0.85) | move(0.0, -0.502, 0.525) | smooth(45) | mat("eye_gloss", color=(0.08, 0.08, 0.11), roughness=0.08)
+_eye_proto = sphere(0.024, segs=22, rings=16) | scale(0.92, 0.75, 1.08) | smooth(45) | mat("eye_gloss", color=(0.07, 0.08, 0.11), roughness=0.06)
+eye_left_gloss = inst(_eye_proto, at=[(-0.072, -0.415, 0.576)], name="eye_left_gloss")
+eye_right_gloss = inst(_eye_proto, at=[(0.072, -0.415, 0.576)], name="eye_right_gloss")
 
-_eye_proto = sphere(0.022, segs=22, rings=16) | scale(0.92, 0.78, 1.05) | smooth(45) | mat("eye_gloss", color=(0.08, 0.08, 0.11), roughness=0.08)
-eye_left_gloss = inst(_eye_proto, at=[(-0.068, -0.412, 0.572)], name="eye_left_gloss")
-eye_right_gloss = inst(_eye_proto, at=[(0.068, -0.412, 0.572)], name="eye_right_gloss")
+_catch_proto = sphere(0.007, segs=12, rings=10) | smooth(40) | mat("eye_catch", color=(0.99, 0.99, 1.0), roughness=0.08)
+eye_catch_left = inst(_catch_proto, at=[(-0.078, -0.431, 0.585)], name="eye_catch_left")
+eye_catch_right = inst(_catch_proto, at=[(0.066, -0.431, 0.585)], name="eye_catch_right")
 
-_cheek_proto = sphere(0.052, segs=22, rings=16) | scale(1.15, 0.72, 0.72) | smooth(45) | mat("fur_cream", color=(0.96, 0.92, 0.86), roughness=0.90)
-cheek_left = inst(_cheek_proto, at=[(-0.082, -0.352, 0.505)], rot=[(0, 0, 22)], name="cheek_left")
-cheek_right = inst(_cheek_proto, at=[(0.082, -0.352, 0.505)], rot=[(0, 0, -22)], name="cheek_right")
+_brow_proto = sphere(0.012, segs=16, rings=12) | scale(1.65, 0.72, 0.75) | smooth(45) | mat("fur_cream_brow", color=(0.98, 0.94, 0.88), roughness=0.88)
+brow_left = inst(_brow_proto, at=[(-0.066, -0.408, 0.612)], rot=[(0, 14, 18)], name="brow_left")
+brow_right = inst(_brow_proto, at=[(0.066, -0.408, 0.612)], rot=[(0, -14, -18)], name="brow_right")
 
-# ---- 3. Separable Left & Right Sculpted Ears (broad facing -Y, bound to left_ear / right_ear) ----
-def make_ear(s=1) = cone(0.056, 0.008, 0.165, segs=24) | scale(1.0, 0.52, 1.0) | rot(8, s*18, 0) | move(s*0.082, -0.282, 0.618) | smooth(45)
-def make_ear_in(s=1) = cone(0.036, 0.005, 0.122, segs=20) | scale(1.0, 0.40, 1.0) | rot(8, s*18, 0) | move(s*0.082, -0.296, 0.625) | smooth(45)
+# ---- 3. Expressive Curved Fox Ears (`deform("bend")` + dark-tipped gradient) ----
+def make_ear(s=1) = (
+    cone(0.068, 0.008, 0.195, segs=24)
+    | scale(1.0, 0.52, 1.0)
+    | deform("bend", axis="x", angle=14, subdivs=8)
+    | rot(5, s*16, 0)
+    | move(s*0.092, -0.285, 0.635)
+    | smooth(50)
+    | vcolor(low=(0.85, 0.39, 0.16), high=(0.18, 0.12, 0.11), axis="z", ao=0.15)
+)
+def make_ear_in(s=1) = (
+    cone(0.044, 0.005, 0.142, segs=20)
+    | scale(1.0, 0.38, 1.0)
+    | deform("bend", axis="x", angle=12, subdivs=6)
+    | rot(5, s*16, 0)
+    | move(s*0.092, -0.301, 0.640)
+    | smooth(48)
+)
 
-left_ear = make_ear(-1) | mat("fur_dark", color=(0.24, 0.16, 0.15), roughness=0.86)
-left_ear_inner = make_ear_in(-1) | mat("ear_pink", color=(0.94, 0.72, 0.70), roughness=0.90)
-right_ear = make_ear(1) | mat("fur_dark", color=(0.24, 0.16, 0.15), roughness=0.86)
-right_ear_inner = make_ear_in(1) | mat("ear_pink", color=(0.94, 0.72, 0.70), roughness=0.90)
+left_ear = make_ear(-1) | mat("fur_ear_grad", color=(1.0, 1.0, 1.0), roughness=0.86)
+left_ear_inner = make_ear_in(-1) | mat("ear_pink", color=(0.95, 0.74, 0.72), roughness=0.90)
+right_ear = make_ear(1) | mat("fur_ear_grad", color=(1.0, 1.0, 1.0), roughness=0.86)
+right_ear_inner = make_ear_in(1) | mat("ear_pink", color=(0.95, 0.74, 0.72), roughness=0.90)
 
-# ---- 4. Four Separable Bent Quadruped Legs Grounded Strictly at z = 0 ----
-# Front legs: slight graceful forward shoulder curve + rounded dark paw flat at z = 0
+# ---- 4. Four Clay-Fused Tapered Quadruped Legs (`sweep` + `remesh` + dark stocking gradient) ----
+_leg_profile = [(-0.042, 0.0), (0.0, 0.046), (0.042, 0.0), (0.0, -0.046)]
+
 def make_front_leg(s=1) = (
-    tube(bezier([(s*0.092, -0.175, 0.295), (s*0.098, -0.195, 0.165), (s*0.095, -0.185, 0.042)], segs=18), r=0.036)
-    | add(sphere(0.048, segs=22, rings=16) | move(s*0.092, -0.175, 0.295))
-    | add(sphere(0.044, segs=24, rings=16) | scale(0.95, 1.32, 0.72) | move(s*0.095, -0.205, 0.028))
-    | cut(box(0.40, 0.40, 0.20) | move(s*0.095, -0.195, -0.100))
+    sweep(_leg_profile, bezier([(s*0.086, -0.175, 0.305), (s*0.090, -0.198, 0.168), (s*0.088, -0.185, 0.036)], segs=18), scale_end=0.70)
+    | add(sphere(0.048, segs=20, rings=14) | move(s*0.086, -0.175, 0.298))
+    | add(sphere(0.045, segs=22, rings=14) | scale(0.95, 1.38, 0.70) | move(s*0.088, -0.206, 0.028))
+    | remesh(voxel_size=0.011)
+    | cut(box(0.40, 0.40, 0.20) | move(s*0.088, -0.195, -0.100))
     | align_z0(0.0)
-    | smooth(45)
+    | smooth(52)
+    | vcolor(low=(0.19, 0.13, 0.12), high=(0.84, 0.39, 0.16), axis="z", ao=0.16)
 )
-front_left_leg = make_front_leg(-1) | mat("fur_dark", color=(0.24, 0.16, 0.15), roughness=0.86)
-front_right_leg = make_front_leg(1) | mat("fur_dark", color=(0.24, 0.16, 0.15), roughness=0.86)
+front_left_leg = make_front_leg(-1) | mat("fur_leg_grad", color=(1.0, 1.0, 1.0), roughness=0.86)
+front_right_leg = make_front_leg(1) | mat("fur_leg_grad", color=(1.0, 1.0, 1.0), roughness=0.86)
 
-# Rear legs: muscular upper haunch + natural backward hock bend + paw strictly at z = 0
 def make_rear_leg(s=1) = (
-    tube(bezier([(s*0.102, 0.175, 0.295), (s*0.106, 0.235, 0.170), (s*0.102, 0.185, 0.042)], segs=18), r=0.038)
-    | add(sphere(0.068, segs=24, rings=18) | scale(0.85, 1.15, 1.15) | move(s*0.102, 0.175, 0.285))
-    | add(sphere(0.046, segs=24, rings=16) | scale(0.95, 1.38, 0.72) | move(s*0.102, 0.165, 0.028))
-    | cut(box(0.40, 0.40, 0.20) | move(s*0.102, 0.185, -0.100))
+    sweep(_leg_profile, bezier([(s*0.094, 0.178, 0.302), (s*0.098, 0.238, 0.168), (s*0.092, 0.188, 0.036)], segs=18), scale_end=0.70)
+    | add(sphere(0.064, segs=22, rings=16) | scale(0.84, 1.18, 1.15) | move(s*0.094, 0.178, 0.290))
+    | add(sphere(0.046, segs=22, rings=14) | scale(0.95, 1.40, 0.70) | move(s*0.092, 0.168, 0.028))
+    | remesh(voxel_size=0.011)
+    | cut(box(0.40, 0.40, 0.20) | move(s*0.092, 0.188, -0.100))
     | align_z0(0.0)
-    | smooth(45)
+    | smooth(52)
+    | vcolor(low=(0.20, 0.14, 0.13), high=(0.85, 0.40, 0.16), axis="z", ao=0.16)
 )
-rear_left_leg = make_rear_leg(-1) | mat("fur_primary", color=(0.86, 0.44, 0.20), roughness=0.88)
-rear_right_leg = make_rear_leg(1) | mat("fur_primary", color=(0.86, 0.44, 0.20), roughness=0.88)
+rear_left_leg = make_rear_leg(-1) | mat("fur_leg_grad", color=(1.0, 1.0, 1.0), roughness=0.86)
+rear_right_leg = make_rear_leg(1) | mat("fur_leg_grad", color=(1.0, 1.0, 1.0), roughness=0.86)
 
-# ---- 5. Lush Swept Curved Brush Tail + Seamless Cream Tip (bound to tail) ----
-_tail_path = bezier([
-    (0.0, 0.245, 0.305),
-    (0.0, 0.385, 0.335),
-    (0.0, 0.470, 0.415),
-    (0.0, 0.505, 0.490)
-], segs=24)
-tail_main = tube(_tail_path, r=0.064) | add(sphere(0.064, segs=24, rings=16) | move(0.0, 0.505, 0.490)) | smooth(45) | mat("fur_primary", color=(0.86, 0.44, 0.20), roughness=0.88)
-tail_tip = revolve([(0.0, 0.0), (0.065, 0.025), (0.058, 0.075), (0.030, 0.130), (0.0, 0.165)], segs=28) | rot(-32, 0, 0) | move(0.0, 0.500, 0.482) | smooth(45) | mat("fur_cream", color=(0.96, 0.92, 0.86), roughness=0.90)
+# ---- 5. Lush Bushy Teardrop Fox Tail (`revolve` + `deform("bend")` + cream tip gradient!) ----
+tail_main = (
+    revolve([
+        (0.0, 0.00),
+        (0.036, 0.03),
+        (0.072, 0.12),
+        (0.094, 0.23),
+        (0.088, 0.33),
+        (0.056, 0.41),
+        (0.020, 0.46),
+        (0.0, 0.48)
+    ], segs=28)
+    | scale(0.92, 1.04, 1.0)
+    | deform("bend", axis="x", angle=-36, subdivs=10)
+    | rot(-48, 0, 0)
+    | move(0.0, 0.260, 0.315)
+    | smooth(55)
+    | vcolor(low=(0.85, 0.39, 0.16), high=(0.99, 0.96, 0.91), axis="z", ao=0.14)
+    | mat("fur_tail_grad", color=(1.0, 1.0, 1.0), roughness=0.88)
+)

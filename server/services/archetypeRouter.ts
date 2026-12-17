@@ -56,12 +56,12 @@ export function routeArchetypeFromPrompt(
     return {
       archetype,
       templatePath: path.resolve(cwd, "sculta/templates/quadruped-animal.sculta"),
-      templateLabel: "Quadruped Natural Animal Golden Template (4 bent legs, horizontal spine)",
+      templateLabel: "Organic Clay-Fused Quadruped Golden Template (remesh torso/head, bent ears, gradient vcolor)",
       adaptationChecklist: [
-        "CRITICAL: Keep this natural FOUR-LEGGED HORIZONTAL posture (`# @archetype quadruped`, spine along `-Y` front to `+Y` rear, 4 bent paws flat on `z = 0`). NEVER turn it into a standing humanoid biped!",
-        "Adapt proportions & signature features to the exact requested species (e.g. for a rabbit/bunny: much longer tall upright or lopped ears `left_ear`/`right_ear`, plump shorter rounded muzzle, compact fluffy cotton puff tail, soft pastel/white/cream fur + pink inner ears; for a cat: sleeker body, pointed ears, long curved S-tail; for a corgi/dog: longer body, short sturdy legs, floppy or upright ears; for a deer: slender taller legs, branched antlers bound to `head`).",
-        "Keep ALL facial parts (`neck_part`, `head_main`, `muzzle_part`, `nose_gloss`, `eye_*`, `cheek_*`, horns/antlers) bound to `head`; keep `left_ear`/`right_ear` separate and bound to `left_ear`/`right_ear`; keep all 4 legs separate (`front_left_leg`, `front_right_leg`, `rear_left_leg`, `rear_right_leg`); keep tail bound to `tail`.",
-        "Update `# @joint` coordinates if you move the head, ears, legs, or tail so WebGL Hop / Perk & Wag / Play-Bow animations hinge cleanly with zero detachment.",
+        "CRITICAL: Keep this natural FOUR-LEGGED HORIZONTAL posture (`# @archetype quadruped`, spine along `-Y` front to `+Y` rear, 4 sculpted paws flat on `z = 0`). NEVER turn it into a standing humanoid biped!",
+        "Preserve the organic clay-fused sculpting workflow: fuse cranium+cheeks+snout into one seamless `head_main` via `remesh(voxel_size=0.010)`, fuse chest+waist+haunch into `torso_body` via `remesh(voxel_size=0.014)`, bend ears/tails via `deform(\"bend\", ...)`, and bake fur gradients via `vcolor(..., ao=0.16) | mat(..., color=(1.0, 1.0, 1.0))`.",
+        "Adapt proportions & signature features to the exact requested species (e.g. for a rabbit/bunny: much longer bent upright or lopped ears `left_ear`/`right_ear`, plump shorter rounded muzzle, compact fluffy cotton puff tail, soft white/cream fur + pink inner ears; for a cat: sleeker body, curved pointed ears, long curved S-tail; for a corgi/shiba: fuller cheeks, sturdy tapered legs, curled tail; for a deer: slender legs, branched antlers bound to `head`).",
+        "Keep ALL facial parts (`head_main`, `nose_gloss`, `eye_*`, `eye_catch_*`, `brow_*`, horns/antlers) bound to `head`; keep `left_ear`/`right_ear` separate and bound to `left_ear`/`right_ear`; keep all 4 legs separate (`front_left_leg`..`rear_right_leg`); keep tail bound to `tail`.",
       ],
     };
   }

@@ -36,11 +36,14 @@ interface OriginalMaterialSnapshot {
   roughness: number;
   metalness: number;
   name: string;
+  hasVertexColors: boolean;
+  map: THREE.Texture | null;
 }
 
 const originalSnapshots = new WeakMap<THREE.Mesh, OriginalMaterialSnapshot>();
 let cachedMicrofiberBump: THREE.CanvasTexture | null = null;
 let cachedClayGrainBump: THREE.CanvasTexture | null = null;
+let cachedBrushedMetalBump: THREE.CanvasTexture | null = null;
 
 /**
  * Deterministic PRNG so procedural textures are identical across Vite & Remotion renders.
@@ -130,6 +133,71 @@ function getClayGrainBumpTexture(): THREE.CanvasTexture {
   return tex;
 }
 
+function getBrushedMetalBumpTexture(): THREE.CanvasTexture {
+  if (cachedBrushedMetalBump) return cachedBrushedMetalBump;
+  const size = 256;
+  const canvas = document.createElement("canvas");
+  canvas.width = size;
+  canvas.height = size;
+  const ctx = canvas.getContext("2d");
+  if (ctx) {
+    const rand = createSeededRandom(73319);
+    ctx.fillStyle = "#808080";
+    ctx.fillRect(0, 0, size, size);
+    for (let y = 0; y < size; y++) {
+      const shade = Math.floor(110 + rand() * 38);
+      ctx.fillStyle = `rgb(${shade},${shade},${shade})`;
+      ctx.fillRect(0, y, size, 1);
+    }
+  }
+  const tex = new THREE.CanvasTexture(canvas);
+  tex.wrapS = THREE.RepeatWrapping;
+  tex.wrapT = THREE.RepeatWrapping;
+  tex.repeat.set(4, 4);
+  tex.needsUpdate = true;
+  cachedBrushedMetalBump = tex;
+  return tex;
+}
+
+/**
+ * Generate seamless cubic/triplanar box-projected UVs on meshes lacking a `uv` attribute
+ * (standard for parametric Sculta GLBs without explicit LSCM unwrap) so procedural microfiber,
+ * clay grain, and brushed metal bump maps render crisply on every surface.
+ */
+function ensureBoxProjectedUvs(geom: THREE.BufferGeometry): void {
+  if (geom.getAttribute("uv")) return;
+  const pos = geom.getAttribute("position");
+  if (!pos) return;
+  if (!geom.getAttribute("normal")) {
+    geom.computeVertexNormals();
+  }
+  const norm = geom.getAttribute("normal");
+  const uvs = new Float32Array(pos.count * 2);
+  const scale = 2.4;
+
+  for (let i = 0; i < pos.count; i++) {
+    const x = pos.getX(i);
+    const y = pos.getY(i);
+    const z = pos.getZ(i);
+    const nx = norm ? Math.abs(norm.getX(i)) : 0;
+    const ny = norm ? Math.abs(norm.getY(i)) : 1;
+    const nz = norm ? Math.abs(norm.getZ(i)) : 0;
+
+    if (nx >= ny && nx >= nz) {
+      uvs[i * 2] = z * scale;
+      uvs[i * 2 + 1] = y * scale;
+    } else if (ny >= nx && ny >= nz) {
+      uvs[i * 2] = x * scale;
+      uvs[i * 2 + 1] = z * scale;
+    } else {
+      uvs[i * 2] = x * scale;
+      uvs[i * 2 + 1] = y * scale;
+    }
+  }
+
+  geom.setAttribute("uv", new THREE.BufferAttribute(uvs, 2));
+}
+
 function snapshotMeshMaterial(mesh: THREE.Mesh): OriginalMaterialSnapshot {
   const existing = originalSnapshots.get(mesh);
   if (existing) return existing;
@@ -141,6 +209,8 @@ function snapshotMeshMaterial(mesh: THREE.Mesh): OriginalMaterialSnapshot {
     roughness: typeof std?.roughness === "number" ? std.roughness : 0.85,
     metalness: typeof std?.metalness === "number" ? std.metalness : 0.0,
     name: mat?.name || mesh.name || "default",
+    hasVertexColors: Boolean(mesh.geometry?.getAttribute("color")),
+    map: std?.map ?? null,
   };
   originalSnapshots.set(mesh, snap);
   return snap;
@@ -162,10 +232,14 @@ function isMetallicAccent(mesh: THREE.Mesh, snap: OriginalMaterialSnapshot): boo
 export function applyMaterialPreset(root: THREE.Object3D, preset: MaterialPresetId): void {
   const plushBump = getMicrofiberBumpTexture();
   const clayBump = getClayGrainBumpTexture();
+  const brushedBump = getBrushedMetalBumpTexture();
 
   root.traverse((obj) => {
     if (!(obj instanceof THREE.Mesh)) return;
     if (obj.userData.__isRigHelper) return;
+
+    // Ensure every procedural mesh has valid UVs so bump/micro-surface textures render visibly
+    ensureBoxProjectedUvs(obj.geometry);
 
     // Remove previous blueprint overlay edges if switching away
     const prevEdges = obj.children.find((c) => c.userData.__isBlueprintOverlay);
@@ -180,6 +254,8 @@ export function applyMaterialPreset(root: THREE.Object3D, preset: MaterialPreset
     const snap = snapshotMeshMaterial(obj);
     const glossy = isGlossyEyeOrNose(obj, snap);
     const accent = isMetallicAccent(obj, snap);
+    const useVColor = snap.hasVertexColors;
+    const baseColor = useVColor ? new THREE.Color(0xffffff) : snap.color.clone();
 
     obj.castShadow = true;
     obj.receiveShadow = true;
@@ -190,7 +266,9 @@ export function applyMaterialPreset(root: THREE.Object3D, preset: MaterialPreset
       if (glossy) {
         nextMat = new THREE.MeshPhysicalMaterial({
           name: `${snap.name}_plush_gloss`,
-          color: snap.color.clone(),
+          color: baseColor,
+          vertexColors: useVColor,
+          map: snap.map,
           roughness: 0.08,
           metalness: 0.05,
           clearcoat: 1.0,
@@ -199,30 +277,38 @@ export function applyMaterialPreset(root: THREE.Object3D, preset: MaterialPreset
       } else if (accent) {
         nextMat = new THREE.MeshPhysicalMaterial({
           name: `${snap.name}_plush_brass`,
-          color: snap.color.clone(),
+          color: baseColor,
+          vertexColors: useVColor,
+          map: snap.map,
           roughness: 0.28,
           metalness: 0.72,
           clearcoat: 0.35,
         });
       } else {
-        const sheenColor = snap.color.clone().lerp(new THREE.Color(0xffffff), 0.38);
+        const sheenColor = useVColor
+          ? new THREE.Color(0xfff5e8)
+          : snap.color.clone().lerp(new THREE.Color(0xffffff), 0.38);
         nextMat = new THREE.MeshPhysicalMaterial({
           name: `${snap.name}_plush`,
-          color: snap.color.clone(),
-          roughness: 0.92,
+          color: baseColor,
+          vertexColors: useVColor,
+          map: snap.map,
+          roughness: 0.90,
           metalness: 0.0,
           sheen: 1.0,
-          sheenRoughness: 0.65,
+          sheenRoughness: 0.62,
           sheenColor,
           bumpMap: plushBump,
-          bumpScale: 0.0045,
+          bumpScale: 0.0085,
         });
       }
     } else if (preset === "clay") {
       if (glossy) {
         nextMat = new THREE.MeshPhysicalMaterial({
           name: `${snap.name}_clay_gloss`,
-          color: snap.color.clone(),
+          color: baseColor,
+          vertexColors: useVColor,
+          map: snap.map,
           roughness: 0.12,
           metalness: 0.0,
           clearcoat: 0.9,
@@ -230,13 +316,15 @@ export function applyMaterialPreset(root: THREE.Object3D, preset: MaterialPreset
       } else {
         nextMat = new THREE.MeshPhysicalMaterial({
           name: `${snap.name}_clay`,
-          color: snap.color.clone().lerp(new THREE.Color(0xfff7ec), 0.08),
-          roughness: 0.76,
+          color: useVColor ? new THREE.Color(0xffffff) : snap.color.clone().lerp(new THREE.Color(0xfff7ec), 0.08),
+          vertexColors: useVColor,
+          map: snap.map,
+          roughness: 0.74,
           metalness: 0.0,
-          clearcoat: 0.08,
-          clearcoatRoughness: 0.6,
+          clearcoat: 0.12,
+          clearcoatRoughness: 0.55,
           bumpMap: clayBump,
-          bumpScale: 0.0022,
+          bumpScale: 0.0042,
         });
       }
     } else if (preset === "cyber-metal") {
@@ -251,14 +339,19 @@ export function applyMaterialPreset(root: THREE.Object3D, preset: MaterialPreset
           clearcoat: 1.0,
         });
       } else {
-        const tinted = snap.color.clone().lerp(new THREE.Color(0x88b4d8), 0.35);
+        const tinted = useVColor
+          ? new THREE.Color(0xc8dcf0)
+          : snap.color.clone().lerp(new THREE.Color(0x88b4d8), 0.35);
         nextMat = new THREE.MeshPhysicalMaterial({
           name: `${snap.name}_cyber`,
           color: tinted,
+          vertexColors: useVColor,
           roughness: accent ? 0.18 : 0.28,
           metalness: 0.84,
           clearcoat: 0.45,
           clearcoatRoughness: 0.2,
+          bumpMap: brushedBump,
+          bumpScale: 0.0045,
           emissive: accent ? new THREE.Color(0xffb84d) : new THREE.Color(0x05101f),
           emissiveIntensity: accent ? 0.55 : 0.15,
         });

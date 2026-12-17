@@ -2251,6 +2251,7 @@ async function initStudio() {
     camera.aspect = width / height;
     camera.updateProjectionMatrix();
     renderer.setSize(width, height, false);
+    renderer.render(scene, camera);
   };
 
   if (typeof ResizeObserver !== "undefined") {

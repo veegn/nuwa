@@ -614,7 +614,7 @@ export class LiveScultaDraftRenderer {
     }
 
     // Curve constructors
-    if (name === "bezier" || name === "polyline") {
+    if (name === "bezier" || name === "nurbs" || name === "bspline" || name === "polyline") {
       const ptsRaw = args.positional[0] || args.named.pts || args.named.points || "";
       const tuples = parseTupleList(ptsRaw);
       const vecs = tuples
@@ -696,6 +696,24 @@ export class LiveScultaDraftRenderer {
       if (lathePts.length < 2) return null;
       const geom = new THREE.LatheGeometry(lathePts, 28);
       geom.rotateX(Math.PI / 2); // Lathe Y -> Sculta +Z
+      const mesh = new THREE.Mesh(geom, defaultMat);
+      return { kind: "object", obj: wrapInTransform(mesh) };
+    }
+
+    if (name === "extrude2d") {
+      const outerTuples = parseTupleList(args.positional[0] || "");
+      if (outerTuples.length < 3) return null;
+      const z0 = evalNumber(args.positional[1] ?? "0", 0);
+      const z1 = evalNumber(args.positional[2] ?? "0.05", 0.05);
+      const shape = new THREE.Shape();
+      shape.moveTo(outerTuples[0][0] || 0, outerTuples[0][1] || 0);
+      for (let i = 1; i < outerTuples.length; i++) {
+        shape.lineTo(outerTuples[i][0] || 0, outerTuples[i][1] || 0);
+      }
+      shape.closePath();
+      const depth = Math.max(0.002, Math.abs(z1 - z0));
+      const geom = new THREE.ExtrudeGeometry(shape, { depth, bevelEnabled: false });
+      geom.translate(0, 0, Math.min(z0, z1));
       const mesh = new THREE.Mesh(geom, defaultMat);
       return { kind: "object", obj: wrapInTransform(mesh) };
     }
@@ -871,6 +889,28 @@ export class LiveScultaDraftRenderer {
       return target;
     }
 
+    if (name === "vcolor" || name === "bake_color") {
+      const low = args.named.low ? parseTupleNumbers(args.named.low) : [];
+      const high = args.named.high ? parseTupleNumbers(args.named.high) : [];
+      const col = args.named.color ? parseTupleNumbers(args.named.color) : [];
+      let rgb: [number, number, number] | undefined;
+      if (low.length >= 3 && high.length >= 3) {
+        rgb = [(low[0] + high[0]) * 0.5, (low[1] + high[1]) * 0.5, (low[2] + high[2]) * 0.5];
+      } else if (col.length >= 3) {
+        rgb = [col[0], col[1], col[2]];
+      }
+      if (rgb) {
+        const mat = createDraftMaterial(rgb, 0.82, 0.04);
+        target.traverse((o) => {
+          if (o instanceof THREE.Mesh && !o.userData.__isDraftOverlay) {
+            o.material = mat.clone();
+            o.userData.__hasDraftVColor = true;
+          }
+        });
+      }
+      return target;
+    }
+
     if (name === "mat" || name === "material") {
       let rgb: [number, number, number] | undefined;
       if (args.named.color) {
@@ -879,9 +919,12 @@ export class LiveScultaDraftRenderer {
       }
       const roughness = args.named.roughness ? evalNumber(args.named.roughness, 0.72) : 0.72;
       const metallic = args.named.metallic ? evalNumber(args.named.metallic, 0.05) : 0.05;
+      const isWhiteMultiplier = Boolean(rgb && rgb[0] >= 0.98 && rgb[1] >= 0.98 && rgb[2] >= 0.98);
       const mat = createDraftMaterial(rgb, roughness, metallic);
       target.traverse((o) => {
         if (o instanceof THREE.Mesh && !o.userData.__isDraftOverlay) {
+          // Preserve vcolor preview tint when mat uses white multiplier color=(1,1,1)
+          if (isWhiteMultiplier && o.userData.__hasDraftVColor) return;
           o.material = mat.clone();
         }
       });
