@@ -622,6 +622,9 @@ export async function runSandboxedPiModelingAgent(
       }
     }
 
+    const existingEditSource =
+      editContext && fs.existsSync(sourcePath) ? fs.readFileSync(sourcePath, "utf8") : "";
+
     const fullPrompt = editContext
       ? [
           "You are the Nuwa SaaS 3D Modeling Agent performing an **INCREMENTAL SECONDARY EDIT** on an already-compiled, watertight 3D model.",
@@ -636,27 +639,22 @@ export async function runSandboxedPiModelingAgent(
               ]
             : []),
           "",
+          `=== CURRENT v${editContext.parentVersion} \`source.sculta\` (ALREADY IN WORKSPACE — DO NOT RE-READ UNLESS NEEDED) ===`,
+          "```sculta",
+          existingEditSource,
+          "```",
+          "",
           "=== STRICT INCREMENTAL EDIT RULES (MUST FOLLOW) ===",
-          "1. `source.sculta` is ALREADY present in your workspace and represents the current v" +
-            editContext.parentVersion +
-            " model.",
-          ...(editContext.parentPreviewFilename
-            ? [
-                `2. FIRST call \`read("${editContext.parentPreviewFilename}")\` AND \`read("source.sculta")\` so you visually understand the exact existing silhouette, proportions, colors, coordinates, and \`# @joint\` / \`# @bind\` contracts.`,
-              ]
-            : [
-                '2. FIRST call `read("source.sculta")` to inspect every existing part, coordinate, material, and `# @joint` / `# @bind` contract.',
-              ]),
-          "3. **SURGICAL DIFF ONLY**: Prefer the `edit` tool to modify ONLY the specific parts, colors, sizes, poses, or accessories requested by the user. Preserve ALL untouched body parts, proportions, materials, and grounding (`z = 0`) so the character/object remains unmistakably the same model!",
-          "4. **PRESERVE & EXTEND RIGGING**: Keep existing `# @archetype`, `# @joint`, and `# @bind` lines intact. Whenever you add a new named part (e.g., hat, glasses, scarf, sword, wings, cape, backpack), add a matching `# @bind <part_name> <nearest_joint>` comment so it moves smoothly with the rig!",
-          "5. **USE `#` COMMENTS ONLY**: Never write `//` comments in Sculta-Pipe 0.4.7 (`//` is integer division). Keep movable left/right limbs/ears/wings as separate named parts.",
-          "6. Call `sculta_build_and_qa` to compile and verify `WT=ok NM=0 B=0` and zero `severeWarnings`.",
-          "7. Call `read(\"preview.png\")` to visually verify the NEW v" +
+          "1. **SURGICAL DIFF FIRST**: `source.sculta` is already shown in full above and exists in your workspace. Go straight to calling `edit` on `source.sculta` to modify ONLY the specific parts, colors, sizes, poses, or accessories requested by the user! Preserve ALL untouched body parts, proportions, materials, and grounding (`z = 0`) so the model remains unmistakably the same character/object.",
+          "2. **PRESERVE & EXTEND RIGGING**: Keep existing `# @archetype`, `# @joint`, and `# @bind` lines intact. Whenever you add a new named part (e.g., hat, beret, glasses, scarf, wings, cape, backpack), add a matching `# @bind <part_name> <nearest_joint>` comment so it animates smoothly with the rig!",
+          "3. **USE `#` COMMENTS ONLY**: Never write `//` comments in Sculta-Pipe 0.4.7 (`//` is integer division). Keep movable left/right limbs/ears/wings as separate named parts.",
+          "4. Call `sculta_build_and_qa` to compile and verify `WT=ok NM=0 B=0` and zero `severeWarnings`.",
+          "5. Call `read(\"preview.png\")` to visually verify the NEW v" +
             editContext.nextVersion +
             " quad views (Front/Right/Top/ISO). Confirm: (a) the user's requested edit is clearly visible and accurate, (b) untouched parts stayed faithful to v" +
             editContext.parentVersion +
             ", (c) zero floating gaps or clipping, (d) grounded cleanly at z=0.",
-          "8. End your final reply with `QA_VERDICT: PASS` only after the new `preview.png` passes visual QA.",
+          "6. End your final reply with `QA_VERDICT: PASS` only after the new `preview.png` passes visual QA.",
           "",
           "=== SCULTA-PIPE 0.4.7 SYNTAX REFERENCE ===",
           scultaSpecBundle,
@@ -697,7 +695,25 @@ export async function runSandboxedPiModelingAgent(
           `User Request: ${prompt}`,
         ].join("\n");
 
-    await session.prompt(fullPrompt);
+    const promptWithTimeout = async (text: string): Promise<void> => {
+      const remainingMs = Math.max(15_000, config.jobTimeoutMs - (Date.now() - startedAt));
+      let timer: ReturnType<typeof setTimeout> | undefined;
+      try {
+        await Promise.race([
+          session.prompt(text),
+          new Promise<never>((_, reject) => {
+            timer = setTimeout(() => {
+              void session.abort();
+              reject(new Error(`Pi modeling session timed out after ${Math.round(config.jobTimeoutMs / 1000)}s`));
+            }, remainingMs);
+          }),
+        ]);
+      } finally {
+        if (timer) clearTimeout(timer);
+      }
+    };
+
+    await promptWithTimeout(fullPrompt);
 
     // Visual Self-QA Refinement Gate: never let the agent quit early with known visual/geometry defects
     for (let round = 1; round <= maxRefinementRounds; round++) {
@@ -723,7 +739,7 @@ export async function runSandboxedPiModelingAgent(
         "- Finish with a concise summary ending with `QA_VERDICT: PASS`.",
       ].join("\n");
 
-      await session.prompt(fixPrompt);
+      await promptWithTimeout(fixPrompt);
     }
 
     // Ensure final compile artifact exists even if agent edited source.sculta last
