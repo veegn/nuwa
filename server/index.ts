@@ -452,6 +452,57 @@ export function createSaasServer(config: SaasConfig = loadConfig()) {
           return;
         }
 
+        // POST /api/v1/jobs/:jobId/edit -> fork an existing succeeded job into v(N+1) for incremental AI editing
+        if (req.method === "POST" && subPath === "edit") {
+          try {
+            const body = await readJsonBody(req, config.maxRequestBodyBytes);
+            const instruction =
+              typeof body.instruction === "string"
+                ? body.instruction.trim()
+                : typeof body.prompt === "string"
+                  ? body.prompt.trim()
+                  : "";
+            const name = typeof body.name === "string" ? body.name.trim() : undefined;
+            const preset = typeof body.preset === "string" ? body.preset.trim() : undefined;
+            const webhookUrl = typeof body.webhookUrl === "string" ? body.webhookUrl.trim() : undefined;
+
+            if (!instruction) {
+              sendJson(res, 400, { error: "Provide a non-empty `instruction` (or `prompt`) describing the edit." });
+              return;
+            }
+            if (webhookUrl) {
+              const check = validateWebhookUrl(webhookUrl);
+              if (!check.valid) {
+                sendJson(res, 400, { error: check.error });
+                return;
+              }
+            }
+
+            const result = jobs.createEditJob({
+              tenantId,
+              parentJobId: jobId,
+              instruction,
+              name,
+              preset,
+              webhookUrl,
+            });
+            if (!result.job) {
+              sendJson(res, result.statusCode || 400, { error: result.error || "Unable to create edit job" });
+              return;
+            }
+
+            sendJson(res, 202, {
+              job: result.job,
+              eventsUrl: `/api/v1/jobs/${result.job.id}/events`,
+              statusUrl: `/api/v1/jobs/${result.job.id}`,
+            });
+            return;
+          } catch (err) {
+            sendJson(res, 400, { error: err instanceof Error ? err.message : String(err) });
+            return;
+          }
+        }
+
         // POST /api/v1/jobs/:jobId/render-video -> trigger 1080p Remotion video + cover render
         if (req.method === "POST" && subPath === "render-video") {
           const updated = jobs.enqueueVideoRender(tenantId, jobId);

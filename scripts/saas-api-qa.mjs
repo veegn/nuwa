@@ -245,6 +245,44 @@ async function main() {
     });
     assert.equal(badLicRes.status, 400, "CC-BY-NC reference asset must be rejected");
 
+    // 10. Verify incremental secondary edit (`POST /api/v1/jobs/:jobId/edit`) lineage, validation & tenant isolation
+    const emptyEditRes = await fetch(`${baseUrl}/api/v1/jobs/${jobId}/edit`, {
+      method: "POST",
+      headers: {
+        "Content-Type": "application/json",
+        "X-API-Key": "sk_test_tenant_a",
+      },
+      body: JSON.stringify({ instruction: "   " }),
+    });
+    assert.equal(emptyEditRes.status, 400, "Empty edit instruction must return 400");
+
+    const crossEditRes = await fetch(`${baseUrl}/api/v1/jobs/${jobId}/edit`, {
+      method: "POST",
+      headers: {
+        "Content-Type": "application/json",
+        "X-API-Key": "sk_test_tenant_b",
+      },
+      body: JSON.stringify({ instruction: "make hat blue" }),
+    });
+    assert.equal(crossEditRes.status, 404, "Cross-tenant edit fork must return 404");
+
+    const forkRes = await fetch(`${baseUrl}/api/v1/jobs/${jobId}/edit`, {
+      method: "POST",
+      headers: {
+        "Content-Type": "application/json",
+        "X-API-Key": "sk_test_tenant_a",
+      },
+      body: JSON.stringify({ instruction: "把帽子改成深蓝色并加一个金色徽章" }),
+    });
+    assert.equal(forkRes.status, 202, "Valid incremental edit fork must return 202");
+    const forkData = await forkRes.json();
+    assert.equal(forkData.job.mode, "edit");
+    assert.equal(forkData.job.parentJobId, jobId);
+    assert.equal(forkData.job.rootJobId, jobId);
+    assert.equal(forkData.job.version, 2);
+    assert.ok(forkData.job.artifacts["source.sculta"], "Forked edit job must copy parent source.sculta");
+    assert.ok(forkData.job.artifacts["parent_preview.png"], "Forked edit job must copy parent preview.png");
+
     console.log(
       JSON.stringify(
         {
@@ -268,6 +306,7 @@ async function main() {
             "multi_tenant_isolation_404",
             "webhook_ssrf_blocked_400",
             "cc_by_nc_reference_blocked_400",
+            "edit_fork_lineage_and_tenant_isolation_ok",
           ],
         },
         null,

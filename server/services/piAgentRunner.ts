@@ -26,12 +26,23 @@ import {
 import { inspectGlbBounds, mergeBaseAndAddonsGlb, type GlbBoundsReport } from "./glbKitbasher.js";
 import type { SaasConfig } from "../config.js";
 
+export interface PiEditContext {
+  parentJobId: string;
+  parentName: string;
+  parentVersion: number;
+  nextVersion: number;
+  parentPrompt?: string;
+  parentPreviewFilename?: string;
+  preservedKitbashGlbPath?: string;
+}
+
 export interface PiAgentRunOptions {
   jobId?: string;
   jobDir: string;
   jobName: string;
   prompt: string;
   baseScultaSource?: string;
+  editContext?: PiEditContext;
   referenceAsset?: CcReferenceAsset;
   autoSearchReference?: boolean;
   remixMode?: RemixMode;
@@ -156,6 +167,7 @@ function describeToolAction(toolName: string, args: unknown): string {
   const rec = (args && typeof args === "object" ? args : {}) as Record<string, unknown>;
   const targetPath = typeof rec.path === "string" ? rec.path : "";
   if (toolName === "read") {
+    if (targetPath.includes("parent_preview.png")) return "读取原版四视图：parent_preview.png";
     if (targetPath.includes("preview.png")) return "多模态视觉自检：查看四视图 preview.png";
     if (targetPath.includes("ref_thumb")) return `观察 CC 参考图：${targetPath}`;
     return targetPath ? `读取工作区文件：${targetPath}` : "读取工作区文件";
@@ -176,6 +188,7 @@ export async function runSandboxedPiModelingAgent(
     jobName,
     prompt,
     baseScultaSource,
+    editContext,
     referenceAsset,
     autoSearchReference,
     remixMode = "rebuild",
@@ -230,8 +243,41 @@ export async function runSandboxedPiModelingAgent(
   let preparedRef: PreparedReferenceFiles | null = null;
   let refBounds: GlbBoundsReport | null = null;
   let effectiveRemixMode: RemixMode = remixMode;
+  let kitbashBaseGlbPath: string | undefined;
 
-  if (selectedRef) {
+  if (editContext) {
+    // Incremental Edit Mode: parent source.sculta (and optional parent_preview.png / ref.glb) are already in jobDir
+    if (editContext.preservedKitbashGlbPath && fs.existsSync(editContext.preservedKitbashGlbPath)) {
+      try {
+        refBounds = inspectGlbBounds(editContext.preservedKitbashGlbPath);
+        effectiveRemixMode = "kitbash";
+        kitbashBaseGlbPath = editContext.preservedKitbashGlbPath;
+      } catch {
+        // Non-fatal fallback
+      }
+    }
+    const existingCode = fs.existsSync(sourcePath) ? fs.readFileSync(sourcePath, "utf8") : "";
+    const existingParts = extractScultaPartNames(existingCode);
+    const artifactBase = jobId ? `/api/v1/jobs/${jobId}/artifacts` : "";
+    onProgress(
+      "edit_base_ready",
+      `已载入原版 ${editContext.parentName} (v${editContext.parentVersion} · ${existingParts.length} 部件)，准备增量修改至 v${editContext.nextVersion}`,
+      {
+        parentJobId: editContext.parentJobId,
+        parentVersion: editContext.parentVersion,
+        nextVersion: editContext.nextVersion,
+        parts: existingParts,
+        parentPreviewUrl:
+          editContext.parentPreviewFilename && artifactBase
+            ? `${artifactBase}/${editContext.parentPreviewFilename}`
+            : undefined,
+        refGlbUrl: kitbashBaseGlbPath && artifactBase ? `${artifactBase}/ref.glb` : undefined,
+      },
+    );
+    if (onStream && existingCode) {
+      onStream("code", existingCode.split(/\r?\n/).slice(-22).join("\n"), existingParts);
+    }
+  } else if (selectedRef) {
     onProgress(
       "reference_prepare",
       `Preparing CC reference "${selectedRef.title}" (${selectedRef.license}, ${selectedRef.provider})...`,
@@ -249,6 +295,7 @@ export async function runSandboxedPiModelingAgent(
       if (remixMode === "kitbash" && preparedRef.glbPath) {
         refBounds = inspectGlbBounds(preparedRef.glbPath);
         effectiveRemixMode = "kitbash";
+        kitbashBaseGlbPath = preparedRef.glbPath;
       } else {
         effectiveRemixMode = "rebuild";
       }
@@ -436,11 +483,14 @@ export async function runSandboxedPiModelingAgent(
 
   onProgress(
     "agent_init",
-    `Starting sandboxed Pi 3D session (${llmRuntime.summary.provider}/${llmRuntime.summary.modelId}, archetype=${route.archetype})...`,
+    editContext
+      ? `启动增量编辑会话 (${llmRuntime.summary.provider}/${llmRuntime.summary.modelId} · v${editContext.parentVersion} → v${editContext.nextVersion})...`
+      : `Starting sandboxed Pi 3D session (${llmRuntime.summary.provider}/${llmRuntime.summary.modelId}, archetype=${route.archetype})...`,
     {
       provider: llmRuntime.summary.provider,
       modelId: llmRuntime.summary.modelId,
       archetype: route.archetype,
+      editMode: Boolean(editContext),
     },
   );
 
@@ -509,8 +559,18 @@ export async function runSandboxedPiModelingAgent(
       }
       if (event.toolName === "read") {
         const argsJson = JSON.stringify(event.args || {});
-        if (argsJson.includes("preview.png")) {
+        if (argsJson.includes("preview.png") && !argsJson.includes("parent_preview.png")) {
           inspectedLatestPreview = true;
+        }
+      }
+    } else if (event.type === "tool_execution_end") {
+      if ((event.toolName === "edit" || event.toolName === "write") && onStream && fs.existsSync(sourcePath)) {
+        try {
+          const updatedCode = fs.readFileSync(sourcePath, "utf8");
+          const tail = updatedCode.split(/\r?\n/).slice(-22).join("\n");
+          onStream("code", tail, extractScultaPartNames(updatedCode));
+        } catch {
+          // Non-fatal
         }
       }
     } else if (event.type === "message_end" && event.message.role === "assistant") {
@@ -562,39 +622,80 @@ export async function runSandboxedPiModelingAgent(
       }
     }
 
-    const fullPrompt = [
-      "You are the Nuwa SaaS 3D Modeling Agent inside an isolated job workspace.",
-      `Detected Target Archetype: **${route.archetype.toUpperCase()}** (${route.templateLabel}).`,
-      ...referenceBlock,
-      "",
-      "=== ARCHETYPE-SPECIFIC RULES (MUST FOLLOW) ===",
-      ...route.adaptationChecklist.map((line, i) => `${i + 1}. ${line}`),
-      "",
-      ...(effectiveRemixMode === "kitbash" && refBounds
-        ? []
-        : [
-            "=== GOLDEN TEMPLATE (100% COMPILE-VERIFIED & VISUALLY QA'D — ADAPT THIS STRUCTURE!) ===",
-            "Start from the proven proportions, helper functions, curves, grounding (z=0), and # @archetype / # @joint / # @bind structure below, and thoughtfully customize silhouette, species anatomy, details, and 4-6 color materials to fulfill the user's request authentically:",
-            "```sculta",
-            goldenTemplateSource || VERIFIED_SCULTA_MINI_EXAMPLE,
-            "```",
-            "",
-          ]),
-      "=== SCULTA-PIPE 0.4.7 SYNTAX REFERENCE ===",
-      scultaSpecBundle,
-      "",
-      "=== FAST EXECUTION & VISUAL SELF-QA PROTOCOL ===",
-      ...(preparedRef?.thumbFilename
-        ? [`0. FIRST call \`read("${preparedRef.thumbFilename}")\` to inspect the CC reference model.`]
-        : []),
-      "1. Write a clean, refined, multi-part `source.sculta` (do NOT degrade to disconnected spheres or a single monochrome union; use `#` comments, never `//`; keep movable left/right limbs, wings, ears, and legs as separate named parts).",
-      "2. Call `sculta_build_and_qa` and verify `WT=ok NM=0 B=0` and zero `severeWarnings`.",
-      "3. Call `read` on `preview.png` to inspect Front (F), Right (R), Top (T), and ISO views. Verify: (a) matches the requested species & natural archetype posture (NEVER a standing humanoid unless biped!), (b) zero floating gaps or detached facial parts, (c) grounded cleanly at z=0, (d) crisp proportions and appealing color palette.",
-      "4. If ANY visual flaw exists, edit `source.sculta`, re-run `sculta_build_and_qa`, and re-read `preview.png` before finishing.",
-      "5. End your final reply with `QA_VERDICT: PASS` only after the latest `preview.png` passes visual inspection.",
-      "",
-      `User Request: ${prompt}`,
-    ].join("\n");
+    const fullPrompt = editContext
+      ? [
+          "You are the Nuwa SaaS 3D Modeling Agent performing an **INCREMENTAL SECONDARY EDIT** on an already-compiled, watertight 3D model.",
+          `Editing lineage: \`${editContext.parentName}\` (v${editContext.parentVersion}) -> **v${editContext.nextVersion}**.`,
+          ...(editContext.parentPrompt ? [`Original model description: ${editContext.parentPrompt}`] : []),
+          ...(kitbashBaseGlbPath && refBounds
+            ? [
+                "",
+                "=== PRESERVED GLB KITBASH BASE (`ref.glb`) ===",
+                `Base GLB Bounding Box (Sculta Z-up, front=-Y, floor z=0): X=[${refBounds.normalizedScultaBbox.minX}..${refBounds.normalizedScultaBbox.maxX}], Y=[${refBounds.normalizedScultaBbox.minY}..${refBounds.normalizedScultaBbox.maxY}], Z=[${refBounds.normalizedScultaBbox.minZ}..${refBounds.normalizedScultaBbox.maxZ}].`,
+                "Remember: `source.sculta` contains ONLY the parametric add-ons merged onto `ref.glb` automatically after compile.",
+              ]
+            : []),
+          "",
+          "=== STRICT INCREMENTAL EDIT RULES (MUST FOLLOW) ===",
+          "1. `source.sculta` is ALREADY present in your workspace and represents the current v" +
+            editContext.parentVersion +
+            " model.",
+          ...(editContext.parentPreviewFilename
+            ? [
+                `2. FIRST call \`read("${editContext.parentPreviewFilename}")\` AND \`read("source.sculta")\` so you visually understand the exact existing silhouette, proportions, colors, coordinates, and \`# @joint\` / \`# @bind\` contracts.`,
+              ]
+            : [
+                '2. FIRST call `read("source.sculta")` to inspect every existing part, coordinate, material, and `# @joint` / `# @bind` contract.',
+              ]),
+          "3. **SURGICAL DIFF ONLY**: Prefer the `edit` tool to modify ONLY the specific parts, colors, sizes, poses, or accessories requested by the user. Preserve ALL untouched body parts, proportions, materials, and grounding (`z = 0`) so the character/object remains unmistakably the same model!",
+          "4. **PRESERVE & EXTEND RIGGING**: Keep existing `# @archetype`, `# @joint`, and `# @bind` lines intact. Whenever you add a new named part (e.g., hat, glasses, scarf, sword, wings, cape, backpack), add a matching `# @bind <part_name> <nearest_joint>` comment so it moves smoothly with the rig!",
+          "5. **USE `#` COMMENTS ONLY**: Never write `//` comments in Sculta-Pipe 0.4.7 (`//` is integer division). Keep movable left/right limbs/ears/wings as separate named parts.",
+          "6. Call `sculta_build_and_qa` to compile and verify `WT=ok NM=0 B=0` and zero `severeWarnings`.",
+          "7. Call `read(\"preview.png\")` to visually verify the NEW v" +
+            editContext.nextVersion +
+            " quad views (Front/Right/Top/ISO). Confirm: (a) the user's requested edit is clearly visible and accurate, (b) untouched parts stayed faithful to v" +
+            editContext.parentVersion +
+            ", (c) zero floating gaps or clipping, (d) grounded cleanly at z=0.",
+          "8. End your final reply with `QA_VERDICT: PASS` only after the new `preview.png` passes visual QA.",
+          "",
+          "=== SCULTA-PIPE 0.4.7 SYNTAX REFERENCE ===",
+          scultaSpecBundle,
+          "",
+          `User Edit Instruction (v${editContext.parentVersion} -> v${editContext.nextVersion}): ${prompt}`,
+        ].join("\n")
+      : [
+          "You are the Nuwa SaaS 3D Modeling Agent inside an isolated job workspace.",
+          `Detected Target Archetype: **${route.archetype.toUpperCase()}** (${route.templateLabel}).`,
+          ...referenceBlock,
+          "",
+          "=== ARCHETYPE-SPECIFIC RULES (MUST FOLLOW) ===",
+          ...route.adaptationChecklist.map((line, i) => `${i + 1}. ${line}`),
+          "",
+          ...(effectiveRemixMode === "kitbash" && refBounds
+            ? []
+            : [
+                "=== GOLDEN TEMPLATE (100% COMPILE-VERIFIED & VISUALLY QA'D — ADAPT THIS STRUCTURE!) ===",
+                "Start from the proven proportions, helper functions, curves, grounding (z=0), and # @archetype / # @joint / # @bind structure below, and thoughtfully customize silhouette, species anatomy, details, and 4-6 color materials to fulfill the user's request authentically:",
+                "```sculta",
+                goldenTemplateSource || VERIFIED_SCULTA_MINI_EXAMPLE,
+                "```",
+                "",
+              ]),
+          "=== SCULTA-PIPE 0.4.7 SYNTAX REFERENCE ===",
+          scultaSpecBundle,
+          "",
+          "=== FAST EXECUTION & VISUAL SELF-QA PROTOCOL ===",
+          ...(preparedRef?.thumbFilename
+            ? [`0. FIRST call \`read("${preparedRef.thumbFilename}")\` to inspect the CC reference model.`]
+            : []),
+          "1. Write a clean, refined, multi-part `source.sculta` (do NOT degrade to disconnected spheres or a single monochrome union; use `#` comments, never `//`; keep movable left/right limbs, wings, ears, and legs as separate named parts).",
+          "2. Call `sculta_build_and_qa` and verify `WT=ok NM=0 B=0` and zero `severeWarnings`.",
+          "3. Call `read` on `preview.png` to inspect Front (F), Right (R), Top (T), and ISO views. Verify: (a) matches the requested species & natural archetype posture (NEVER a standing humanoid unless biped!), (b) zero floating gaps or detached facial parts, (c) grounded cleanly at z=0, (d) crisp proportions and appealing color palette.",
+          "4. If ANY visual flaw exists, edit `source.sculta`, re-run `sculta_build_and_qa`, and re-read `preview.png` before finishing.",
+          "5. End your final reply with `QA_VERDICT: PASS` only after the latest `preview.png` passes visual inspection.",
+          "",
+          `User Request: ${prompt}`,
+        ].join("\n");
 
     await session.prompt(fullPrompt);
 
@@ -635,10 +736,10 @@ export async function runSandboxedPiModelingAgent(
       });
     }
 
-    // In GLB Kitbash mode, merge normalized CC0/CC-BY `ref.glb` + compiled Sculta add-ons into `model.glb`
+    // In GLB Kitbash mode (both fresh remix and incremental edit), merge normalized `ref.glb` + compiled Sculta add-ons into `model.glb`
     if (
       effectiveRemixMode === "kitbash" &&
-      preparedRef?.glbPath &&
+      kitbashBaseGlbPath &&
       refBounds &&
       latestCompile?.ok &&
       fs.existsSync(latestCompile.files.modelGlb)
@@ -647,7 +748,7 @@ export async function runSandboxedPiModelingAgent(
       const addonsPath = path.join(jobDir, "addons.glb");
       fs.copyFileSync(latestCompile.files.modelGlb, addonsPath);
       mergeBaseAndAddonsGlb({
-        baseGlbPath: preparedRef.glbPath,
+        baseGlbPath: kitbashBaseGlbPath,
         addonsGlbPath: addonsPath,
         outGlbPath: latestCompile.files.modelGlb,
         bounds: refBounds,

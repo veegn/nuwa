@@ -110,6 +110,22 @@
         <div class="job-status-box hidden" id="job-status-box" data-testid="job-status-box">
           <div class="status-line" id="job-status-text">Ready</div>
           <div class="artifact-links" id="job-artifact-links"></div>
+
+          <div class="edit-followup-box hidden" id="edit-followup-box" data-testid="edit-followup-box">
+            <div class="label-row">
+              <label for="input-edit-instruction" id="edit-followup-label">基于当前模型二次修改</label>
+              <button class="btn-link hidden" id="btn-load-parent-job" type="button">返回上一版</button>
+            </div>
+            <textarea
+              id="input-edit-instruction"
+              data-testid="input-edit-instruction"
+              rows="2"
+              placeholder="例如：把围巾改成深蓝色、头顶加一顶贝雷帽、尾巴再拉长 30%..."
+            ></textarea>
+            <button class="btn btn-edit-submit btn-wide" id="btn-submit-edit" data-testid="submit-edit-job" type="button">
+              提交增量二次修改
+            </button>
+          </div>
         </div>
 
         <div class="jobs-section">

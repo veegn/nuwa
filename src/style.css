@@ -385,6 +385,70 @@ body,
   padding-top: 5px;
 }
 
+/* Incremental Secondary Edit Panel inside Job Status Box */
+.edit-followup-box {
+  margin-top: 6px;
+  padding-top: 8px;
+  border-top: 1px solid rgba(255, 255, 255, 0.12);
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+}
+
+.edit-followup-box label {
+  font-size: 11px;
+  font-weight: 600;
+  color: #f6d598;
+}
+
+.edit-followup-box textarea {
+  width: 100%;
+  resize: vertical;
+  background: rgba(8, 10, 16, 0.55);
+  border: 1px solid rgba(242, 204, 143, 0.3);
+  border-radius: 8px;
+  color: var(--text-main);
+  padding: 6px 8px;
+  font-size: 11.5px;
+  font-family: inherit;
+  line-height: 1.4;
+}
+
+.edit-followup-box textarea:focus {
+  outline: none;
+  border-color: var(--accent);
+}
+
+.btn.btn-edit-submit {
+  background: rgba(242, 204, 143, 0.18);
+  border: 1px solid rgba(242, 204, 143, 0.48);
+  color: #fbe6b8;
+  font-weight: 600;
+}
+
+.btn.btn-edit-submit:hover:not(:disabled) {
+  background: rgba(242, 204, 143, 0.28);
+  border-color: #f2cc8f;
+}
+
+.job-version-pill {
+  display: inline-block;
+  margin-left: 5px;
+  padding: 0 5px;
+  border-radius: 999px;
+  font-size: 9.5px;
+  font-weight: 700;
+  background: rgba(242, 204, 143, 0.16);
+  border: 1px solid rgba(242, 204, 143, 0.35);
+  color: #f6d598;
+  vertical-align: middle;
+}
+
+.job-item.active {
+  border-color: var(--accent);
+  background: var(--accent-soft);
+}
+
 /* Live Modeling Process Visualization Panel */
 .live-process-panel {
   position: fixed;

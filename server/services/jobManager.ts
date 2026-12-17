@@ -9,7 +9,7 @@ import { renderJobVideoAndCovers } from "./videoRenderer.js";
 import type { CcReferenceAsset, RemixMode } from "./referenceSearch.js";
 
 export type JobStatus = "queued" | "running" | "succeeded" | "failed";
-export type JobMode = "sculta" | "template" | "prompt";
+export type JobMode = "sculta" | "template" | "prompt" | "edit";
 export type VideoStatus = "idle" | "queued" | "rendering" | "succeeded" | "failed";
 
 export interface JobEventEntry {
@@ -36,6 +36,10 @@ export interface JobRecord {
   preset: string;
   prompt?: string;
   templateId?: string;
+  parentJobId?: string;
+  rootJobId?: string;
+  version?: number;
+  editInstruction?: string;
   referenceAsset?: CcReferenceAsset;
   autoSearchReference?: boolean;
   remixMode?: RemixMode;
@@ -72,6 +76,15 @@ export interface CreateJobInput {
   webhookUrl?: string;
 }
 
+export interface CreateEditJobInput {
+  tenantId: string;
+  parentJobId: string;
+  instruction: string;
+  name?: string;
+  preset?: string;
+  webhookUrl?: string;
+}
+
 const SAFE_ARTIFACT_FILES: Record<string, string> = {
   "model.glb": "model/gltf-binary",
   "addons.glb": "model/gltf-binary",
@@ -79,6 +92,7 @@ const SAFE_ARTIFACT_FILES: Record<string, string> = {
   "ref_thumb.jpg": "image/jpeg",
   "ref_thumb.png": "image/png",
   "ref_thumb.webp": "image/webp",
+  "parent_preview.png": "image/png",
   "preview.png": "image/png",
   "preview_v1.png": "image/png",
   "preview_v2.png": "image/png",
@@ -219,8 +233,13 @@ export class SaasJobManager {
       message,
       data,
     };
-    // Keep artifact URLs fresh on live preview/reference milestones so clients can hot-load mid-generation
-    if (stage === "preview_ready" || stage === "reference_ready" || stage === "kitbash_merge") {
+    // Keep artifact URLs fresh on live preview/reference/edit milestones so clients can hot-load mid-generation
+    if (
+      stage === "preview_ready" ||
+      stage === "reference_ready" ||
+      stage === "edit_base_ready" ||
+      stage === "kitbash_merge"
+    ) {
       job.artifacts = this.buildArtifactUrls(job.id, this.getJobDir(job.tenantId, job.id));
     }
     job.events.push(entry);
@@ -295,6 +314,8 @@ export class SaasJobManager {
       preset: input.preset || "plush",
       prompt: input.prompt,
       templateId: input.templateId,
+      rootJobId: id,
+      version: 1,
       referenceAsset: input.referenceAsset,
       autoSearchReference: input.autoSearchReference,
       remixMode: input.remixMode,
@@ -309,6 +330,97 @@ export class SaasJobManager {
     this.queue.push({ kind: "model", tenantId: input.tenantId, jobId: id });
     this.pumpQueue();
     return job;
+  }
+
+  /**
+   * Fork an already-succeeded job into an immutable new version (`v(N+1)`) for incremental AI editing.
+   * Copies parent `source.sculta`, `preview.png` -> `parent_preview.png`, and any Kitbash `ref.glb`
+   * inside the same tenant boundary so the parent version stays untouched for rollback/comparison.
+   */
+  createEditJob(input: CreateEditJobInput): { job?: JobRecord; error?: string; statusCode?: number } {
+    const parent = this.getJob(input.tenantId, input.parentJobId);
+    if (!parent) {
+      return { error: "Parent job not found", statusCode: 404 };
+    }
+    if (parent.status !== "succeeded") {
+      return { error: "Parent job must be in `succeeded` status before editing.", statusCode: 400 };
+    }
+
+    const parentDir = this.getJobDir(input.tenantId, parent.id);
+    const parentSourcePath = path.join(parentDir, "source.sculta");
+    if (!fs.existsSync(parentSourcePath)) {
+      return { error: "Parent job has no parametric source.sculta to edit.", statusCode: 400 };
+    }
+
+    const instruction = input.instruction.trim();
+    if (!instruction) {
+      return { error: "Missing edit `instruction`.", statusCode: 400 };
+    }
+
+    const id = `job_${Date.now().toString(36)}_${crypto.randomBytes(4).toString("hex")}`;
+    const now = new Date().toISOString();
+    const jobDir = this.getJobDir(input.tenantId, id);
+    fs.mkdirSync(jobDir, { recursive: true });
+
+    // 1. Copy parent parametric source as starting point for surgical Pi edits
+    fs.copyFileSync(parentSourcePath, path.join(jobDir, "source.sculta"));
+
+    // 2. Copy parent quad preview so Pi can visually inspect before & after
+    const parentPreviewPath = path.join(parentDir, "preview.png");
+    if (fs.existsSync(parentPreviewPath)) {
+      fs.copyFileSync(parentPreviewPath, path.join(jobDir, "parent_preview.png"));
+    }
+
+    // 3. Preserve CC Kitbash base GLB & reference thumbnails if parent used Kitbash mode
+    const parentRefGlb = path.join(parentDir, "ref.glb");
+    const hasKitbashBase = parent.effectiveRemixMode === "kitbash" && fs.existsSync(parentRefGlb);
+    if (hasKitbashBase) {
+      fs.copyFileSync(parentRefGlb, path.join(jobDir, "ref.glb"));
+    }
+    for (const thumbName of ["ref_thumb.jpg", "ref_thumb.png", "ref_thumb.webp"]) {
+      const srcThumb = path.join(parentDir, thumbName);
+      if (fs.existsSync(srcThumb)) {
+        fs.copyFileSync(srcThumb, path.join(jobDir, thumbName));
+      }
+    }
+
+    const parentVersion = parent.version ?? 1;
+    const nextVersion = parentVersion + 1;
+    const baseName = parent.name.replace(/\s*\(v\d+\)\s*$/i, "").trim() || "edited-asset";
+    const resolvedName = (input.name?.trim() || `${baseName} (v${nextVersion})`).slice(0, 80);
+
+    const job: JobRecord = {
+      id,
+      tenantId: input.tenantId,
+      name: resolvedName,
+      mode: "edit",
+      status: "queued",
+      videoStatus: "idle",
+      preset: input.preset || parent.preset || "plush",
+      prompt: instruction,
+      editInstruction: instruction,
+      parentJobId: parent.id,
+      rootJobId: parent.rootJobId || parent.id,
+      version: nextVersion,
+      referenceAsset: parent.referenceAsset,
+      remixMode: hasKitbashBase ? "kitbash" : parent.remixMode,
+      effectiveRemixMode: hasKitbashBase ? "kitbash" : parent.effectiveRemixMode,
+      webhookUrl: input.webhookUrl,
+      createdAt: now,
+      updatedAt: now,
+      artifacts: this.buildArtifactUrls(id, jobDir),
+      events: [],
+    };
+
+    this.emitProgress(
+      job,
+      "queued",
+      `二次编辑任务已入队：基于 ${parent.name} (v${parentVersion}) 生成 v${nextVersion}`,
+      { parentJobId: parent.id, parentVersion, version: nextVersion },
+    );
+    this.queue.push({ kind: "model", tenantId: input.tenantId, jobId: id });
+    this.pumpQueue();
+    return { job };
   }
 
   enqueueVideoRender(tenantId: string, jobId: string): JobRecord | null {
@@ -412,16 +524,42 @@ export class SaasJobManager {
     this.emitProgress(job, "running", `Executing ${job.mode} pipeline in isolated workspace`);
 
     try {
-      if (job.mode === "prompt") {
-        const baseTemplate = job.templateId ? this.readTemplateSource(job.templateId) ?? undefined : undefined;
+      if (job.mode === "prompt" || job.mode === "edit") {
+        const baseTemplate =
+          job.mode === "prompt" && job.templateId
+            ? this.readTemplateSource(job.templateId) ?? undefined
+            : undefined;
+        const parentJob =
+          job.mode === "edit" && job.parentJobId
+            ? this.getJob(job.tenantId, job.parentJobId)
+            : null;
+        const editContext =
+          job.mode === "edit" && job.parentJobId
+            ? {
+                parentJobId: job.parentJobId,
+                parentName: parentJob?.name || job.parentJobId,
+                parentVersion: (job.version ?? 2) - 1,
+                nextVersion: job.version ?? 2,
+                parentPrompt: parentJob?.prompt,
+                parentPreviewFilename: fs.existsSync(path.join(jobDir, "parent_preview.png"))
+                  ? "parent_preview.png"
+                  : undefined,
+                preservedKitbashGlbPath:
+                  job.effectiveRemixMode === "kitbash" && fs.existsSync(path.join(jobDir, "ref.glb"))
+                    ? path.join(jobDir, "ref.glb")
+                    : undefined,
+              }
+            : undefined;
+
         const result = await runSandboxedPiModelingAgent({
           jobId: job.id,
           jobDir,
           jobName: job.name,
-          prompt: job.prompt || "Build a cute stylized 3D plush companion in A-Pose",
+          prompt: job.editInstruction || job.prompt || "Build a cute stylized 3D plush companion in A-Pose",
           baseScultaSource: baseTemplate,
-          referenceAsset: job.referenceAsset,
-          autoSearchReference: job.autoSearchReference,
+          editContext,
+          referenceAsset: job.mode === "edit" ? undefined : job.referenceAsset,
+          autoSearchReference: job.mode === "edit" ? false : job.autoSearchReference,
           remixMode: job.remixMode,
           config: this.config,
           onProgress: (stage, message, data) => this.emitProgress(job, stage, message, data),

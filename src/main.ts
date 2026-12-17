@@ -51,6 +51,10 @@ interface SaasJobDto {
   status: "queued" | "running" | "succeeded" | "failed";
   videoStatus?: string;
   preset?: string;
+  parentJobId?: string;
+  rootJobId?: string;
+  version?: number;
+  editInstruction?: string;
   createdAt: string;
   summary?: string;
   error?: string;
@@ -431,6 +435,11 @@ async function initStudio() {
   const statusBox = document.getElementById("job-status-box") as HTMLElement;
   const statusText = document.getElementById("job-status-text") as HTMLElement;
   const artifactLinks = document.getElementById("job-artifact-links") as HTMLElement;
+  const editFollowupBox = document.getElementById("edit-followup-box") as HTMLElement;
+  const editFollowupLabel = document.getElementById("edit-followup-label") as HTMLElement;
+  const loadParentJobBtn = document.getElementById("btn-load-parent-job") as HTMLButtonElement;
+  const editInstructionInput = document.getElementById("input-edit-instruction") as HTMLTextAreaElement;
+  const submitEditBtn = document.getElementById("btn-submit-edit") as HTMLButtonElement;
   const jobsListEl = document.getElementById("jobs-list") as HTMLUListElement;
   const refQueryInput = document.getElementById("input-ref-query") as HTMLInputElement;
   const refSearchBtn = document.getElementById("btn-ref-search") as HTMLButtonElement;
@@ -456,6 +465,7 @@ async function initStudio() {
 
   let activeTab: "prompt" | "sculta" = "prompt";
   let activeEventSource: EventSource | null = null;
+  let activeLoadedJob: SaasJobDto | null = null;
   let saasApiAvailable = false;
   let selectedReference: CcReferenceDto | null = null;
   let liveViewMode: "code" | "log" = "code";
@@ -658,8 +668,29 @@ async function initStudio() {
     }
   };
 
+  const syncEditFollowupUi = (job: SaasJobDto | null) => {
+    const canEdit = Boolean(job && job.status === "succeeded" && job.artifacts["source.sculta"]);
+    editFollowupBox.classList.toggle("hidden", !canEdit);
+    if (!canEdit || !job) return;
+
+    const currentVer = job.version ?? 1;
+    const nextVer = currentVer + 1;
+    editFollowupLabel.textContent = `基于当前模型二次修改 (v${currentVer} → v${nextVer})`;
+    submitEditBtn.textContent = `提交增量修改 (生成 v${nextVer})`;
+
+    if (job.parentJobId) {
+      loadParentJobBtn.classList.remove("hidden");
+      loadParentJobBtn.textContent = `返回上一版 (v${Math.max(1, currentVer - 1)})`;
+      loadParentJobBtn.dataset.parentJobId = job.parentJobId;
+    } else {
+      loadParentJobBtn.classList.add("hidden");
+      delete loadParentJobBtn.dataset.parentJobId;
+    }
+  };
+
   const loadJobIntoViewport = async (job: SaasJobDto, animateBuildUp = false) => {
     if (job.status !== "succeeded" || !job.artifacts["model.glb"]) return;
+    activeLoadedJob = job;
     const modelUrl = withApiKeyQuery(job.artifacts["model.glb"]);
     const rigUrl = job.artifacts["rig.json"] ? withApiKeyQuery(job.artifacts["rig.json"]) : undefined;
     await loadAsset(modelUrl, rigUrl, { animateBuildUp });
@@ -667,8 +698,13 @@ async function initStudio() {
       setPreset(job.preset as MaterialPresetId);
     }
     statusBox.classList.remove("hidden");
-    statusText.textContent = `已加载任务 ${job.name} (${job.id}) — ${job.summary || "WT=ok"}`;
+    const verLabel = job.version ? ` v${job.version}` : "";
+    statusText.textContent = `已加载任务 ${job.name}${verLabel} (${job.id}) — ${job.summary || "WT=ok"}`;
     renderArtifactsForJob(job);
+    syncEditFollowupUi(job);
+    jobsListEl.querySelectorAll<HTMLLIElement>(".job-item").forEach((el) => {
+      el.classList.toggle("active", el.dataset.jobId === job.id);
+    });
   };
 
   const refreshJobs = async () => {
@@ -688,10 +724,17 @@ async function initStudio() {
       for (const job of data.jobs) {
         const li = document.createElement("li");
         li.className = "job-item";
+        li.dataset.jobId = job.id;
+        if (activeLoadedJob?.id === job.id) li.classList.add("active");
+        const verPill =
+          (job.version && job.version > 1) || job.parentJobId
+            ? `<span class="job-version-pill">v${job.version ?? 2}</span>`
+            : "";
+        const modeMeta = job.parentJobId ? "↩ edit" : job.mode;
         li.innerHTML = `
           <div>
-            <div class="job-item-title">${job.name}</div>
-            <div class="job-item-meta">${job.mode} · ${job.telemetry ? `${job.telemetry.jointCount} joints` : job.id.slice(-8)}</div>
+            <div class="job-item-title">${job.name}${verPill}</div>
+            <div class="job-item-meta">${modeMeta} · ${job.telemetry ? `${job.telemetry.jointCount} joints` : job.id.slice(-8)}</div>
           </div>
           <span class="badge-status badge-${job.status}">${job.status}</span>
         `;
@@ -718,6 +761,18 @@ async function initStudio() {
 
       if (ev.stage === "agent_init" || ev.stage === "reference_search") {
         setLiveStep("route");
+      } else if (ev.stage === "edit_base_ready") {
+        setLiveStep("route");
+        const parentVer = Number(ev.data?.parentVersion || 1);
+        const parentPreviewUrl = typeof ev.data?.parentPreviewUrl === "string" ? ev.data.parentPreviewUrl : "";
+        const refGlbUrl = typeof ev.data?.refGlbUrl === "string" ? ev.data.refGlbUrl : "";
+        const parts = Array.isArray(ev.data?.parts) ? (ev.data.parts as string[]) : undefined;
+        renderLiveParts(parts);
+        if (parentPreviewUrl) addLiveSnapshot(parentPreviewUrl, `原版 v${parentVer}`);
+        if (refGlbUrl && loadedRefGlbForJob !== job.id) {
+          loadedRefGlbForJob = job.id;
+          void loadAsset(withApiKeyQuery(refGlbUrl), undefined, { animateBuildUp: false });
+        }
       } else if (ev.stage === "reference_ready") {
         setLiveStep("route");
         const thumbUrl = typeof ev.data?.thumbUrl === "string" ? ev.data.thumbUrl : "";
@@ -1045,6 +1100,60 @@ async function initStudio() {
       statusText.textContent = `网络错误: ${String(err)}`;
     } finally {
       submitJobBtn.disabled = false;
+    }
+  });
+
+  loadParentJobBtn.addEventListener("click", async () => {
+    const parentId = loadParentJobBtn.dataset.parentJobId;
+    if (!parentId || !saasApiAvailable) return;
+    try {
+      const res = await fetch(`/api/v1/jobs/${parentId}`, { headers: getApiHeaders() });
+      if (!res.ok) return;
+      const data = (await res.json()) as { job?: SaasJobDto };
+      if (data.job) {
+        await loadJobIntoViewport(data.job, false);
+      }
+    } catch {
+      // Ignore network error
+    }
+  });
+
+  submitEditBtn.addEventListener("click", async () => {
+    if (!saasApiAvailable || !activeLoadedJob) return;
+    const instruction = editInstructionInput.value.trim();
+    if (!instruction) {
+      statusBox.classList.remove("hidden");
+      statusText.textContent = "请输入增量修改指令（如：把围巾改成深蓝色、头顶加一顶帽子）。";
+      editInstructionInput.focus();
+      return;
+    }
+
+    submitEditBtn.disabled = true;
+    statusBox.classList.remove("hidden");
+    statusText.textContent = `正在基于 ${activeLoadedJob.name} 提交二次修改...`;
+
+    try {
+      const res = await fetch(`/api/v1/jobs/${activeLoadedJob.id}/edit`, {
+        method: "POST",
+        headers: getApiHeaders(),
+        body: JSON.stringify({
+          instruction,
+          preset: currentPreset,
+        }),
+      });
+      const data = (await res.json()) as { job?: SaasJobDto; error?: string };
+      if (!res.ok || !data.job) {
+        statusText.textContent = `二次修改提交失败: ${data.error || res.statusText}`;
+        return;
+      }
+      editInstructionInput.value = "";
+      statusText.textContent = `二次修改任务已入队: ${data.job.name} (${data.job.id})`;
+      watchJobEvents(data.job.id, data.job.name, "prompt");
+      void refreshJobs();
+    } catch (err) {
+      statusText.textContent = `网络错误: ${String(err)}`;
+    } finally {
+      submitEditBtn.disabled = false;
     }
   });
 
