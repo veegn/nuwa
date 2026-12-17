@@ -26,7 +26,7 @@ type CameraViewMode = "front" | "iso" | "side" | "top" | "theatre";
 
 interface CcReferenceDto {
   id: string;
-  provider: "google-images" | "sketchfab" | "polyhaven" | "polypizza" | "custom-url";
+  provider: "image-llm" | "sketchfab" | "polyhaven" | "polypizza" | "custom-url";
   title: string;
   author: string;
   license: "CC0" | "CC-BY" | "VISUAL-REF";
@@ -1784,24 +1784,27 @@ async function initStudio() {
     if (!saasApiAvailable) await detectSaasBackend();
     const q = (refQueryInput.value.trim() || promptInput.value.trim()).slice(0, 300);
     if (!q) {
-      showNoticeMessage("请输入检索关键词（如 狐狸 / fox）或直接粘贴四视图图片 URL。");
+      showNoticeMessage("请输入主体描述（将通过 gpt-image-2.6 生成四视图）或直接粘贴图片 URL。");
       return;
     }
     refSearchBtn.disabled = true;
-    refSearchBtn.textContent = "检索中...";
+    refSearchBtn.textContent = "生成中...";
     try {
-      const res = await fetch(`/api/v1/references/search?q=${encodeURIComponent(q)}&limit=6`, {
+      const res = await fetch("/api/v1/references/generate", {
+        method: "POST",
         headers: getApiHeaders(),
+        body: JSON.stringify({ query: q }),
       });
       const data = (await res.json()) as {
         results?: CcReferenceDto[];
-        googleConfigured?: boolean;
+        imageLlmConfigured?: boolean;
+        model?: string;
         backendUsed?: string;
         setupHint?: string;
         error?: string;
       };
       if (!res.ok) {
-        showNoticeMessage(`参考检索失败: ${data.error || res.statusText}`);
+        showNoticeMessage(`四视图生成失败: ${data.error || res.statusText}`);
         return;
       }
       const list = data.results || [];
@@ -1809,9 +1812,8 @@ async function initStudio() {
       refResultsGrid.classList.remove("hidden");
       if (list.length === 0) {
         const hint =
-          !data.googleConfigured && data.setupHint
-            ? data.setupHint
-            : "Google Picture 暂未返回匹配的四视图，可换英文关键词（如 fox turnaround sheet）或直接粘贴图片 URL。";
+          data.setupHint ||
+          `图像模型（${data.model || "gpt-image-2.6"}）暂未能生成四视图参考图，可检查服务配置或直接粘贴图片 URL。`;
         refResultsGrid.innerHTML = `<div class="jobs-empty" style="grid-column:span 2;line-height:1.45">${hint}</div>`;
         return;
       }
@@ -1821,12 +1823,16 @@ async function initStudio() {
         card.dataset.refId = item.id;
         card.title = item.attribution;
         const badgeLabel =
-          item.provider === "google-images"
-            ? "4-VIEW"
-            : `${item.license}${item.supportsKitbash ? " · GLB" : ""}`;
-        const providerLabel = item.provider === "google-images" ? "Google" : item.provider;
+          item.provider === "image-llm"
+            ? "AI 4-View"
+            : item.provider === "custom-url"
+              ? "Image Ref"
+              : `${item.license}${item.supportsKitbash ? " · GLB" : ""}`;
+        const providerLabel =
+          item.provider === "image-llm" ? item.author || data.model || "gpt-image-2.6" : item.provider;
+        const thumbUrl = withApiKeyQuery(item.thumbnailUrl || item.imageUrl || "");
         card.innerHTML = `
-          <img src="${item.thumbnailUrl}" alt="${item.title}" loading="lazy" />
+          <img src="${thumbUrl}" alt="${item.title}" loading="lazy" />
           <div class="ref-card-meta">
             <div class="ref-card-title">${item.title}</div>
             <div class="ref-card-sub">
@@ -1841,15 +1847,15 @@ async function initStudio() {
         });
         refResultsGrid.appendChild(card);
       }
-      if (data.backendUsed === "direct-url" && list.length === 1) {
+      if ((data.backendUsed === "direct-url" || data.backendUsed === "image-llm") && list.length === 1) {
         selectedReference = list[0];
       }
       updateSelectedReferenceUi();
     } catch (err) {
-      showNoticeMessage(`参考检索网络错误: ${String(err)}`);
+      showNoticeMessage(`四视图生成网络错误: ${String(err)}`);
     } finally {
       refSearchBtn.disabled = false;
-      refSearchBtn.textContent = "检索";
+      refSearchBtn.textContent = "✨ 生成四视图";
     }
   });
 
@@ -1985,6 +1991,7 @@ async function initStudio() {
               selectedReference = selectedReference?.id === picked.id ? null : picked;
               updateSelectedReferenceUi();
             },
+            withApiKeyQuery,
           );
         }
         if (routeData.suggestedPrompts?.length) {
@@ -2496,8 +2503,14 @@ async function initStudio() {
           const c = document.createElement("button");
           c.type = "button";
           c.className = `hitl-cand-card${selectedCand?.id === cand.id ? " selected" : ""}`;
-          const tag = cand.provider === "google-images" ? "Google 4-View" : cand.license;
-          c.innerHTML = `<img src="${cand.thumbnailUrl}" alt="${cand.title}" /><div class="hitl-cand-meta">${tag} · ${cand.title}</div>`;
+          const tag =
+            cand.provider === "image-llm"
+              ? "AI 4-View"
+              : cand.provider === "custom-url"
+                ? "Image Ref"
+                : cand.license;
+          const candThumb = withApiKeyQuery(cand.thumbnailUrl || cand.imageUrl || "");
+          c.innerHTML = `<img src="${candThumb}" alt="${cand.title}" /><div class="hitl-cand-meta">${tag} · ${cand.title}</div>`;
           c.addEventListener("click", () => {
             selectedCand = cand;
             if (cand.supportsKitbash) remixSel.value = "kitbash";
@@ -2511,8 +2524,54 @@ async function initStudio() {
       renderCands();
       slot.appendChild(candGrid);
 
+      const genRefStatus = document.createElement("div");
+      genRefStatus.className = "jobs-empty hidden";
+      genRefStatus.style.marginTop = "6px";
+      slot.appendChild(genRefStatus);
+
       const actions = document.createElement("div");
       actions.className = "hitl-actions";
+      const genTurnaroundBtn = document.createElement("button");
+      genTurnaroundBtn.type = "button";
+      genTurnaroundBtn.className = "btn btn-compact";
+      genTurnaroundBtn.dataset.testid = "btn-hitl-gen-turnaround";
+      genTurnaroundBtn.textContent = "✨ AI 生成四视图";
+      genTurnaroundBtn.addEventListener("click", async () => {
+        const q = promptBox.value.trim();
+        if (!q) return;
+        genTurnaroundBtn.disabled = true;
+        genTurnaroundBtn.textContent = "生成四视图中...";
+        genRefStatus.classList.add("hidden");
+        try {
+          const res = await fetch("/api/v1/references/generate", {
+            method: "POST",
+            headers: getApiHeaders(),
+            body: JSON.stringify({ query: q, archetype: selectedArch }),
+          });
+          const data = (await res.json()) as {
+            results?: CcReferenceDto[];
+            setupHint?: string;
+            error?: string;
+          };
+          if (data.results?.length) {
+            const generatedAsset = data.results[0];
+            plan.candidates.unshift(generatedAsset);
+            selectedCand = generatedAsset;
+            renderCands();
+          } else {
+            genRefStatus.textContent = data.setupHint || data.error || "未能生成四视图参考图。";
+            genRefStatus.classList.remove("hidden");
+          }
+        } catch (err) {
+          genRefStatus.textContent = `生成四视图网络错误: ${String(err)}`;
+          genRefStatus.classList.remove("hidden");
+        } finally {
+          genTurnaroundBtn.disabled = false;
+          genTurnaroundBtn.textContent = "✨ AI 生成四视图";
+        }
+      });
+      actions.appendChild(genTurnaroundBtn);
+
       const confirmBtn = document.createElement("button");
       confirmBtn.type = "button";
       confirmBtn.className = "btn btn-primary";

@@ -6,7 +6,8 @@ import type { SaasConfig } from "../config.js";
 import { compileScultaInJobDir } from "./scultaCompiler.js";
 import { runSandboxedPiModelingAgent } from "./piAgentRunner.js";
 import { renderJobVideoAndCovers } from "./videoRenderer.js";
-import { searchReferencesWithConfig, type CcReferenceAsset, type RemixMode } from "./referenceSearch.js";
+import { type CcReferenceAsset, type RemixMode } from "./referenceSearch.js";
+import { generateTurnaroundReference } from "./turnaroundGenerator.js";
 import { routeArchetypeFromPrompt, type ModelArchetype } from "./archetypeRouter.js";
 import { inspectGlbBounds, mergeBaseAndAddonsGlb, type AddonsTransformYUp } from "./glbKitbasher.js";
 
@@ -786,11 +787,17 @@ export class SaasJobManager {
           const promptText = job.prompt || "Build a cute stylized 3D plush companion in A-Pose";
           const route = routeArchetypeFromPrompt(promptText, process.cwd(), job.hitlArchetypeOverride);
           let candidates: CcReferenceAsset[] = job.referenceAsset ? [job.referenceAsset] : [];
-          if (!job.referenceAsset) {
+          if (!job.referenceAsset && job.autoSearchReference) {
             try {
-              this.emitProgress(job, "reference_search", "正在检索 Google Picture 四视图候选参考图...");
-              const searchRes = await searchReferencesWithConfig(promptText, this.config, { limit: 4 });
-              candidates = searchRes.results;
+              this.emitProgress(
+                job,
+                "reference_search",
+                `正在通过 ${this.config.imageLlm.model} 生成四视图候选参考图...`,
+              );
+              const genRes = await generateTurnaroundReference(promptText, this.config, {
+                archetype: route.archetype,
+              });
+              candidates = genRes.assets;
             } catch {
               candidates = [];
             }

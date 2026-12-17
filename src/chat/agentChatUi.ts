@@ -8,6 +8,7 @@ export interface AgentReferenceCardItem {
   id: string;
   provider: string;
   title: string;
+  author?: string;
   license: string;
   attribution: string;
   thumbnailUrl: string;
@@ -113,6 +114,7 @@ export interface AgentTurnView {
     items: T[],
     getSelectedId: () => string | null,
     onPick: (item: T) => void,
+    resolveUrl?: (url: string) => string,
   ) => void;
   renderArtifacts: (actions: AgentArtifactAction[], noteText?: string) => void;
   renderSuggestions: (
@@ -362,6 +364,7 @@ export function createAssistantTurnView(initialReply = ""): AgentTurnView {
       items: T[],
       getSelectedId: () => string | null,
       onPick: (item: T) => void,
+      resolveUrl?: (url: string) => string,
     ) {
       refsEl.innerHTML = "";
       if (items.length === 0) {
@@ -381,12 +384,17 @@ export function createAssistantTurnView(initialReply = ""): AgentTurnView {
         div.dataset.refId = item.id;
         div.title = item.attribution;
         const badgeTag =
-          item.provider === "google-images"
-            ? "4-VIEW"
-            : `${item.license}${item.supportsKitbash ? " · GLB" : ""}`;
-        const providerTag = item.provider === "google-images" ? "Google" : item.provider;
+          item.provider === "image-llm"
+            ? "AI 4-View"
+            : item.provider === "custom-url"
+              ? "Image Ref"
+              : `${item.license}${item.supportsKitbash ? " · GLB" : ""}`;
+        const providerTag =
+          item.provider === "image-llm" ? item.author || "gpt-image-2.6" : item.provider;
+        const rawThumb = item.thumbnailUrl || "";
+        const thumbUrl = rawThumb && resolveUrl ? resolveUrl(rawThumb) : rawThumb;
         div.innerHTML = `
-          <img src="${escapeHtml(item.thumbnailUrl)}" alt="${escapeHtml(item.title)}" loading="lazy" />
+          <img src="${escapeHtml(thumbUrl)}" alt="${escapeHtml(item.title)}" loading="lazy" />
           <div class="ref-card-meta">
             <div class="ref-card-title">${escapeHtml(item.title)}</div>
             <div class="ref-card-sub">

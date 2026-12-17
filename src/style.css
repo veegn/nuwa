@@ -611,6 +611,18 @@ button:disabled {
 .ref-search-row input {
   flex: 1;
   min-width: 0;
+  background: var(--bg-input);
+  border: 1px solid var(--border-subtle);
+  border-radius: 6px;
+  padding: 5px 8px;
+  color: var(--text-main);
+  font-size: 11px;
+}
+
+.ref-search-row input:focus,
+.ref-name-row input:focus {
+  outline: none;
+  border-color: var(--accent);
 }
 
 .ref-options-row {
@@ -627,6 +639,7 @@ button:disabled {
   font-size: 11px;
   color: var(--text-muted);
   cursor: pointer;
+  white-space: nowrap;
 }
 
 .checkbox-label input {

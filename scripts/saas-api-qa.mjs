@@ -13,6 +13,7 @@
  */
 import assert from "node:assert/strict";
 import fs from "node:fs";
+import http from "node:http";
 import os from "node:os";
 import path from "node:path";
 import { createSaasServer } from "../dist-server/index.js";
@@ -20,13 +21,17 @@ import { loadConfig } from "../dist-server/config.js";
 import { resolveLlmRuntime } from "../dist-server/services/llmConfig.js";
 import { routeArchetypeFromPrompt } from "../dist-server/services/archetypeRouter.js";
 import {
-  buildGoogleTurnaroundQuery,
   classifyAllowedCcLicense,
   classifyReferenceLicense,
   extractSearchQueryEn,
-  parseGoogleCseItems,
-  parseSerperImagesPayload,
+  parseIncomingReferenceAsset,
+  prepareReferenceInJobDir,
 } from "../dist-server/services/referenceSearch.js";
+import {
+  buildTurnaroundImagePrompt,
+  parseImageGenerationResponse,
+  resolveLocalReferenceSheetPath,
+} from "../dist-server/services/turnaroundGenerator.js";
 import { inspectGlbBounds, mergeBaseAndAddonsGlb } from "../dist-server/services/glbKitbasher.js";
 import { runRigQaValidation } from "../dist-server/services/rigQaValidator.js";
 import { parseRigMetadata } from "../dist-server/services/scultaCompiler.js";
@@ -85,39 +90,44 @@ async function main() {
   assert.equal(classifyReferenceLicense("Visual Reference Image", { kitbashRequested: false }), "VISUAL-REF");
   assert.equal(classifyReferenceLicense("Visual Reference Image", { kitbashRequested: true }), null);
 
-  // Verify Google Picture 4-View turnaround query builder & payload parsers
-  const foxTurnaround = buildGoogleTurnaroundQuery("生成一只可爱的小狐狸");
+  // Verify Image-LLM 4-View turnaround prompt builder, response parser & path traversal guard
+  const foxTurnaround = buildTurnaroundImagePrompt("生成一只可爱的小狐狸");
   assert.equal(foxTurnaround.subjectEn, "fox");
-  assert.match(foxTurnaround.searchQuery, /turnaround/i);
-  assert.match(foxTurnaround.searchQuery, /front side/i);
-  const cseParsed = parseGoogleCseItems({
-    items: [
-      {
-        title: "Fox Character Turnaround Sheet",
-        link: "https://example.com/fox-sheet.png",
-        displayLink: "example.com",
-        image: { thumbnailLink: "https://example.com/fox-thumb.jpg", width: 1200, height: 800 },
-      },
-    ],
+  assert.ok(foxTurnaround.prompt.includes("4-view orthographic"));
+  assert.ok(foxTurnaround.prompt.includes("Front view"));
+  const tinyPngB64 =
+    "iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mP8/x8AAwMCAO+ip1sAAAAASUVORK5CYII=";
+  const parsedStdImg = parseImageGenerationResponse({
+    data: [{ b64_json: tinyPngB64 }],
   });
-  assert.equal(cseParsed.length, 1);
-  assert.equal(cseParsed[0].provider, "google-images");
-  assert.equal(cseParsed[0].license, "VISUAL-REF");
-  assert.equal(cseParsed[0].supportsKitbash, false);
-  const serperParsed = parseSerperImagesPayload({
-    images: [
-      {
-        title: "Bear Orthographic 4 View",
-        imageUrl: "https://example.com/bear-4view.png",
-        thumbnailUrl: "https://example.com/bear-thumb.jpg",
-        source: "artstation.com",
-        imageWidth: 1024,
-        imageHeight: 768,
-      },
-    ],
+  assert.equal(parsedStdImg.b64Json, tinyPngB64);
+  assert.equal(parsedStdImg.mimeType, "image/png");
+  const parsedChatImg = parseImageGenerationResponse({
+    choices: [{ message: { content: "![4view](data:image/jpeg;base64,/9j/4AAQSkZJRg==)" } }],
   });
-  assert.equal(serperParsed.length, 1);
-  assert.equal(serperParsed[0].imageUrl, "https://example.com/bear-4view.png");
+  assert.equal(parsedChatImg.mimeType, "image/jpeg");
+  assert.equal(parsedChatImg.b64Json, "/9j/4AAQSkZJRg==");
+  const mockSheetsDataDir = fs.mkdtempSync(path.join(os.tmpdir(), "nuwa-sheets-"));
+  assert.equal(
+    resolveLocalReferenceSheetPath(mockSheetsDataDir, "/api/v1/references/images/../../etc/passwd"),
+    null,
+  );
+  assert.ok(
+    resolveLocalReferenceSheetPath(mockSheetsDataDir, "/api/v1/references/images/ref_abc123.png"),
+  );
+  const parsedLocalAsset = parseIncomingReferenceAsset(
+    {
+      id: "imgllm:abc123",
+      provider: "image-llm",
+      title: "fox 四视图 (gpt-image-2.6)",
+      license: "VISUAL-REF",
+      imageUrl: "/api/v1/references/images/ref_abc123.png",
+      thumbnailUrl: "/api/v1/references/images/ref_abc123.png",
+    },
+    false,
+  );
+  assert.equal(parsedLocalAsset.asset?.provider, "image-llm");
+  assert.equal(parsedLocalAsset.asset?.supportsKitbash, false);
 
   // Verify pure-Node GLB Kitbasher bounds inspection & scene merge
   const sampleGlb = path.resolve(process.cwd(), "public/model-sculta.glb");
@@ -358,16 +368,105 @@ async function main() {
     });
     assert.equal(badLicRes.status, 400, "CC-BY-NC reference asset must be rejected");
 
-    // 9.5 Verify Google Picture 4-view reference search (direct URL paste & unconfigured hint)
-    const unconfRefSearch = await fetch(
-      `${baseUrl}/api/v1/references/search?q=${encodeURIComponent("小狐狸")}`,
-      { headers: { "X-API-Key": "sk_test_tenant_a" } },
-    );
-    assert.equal(unconfRefSearch.status, 200);
-    const unconfRefJson = await unconfRefSearch.json();
-    assert.equal(unconfRefJson.queryEn, "fox");
-    assert.match(unconfRefJson.searchQuery || "", /turnaround/i);
-    assert.equal(unconfRefJson.googleConfigured, false);
+    // 9.5 Verify Image-LLM (gpt-image-2.6) 4-view generation endpoint, auth, local disk copy & direct URL paste
+    const unauthImgRes = await fetch(`${baseUrl}/api/v1/references/generate`, {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({ query: "小狐狸" }),
+    });
+    assert.equal(unauthImgRes.status, 401, "Missing API key must return 401 for /references/generate");
+
+    // Mock OpenAI /v1/images/generations upstream to verify real HTTP -> PNG file -> /references/images/:id -> prepareReferenceInJobDir
+    let capturedImgReqModel = "";
+    const mockImgServer = http.createServer((mReq, mRes) => {
+      if (mReq.method === "POST" && mReq.url === "/v1/images/generations") {
+        let raw = "";
+        mReq.on("data", (c) => {
+          raw += c;
+        });
+        mReq.on("end", () => {
+          const parsed = JSON.parse(raw || "{}");
+          capturedImgReqModel = parsed.model || "";
+          mRes.writeHead(200, { "content-type": "application/json" });
+          mRes.end(JSON.stringify({ data: [{ b64_json: tinyPngB64 }] }));
+        });
+        return;
+      }
+      mRes.writeHead(404);
+      mRes.end();
+    });
+    await new Promise((resolve) => mockImgServer.listen(0, "127.0.0.1", resolve));
+    const mockImgAddr = mockImgServer.address();
+    const prevImgBase = config.imageLlm.baseUrl;
+    const prevImgKey = config.imageLlm.apiKey;
+    try {
+      config.imageLlm.baseUrl = `http://127.0.0.1:${mockImgAddr.port}/v1`;
+      config.imageLlm.apiKey = "sk-mock-image-key";
+
+      const genRefRes = await fetch(`${baseUrl}/api/v1/references/generate`, {
+        method: "POST",
+        headers: { "Content-Type": "application/json", "X-API-Key": "sk_test_tenant_a" },
+        body: JSON.stringify({ query: "小狐狸", archetype: "quadruped" }),
+      });
+      assert.equal(genRefRes.status, 200);
+      const genRefJson = await genRefRes.json();
+      assert.equal(capturedImgReqModel, "gpt-image-2.6");
+      assert.equal(genRefJson.queryEn, "fox");
+      assert.equal(genRefJson.backendUsed, "image-llm");
+      assert.equal(genRefJson.results.length, 1);
+      assert.equal(genRefJson.results[0].provider, "image-llm");
+      assert.equal(genRefJson.results[0].license, "VISUAL-REF");
+      assert.equal(genRefJson.results[0].supportsKitbash, false);
+      assert.ok(genRefJson.results[0].thumbnailUrl.startsWith("/api/v1/references/images/ref_"));
+
+      // Verify local generated PNG serving with auth & path traversal protection
+      const unauthServeRes = await fetch(`${baseUrl}${genRefJson.results[0].thumbnailUrl}`);
+      assert.equal(unauthServeRes.status, 401);
+      const serveImgRes = await fetch(
+        `${baseUrl}${genRefJson.results[0].thumbnailUrl}?apiKey=sk_test_tenant_a`,
+      );
+      assert.equal(serveImgRes.status, 200);
+      assert.equal(serveImgRes.headers.get("content-type"), "image/png");
+      const travRes = await fetch(`${baseUrl}/api/v1/references/images/..%2F..%2Fetc%2Fpasswd`, {
+        headers: { "X-API-Key": "sk_test_tenant_a" },
+      });
+      assert.equal(travRes.status, 404);
+
+      // Verify prepareReferenceInJobDir copies local generated sheet cleanly into jobDir/ref_thumb.png
+      const prepJobDir = fs.mkdtempSync(path.join(os.tmpdir(), "nuwa-prep-ref-"));
+      const prepared = await prepareReferenceInJobDir({
+        asset: genRefJson.results[0],
+        jobDir: prepJobDir,
+        wantGlb: false,
+        dataDir: config.dataDir,
+      });
+      assert.equal(prepared.thumbFilename, "ref_thumb.png");
+      assert.ok(prepared.thumbPath && fs.existsSync(prepared.thumbPath));
+      fs.rmSync(prepJobDir, { recursive: true, force: true });
+    } finally {
+      config.imageLlm.baseUrl = prevImgBase;
+      config.imageLlm.apiKey = prevImgKey;
+      await new Promise((resolve) => mockImgServer.close(resolve));
+      fs.rmSync(mockSheetsDataDir, { recursive: true, force: true });
+    }
+
+    // Verify unconfigured state returns helpful setupHint instead of crashing
+    const prevKeyUnconf = config.imageLlm.apiKey;
+    config.imageLlm.apiKey = undefined;
+    try {
+      const unconfRes = await fetch(`${baseUrl}/api/v1/references/generate`, {
+        method: "POST",
+        headers: { "Content-Type": "application/json", "X-API-Key": "sk_test_tenant_a" },
+        body: JSON.stringify({ query: "小狐狸" }),
+      });
+      assert.equal(unconfRes.status, 200);
+      const unconfJson = await unconfRes.json();
+      assert.equal(unconfJson.imageLlmConfigured, false);
+      assert.equal(unconfJson.results.length, 0);
+      assert.ok(unconfJson.setupHint);
+    } finally {
+      config.imageLlm.apiKey = prevKeyUnconf;
+    }
 
     const directUrlSearch = await fetch(
       `${baseUrl}/api/v1/references/search?q=${encodeURIComponent("https://example.com/fox-turnaround.png")}`,
@@ -575,7 +674,7 @@ async function main() {
             "hitl_plan_gate_nonblocking_queue_release_ok",
             "rig_qa_validator_gate_and_rig_json_ok",
             "agent_chat_conversational_routing_ok",
-            "google_images_turnaround_search_and_url_paste_ok",
+            "image_llm_turnaround_generate_and_url_paste_ok",
           ],
         },
         null,

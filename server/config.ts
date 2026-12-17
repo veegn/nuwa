@@ -26,6 +26,14 @@ export interface LlmConfig {
   thinkingLevel: LlmThinkingLevel | undefined;
 }
 
+export interface ImageLlmConfig {
+  model: string;
+  baseUrl: string | undefined;
+  apiKey: string | undefined;
+  size: string;
+  timeoutMs: number;
+}
+
 export interface SaasConfig {
   port: number;
   host: string;
@@ -47,10 +55,7 @@ export interface SaasConfig {
   browserExecutable: string | undefined;
   polyPizzaApiKey: string | undefined;
   sketchfabApiToken: string | undefined;
-  googleCseApiKey: string | undefined;
-  googleCseCx: string | undefined;
-  serperApiKey: string | undefined;
-  serpapiApiKey: string | undefined;
+  imageLlm: ImageLlmConfig;
   maxReferenceGlbBytes: number;
 }
 
@@ -187,10 +192,20 @@ export function loadConfig(cwd = process.cwd(), options?: { skipDotEnv?: boolean
     browserExecutable: process.env.REMOTION_BROWSER_EXECUTABLE || process.env.CHROME_PATH || undefined,
     polyPizzaApiKey: (process.env.POLY_PIZZA_API_KEY || "").trim() || undefined,
     sketchfabApiToken: (process.env.SKETCHFAB_API_TOKEN || "").trim() || undefined,
-    googleCseApiKey: (process.env.GOOGLE_CSE_API_KEY || "").trim() || undefined,
-    googleCseCx: (process.env.GOOGLE_CSE_CX || "").trim() || undefined,
-    serperApiKey: (process.env.SERPER_API_KEY || "").trim() || undefined,
-    serpapiApiKey: (process.env.SERPAPI_API_KEY || "").trim() || undefined,
+    imageLlm: {
+      model: (process.env.IMAGE_LLM_MODEL || "gpt-image-2.6").trim() || "gpt-image-2.6",
+      baseUrl:
+        (process.env.IMAGE_LLM_BASE_URL || "")
+          .trim()
+          .replace(/\/+$/, "") || rawBaseUrl,
+      apiKey:
+        (process.env.IMAGE_LLM_API_KEY || "").trim() || rawApiKey || process.env.OPENAI_API_KEY?.trim() || undefined,
+      size: (process.env.IMAGE_LLM_SIZE || "1024x1024").trim() || "1024x1024",
+      timeoutMs: Math.min(
+        300_000,
+        Math.max(10_000, Number(process.env.IMAGE_LLM_TIMEOUT_MS || 90_000) || 90_000),
+      ),
+    },
     maxReferenceGlbBytes: Math.max(
       512 * 1024,
       Number(process.env.MAX_REF_GLB_BYTES || 6 * 1024 * 1024),

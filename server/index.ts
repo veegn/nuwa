@@ -8,12 +8,16 @@ import { getArtifactContentType, SaasJobManager, type JobMode } from "./services
 import { getLlmStatus } from "./services/piAgentRunner.js";
 import { runAgentChatTurn, type AgentChatTurnInput, type AgentRigContext } from "./services/agentChatService.js";
 import {
-  isGoogleImagesConfigured,
   parseIncomingReferenceAsset,
   searchReferencesWithConfig,
   type CcReferenceAsset,
   type RemixMode,
 } from "./services/referenceSearch.js";
+import {
+  generateTurnaroundReference,
+  isImageLlmConfigured,
+  resolveLocalReferenceSheetPath,
+} from "./services/turnaroundGenerator.js";
 
 const STATIC_MIME_TYPES: Record<string, string> = {
   ".html": "text/html; charset=utf-8",
@@ -174,8 +178,9 @@ export function createSaasServer(config: SaasConfig = loadConfig()) {
         actions: ["idle", "wave", "jump", "bow", "apose"],
         templates: jobs.listTemplates(),
         referenceProviders: {
-          googleImages: isGoogleImagesConfigured(config),
-          googleImagesDirectUrl: true,
+          imageLlm: isImageLlmConfigured(config),
+          imageLlmModel: config.imageLlm.model,
+          directImageUrl: true,
           sketchfab: true,
           sketchfabKitbashDownload: Boolean(config.sketchfabApiToken),
           polyhaven: true,
@@ -186,7 +191,86 @@ export function createSaasServer(config: SaasConfig = loadConfig()) {
       return;
     }
 
-    // 2.5 Online CC0 / CC-BY 3D Reference Search endpoint
+    // 2.45 Serve generated 4-view reference turnaround PNG/JPG/WEBP safely
+    if (req.method === "GET" && pathname.startsWith("/api/v1/references/images/")) {
+      const auth = authenticateRequest(req, url, config);
+      if (!auth) {
+        sendJson(res, 401, { error: "Unauthorized. Provide a valid API key." });
+        return;
+      }
+      const resolvedPath = resolveLocalReferenceSheetPath(config.dataDir, pathname);
+      if (!resolvedPath || !fs.existsSync(resolvedPath)) {
+        sendJson(res, 404, { error: "Reference sheet image not found" });
+        return;
+      }
+      const ext = path.extname(resolvedPath).toLowerCase();
+      const mime =
+        ext === ".png" ? "image/png" : ext === ".webp" ? "image/webp" : "image/jpeg";
+      res.writeHead(200, {
+        "content-type": mime,
+        "cache-control": "public, max-age=86400",
+      });
+      fs.createReadStream(resolvedPath).pipe(res);
+      return;
+    }
+
+    // 2.46 Generate 4-view orthographic turnaround sheet via Image LLM (gpt-image-2.6)
+    if (req.method === "POST" && pathname === "/api/v1/references/generate") {
+      const auth = authenticateRequest(req, url, config);
+      if (!auth) {
+        sendJson(res, 401, { error: "Unauthorized. Provide a valid API key." });
+        return;
+      }
+      try {
+        const body = await readJsonBody(req, config.maxRequestBodyBytes);
+        const query = String(body.query ?? body.prompt ?? "").trim();
+        const archetype =
+          typeof body.archetype === "string" && body.archetype.trim()
+            ? body.archetype.trim()
+            : undefined;
+        if (!query) {
+          sendJson(res, 400, { error: "Missing 'query' or 'prompt' for 4-view turnaround generation." });
+          return;
+        }
+        if (/^https?:\/\/\S+/i.test(query)) {
+          const directRes = await searchReferencesWithConfig(query, {
+            polyPizzaApiKey: config.polyPizzaApiKey,
+            sketchfabApiToken: config.sketchfabApiToken,
+          });
+          sendJson(res, 200, {
+            query,
+            queryEn: directRes.queryEn,
+            promptUsed: query,
+            model: config.imageLlm.model,
+            imageLlmConfigured: isImageLlmConfigured(config),
+            backendUsed: "direct-url",
+            elapsedMs: 0,
+            allowedLicenses: ["VISUAL-REF", "CC0", "CC-BY"],
+            results: directRes.results,
+          });
+          return;
+        }
+        const genRes = await generateTurnaroundReference(query, config, { archetype });
+        sendJson(res, 200, {
+          query,
+          queryEn: genRes.queryEn,
+          promptUsed: genRes.promptUsed,
+          model: genRes.model,
+          imageLlmConfigured: genRes.imageLlmConfigured,
+          backendUsed: genRes.backendUsed,
+          setupHint: genRes.setupHint,
+          error: genRes.error,
+          elapsedMs: genRes.elapsedMs,
+          allowedLicenses: ["VISUAL-REF", "CC0", "CC-BY"],
+          results: genRes.assets,
+        });
+      } catch (err) {
+        sendJson(res, 400, { error: err instanceof Error ? err.message : String(err) });
+      }
+      return;
+    }
+
+    // 2.5 Online Reference endpoint (AI 4-view generation by default, direct URL paste, or legacy 3D catalogs)
     if (req.method === "GET" && pathname === "/api/v1/references/search") {
       const auth = authenticateRequest(req, url, config);
       if (!auth) {
@@ -200,7 +284,7 @@ export function createSaasServer(config: SaasConfig = loadConfig()) {
       }
       const providerParam = (url.searchParams.get("provider") || "all").toLowerCase();
       const provider =
-        providerParam === "google-images" ||
+        providerParam === "image-llm" ||
         providerParam === "sketchfab" ||
         providerParam === "polyhaven" ||
         providerParam === "polypizza"
@@ -209,12 +293,32 @@ export function createSaasServer(config: SaasConfig = loadConfig()) {
       const limit = Math.min(20, Math.max(1, Number(url.searchParams.get("limit") || 8)));
 
       try {
+        if (
+          (provider === "all" || provider === "image-llm") &&
+          !/^https?:\/\/\S+/i.test(q)
+        ) {
+          const genRes = await generateTurnaroundReference(q, config);
+          sendJson(res, 200, {
+            query: q,
+            queryEn: genRes.queryEn,
+            promptUsed: genRes.promptUsed,
+            model: genRes.model,
+            imageLlmConfigured: genRes.imageLlmConfigured,
+            backendUsed: genRes.backendUsed,
+            setupHint: genRes.setupHint,
+            error: genRes.error,
+            elapsedMs: genRes.elapsedMs,
+            allowedLicenses: ["VISUAL-REF", "CC0", "CC-BY"],
+            results: genRes.assets,
+          });
+          return;
+        }
         const result = await searchReferencesWithConfig(q, config, { provider, limit });
         sendJson(res, 200, {
           query: q,
           queryEn: result.queryEn,
           searchQuery: result.searchQuery,
-          googleConfigured: result.googleConfigured,
+          imageLlmConfigured: isImageLlmConfigured(config),
           backendUsed: result.backendUsed,
           setupHint: result.setupHint,
           allowedLicenses: ["VISUAL-REF", "CC0", "CC-BY"],

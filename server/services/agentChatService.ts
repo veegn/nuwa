@@ -5,6 +5,7 @@ import type { SaasConfig } from "../config.js";
 import type { JobRecord } from "./jobManager.js";
 import { resolveLlmRuntime } from "./llmConfig.js";
 import { searchReferencesWithConfig, type CcReferenceAsset } from "./referenceSearch.js";
+import { generateTurnaroundReference } from "./turnaroundGenerator.js";
 import { routeArchetypeFromPrompt } from "./archetypeRouter.js";
 
 export type AgentChatAction = "reply" | "generate" | "edit" | "search_refs";
@@ -227,20 +228,31 @@ export async function runAgentChatTurn(options: {
     };
   }
 
-  // 2. Online Google Picture 4-view turnaround reference search inside conversation
+  // 2. AI Image-LLM (gpt-image-2.6) 4-view turnaround reference sheet generation inside conversation
   if (forceAction === "auto" && SEARCH_REF_RE.test(rawMessage) && !hasReferenceAttached) {
     const q = extractSearchQuery(rawMessage);
-    const searchRes = await searchReferencesWithConfig(q, config, { limit: 6 });
-    const count = searchRes.results.length;
-    const reply = !searchRes.googleConfigured
-      ? searchRes.setupHint ||
-        "尚未配置 Google Picture 检索密钥，请在服务端配置 `GOOGLE_CSE_API_KEY + GOOGLE_CSE_CX` 或 `SERPER_API_KEY`，或点击左侧「🔍 参考」直接粘贴四视图图片 URL。"
-      : count > 0
-        ? `已为你从 **Google Picture** 检索到 **${count}** 张「${searchRes.queryEn || q}」**四视图 / Turnaround 参考图**（检索词：\`${searchRes.searchQuery}\`）。点击下方卡片即可挂载用于 3D 雕塑重建：`
-        : `Google Picture 暂未返回匹配的「${q}」四视图参考图，建议换用简单英文关键词（如 \`fox\`、\`cat\`、\`owl\`、\`mecha\`）或直接在参考栏粘贴四视图图片链接。`;
+    if (/^https?:\/\/\S+/i.test(q)) {
+      const searchRes = await searchReferencesWithConfig(q, config, { limit: 4 });
+      return {
+        action: "search_refs",
+        references: searchRes.results,
+        reply:
+          searchRes.results.length > 0
+            ? `已识别直链四视图参考图「${searchRes.queryEn}」。点击下方卡片即可挂载用于 3D 雕塑重建：`
+            : `未能解析该参考图链接「${q}」。`,
+        suggestedPrompts: defaultSuggestionsForContext(activeJob, selectedPart, rigContext),
+      };
+    }
+    const genRes = await generateTurnaroundReference(q, config);
+    const count = genRes.assets.length;
+    const reply =
+      count > 0
+        ? `已使用图像模型 **${genRes.model}** 为你生成「${genRes.queryEn || q}」**四视图 / Turnaround 参考图**（正/侧/背/顶视角，耗时 ${(genRes.elapsedMs / 1000).toFixed(1)}s）。点击下方卡片即可挂载用于 3D 雕塑重建：`
+        : genRes.setupHint ||
+          `图像模型 **${genRes.model}** 暂未能生成「${q}」四视图参考图，可在参考面板直接粘贴图片直链 URL。`;
     return {
       action: "search_refs",
-      references: searchRes.results,
+      references: genRes.assets,
       reply,
       suggestedPrompts: defaultSuggestionsForContext(activeJob, selectedPart, rigContext),
     };

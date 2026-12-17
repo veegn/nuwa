@@ -22,11 +22,11 @@ import {
 import { resolveLlmRuntime, type ResolvedLlmSummary } from "./llmConfig.js";
 import {
   prepareReferenceInJobDir,
-  searchReferencesWithConfig,
   type CcReferenceAsset,
   type PreparedReferenceFiles,
   type RemixMode,
 } from "./referenceSearch.js";
+import { generateTurnaroundReference } from "./turnaroundGenerator.js";
 import { inspectGlbBounds, mergeBaseAndAddonsGlb, type GlbBoundsReport } from "./glbKitbasher.js";
 import type { SaasConfig } from "../config.js";
 
@@ -232,16 +232,13 @@ export async function runSandboxedPiModelingAgent(
     fs.writeFileSync(sourcePath, baseScultaSource, "utf8");
   }
 
-  // Optional Online Google Picture 4-View Reference Retrieval & Preparation
+  // Optional AI Image-LLM (gpt-image-2.6) 4-View Turnaround Sheet Generation & Preparation
   let selectedRef: CcReferenceAsset | undefined = referenceAsset;
   if (!selectedRef && autoSearchReference) {
-    onProgress("reference_search", "Searching Google Picture for 4-view turnaround reference sheets...");
-    const found = await searchReferencesWithConfig(prompt, config, { limit: 5 });
-    if (found.results.length > 0) {
-      selectedRef =
-        remixMode === "kitbash"
-          ? found.results.find((r) => r.supportsKitbash) || found.results[0]
-          : found.results[0];
+    onProgress("reference_search", `Generating 4-view turnaround sheet via ${config.imageLlm.model}...`);
+    const generated = await generateTurnaroundReference(prompt, config);
+    if (generated.assets.length > 0) {
+      selectedRef = generated.assets[0];
     }
   }
 
@@ -296,6 +293,7 @@ export async function runSandboxedPiModelingAgent(
         maxGlbBytes: config.maxReferenceGlbBytes,
         sketchfabApiToken: config.sketchfabApiToken,
         polyPizzaApiKey: config.polyPizzaApiKey,
+        dataDir: config.dataDir,
       });
       if (remixMode === "kitbash" && preparedRef.glbPath) {
         refBounds = inspectGlbBounds(preparedRef.glbPath);
