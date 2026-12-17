@@ -14,6 +14,7 @@ import {
 import { applyMaterialPreset, type MaterialPresetId } from "./materials/presets";
 import { createTheatreCameraRig, type TheatreCameraRig } from "./camera/theatreRig";
 import { LiveScultaDraftRenderer } from "./viewer/liveScultaDraft";
+import { runWebglRigSelfCheck, type WebglRigSelfCheckReport } from "./rig/rigSelfCheck";
 
 type CameraViewMode = "front" | "iso" | "side" | "top" | "theatre";
 
@@ -125,6 +126,7 @@ interface NuwaQaHandle {
   loadAsset: (modelUrl: string, rigUrl?: string) => Promise<void>;
   previewLiveDraftCode: (code: string) => { partCount: number; newestPart: string | null };
   clearLiveDraft: () => void;
+  runRigSelfCheck: () => WebglRigSelfCheckReport | null;
 }
 
 declare global {
@@ -440,6 +442,12 @@ async function initStudio() {
   };
 
   const skeletonBtn = document.getElementById("btn-skeleton") as HTMLButtonElement;
+  const rigSelfCheckBtn = document.getElementById("btn-rig-selfcheck") as HTMLButtonElement;
+  const rigQaReportEl = document.getElementById("rig-qa-report") as HTMLElement;
+  const rigQaScoreEl = document.getElementById("rig-qa-score") as HTMLElement;
+  const rigQaListEl = document.getElementById("rig-qa-list") as HTMLUListElement;
+  const rigAiFixBtn = document.getElementById("btn-rig-ai-fix") as HTMLButtonElement;
+  let lastWebglRigReport: WebglRigSelfCheckReport | null = null;
 
   const setSkeletonVisible = (visible: boolean) => {
     skeletonVisible = visible;
@@ -684,6 +692,49 @@ async function initStudio() {
     renderOutliner();
   };
 
+  const runAndRenderRigSelfCheck = (forceShow: boolean): WebglRigSelfCheckReport | null => {
+    if (!autoRig) return null;
+    const nowT = frozenTimeSec !== null ? frozenTimeSec : clock.getElapsedTime();
+    const report = runWebglRigSelfCheck(autoRig, currentAction, nowT);
+    lastWebglRigReport = report;
+    rigSelfCheckBtn.textContent = `🩺 动作绑骨自检 (${report.score}/100)`;
+    rigQaScoreEl.textContent = `Rig QA ${report.score}/100 · ${report.ok ? "PASS" : "需修复"}`;
+    rigQaReportEl.classList.toggle("qa-pass", report.ok);
+    rigQaReportEl.classList.toggle("qa-fail", !report.ok);
+    if (forceShow || !report.ok) {
+      rigQaReportEl.classList.remove("hidden");
+    }
+
+    rigQaListEl.innerHTML = "";
+    for (const item of report.checks) {
+      const li = document.createElement("li");
+      li.className = `rig-qa-item${item.offendingPart ? " clickable" : ""}`;
+      const icon = item.status === "pass" ? "✓" : item.status === "warn" ? "⚠" : "✕";
+      li.innerHTML = `
+        <div class="rig-qa-item-title">
+          <span class="qa-dot-${item.status}">${icon}</span>
+          <span>${item.label}</span>
+        </div>
+        <div class="rig-qa-item-detail">${item.detail}</div>
+      `;
+      if (item.offendingPart) {
+        li.title = `点击选中并定位问题部件：${item.offendingPart}`;
+        li.addEventListener("click", () => {
+          const found = sceneParts.find((p) => p.name === item.offendingPart);
+          if (found) {
+            selectPartMesh(found.mesh);
+            focusCameraOnObject(found.mesh);
+          }
+        });
+      }
+      rigQaListEl.appendChild(li);
+    }
+
+    const hasIssues = report.checks.some((c) => c.status !== "pass");
+    rigAiFixBtn.classList.toggle("hidden", !hasIssues);
+    return report;
+  };
+
   /**
    * Dynamically load or hot-swap a Sculta GLB + Rig JSON into the WebGL viewport.
    */
@@ -728,6 +779,11 @@ async function initStudio() {
     }
 
     telemetryEl.textContent = `WT=ok · ${autoRig.archetype.toUpperCase()} · ${autoRig.jointCount} Joints · ${autoRig.boundPartsCount} Rig Groups · ${meshCount} Meshes`;
+    // Auto-run lightweight 5-pose WebGL Rig Self-Check (expands card automatically only if a defect is found!)
+    const autoReport = runAndRenderRigSelfCheck(false);
+    if (autoReport) {
+      rigSelfCheckBtn.textContent = `🩺 动作绑骨自检 (${autoReport.score}/100)`;
+    }
 
     if (window.__NUWA_QA__) {
       window.__NUWA_QA__.jointCount = autoRig.jointCount;
@@ -759,6 +815,34 @@ async function initStudio() {
 
   skeletonBtn.addEventListener("click", () => {
     setSkeletonVisible(!skeletonVisible);
+  });
+
+  rigSelfCheckBtn.addEventListener("click", () => {
+    const isHidden = rigQaReportEl.classList.contains("hidden");
+    const report = runAndRenderRigSelfCheck(true);
+    if (!isHidden && report?.ok) {
+      // Re-running keeps it fresh and visible; also briefly turn on Skeleton X-Ray if user wants to inspect
+      renderer.render(scene, camera);
+    }
+  });
+
+  rigAiFixBtn.addEventListener("click", () => {
+    if (!lastWebglRigReport) return;
+    const issues = lastWebglRigReport.checks
+      .filter((c) => c.status !== "pass")
+      .map((c) => `${c.label}：${c.detail}`)
+      .join("；");
+    if (!issues) return;
+    activateRailPanel("create", true);
+    const fixText = `请修复动作绑定自检发现的问题（更新 # @joint 与 # @bind，保持外观不变）：${issues}`;
+    if (!editFollowupBox.classList.contains("hidden")) {
+      editInstructionInput.value = fixText;
+      editInstructionInput.focus();
+    } else {
+      setSaasTab("prompt");
+      promptInput.value = fixText;
+      promptInput.focus();
+    }
   });
 
   setPreset(currentPreset);
@@ -1654,6 +1738,7 @@ async function initStudio() {
     entry.jointName = targetJoint;
     inspectorSelBadge.textContent = targetJoint;
     renderOutliner();
+    runAndRenderRigSelfCheck(false);
 
     if (activeLoadedJob && saasApiAvailable) {
       propRebindStatus.classList.remove("hidden");
@@ -2153,6 +2238,7 @@ async function initStudio() {
     loadAsset,
     previewLiveDraftCode: (code: string) => applyLiveDraftCode(code, false),
     clearLiveDraft: clearLiveDraftStage,
+    runRigSelfCheck: () => runAndRenderRigSelfCheck(true),
   };
 
   const gizmoInvQuat = new THREE.Quaternion();

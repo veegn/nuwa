@@ -397,6 +397,7 @@ export async function runSandboxedPiModelingAgent(
         scultaSource: code,
         scultaBin: config.scultaBin,
         previewSize: params.size ?? 1024,
+        skipRigQa: effectiveRemixMode === "kitbash",
       });
       latestCompile = res;
       inspectedLatestPreview = false;
@@ -416,7 +417,7 @@ export async function runSandboxedPiModelingAgent(
         const partNames = extractScultaPartNames(code);
         onProgress(
           "preview_ready",
-          `第 ${previewIteration} 轮水密通过 (${res.elapsedMs}ms · ${res.watertight.checkedParts} 部件 · ${res.quality.distinctMaterials} 材质 · ${res.jointCount} 关节)，实时推送 3D 预览并开始视觉自检`,
+          `第 ${previewIteration} 轮水密通过 (${res.elapsedMs}ms · ${res.watertight.checkedParts} 部件 · ${res.jointCount} 关节 · Rig QA ${res.rigQa.score}/100)，实时推送 3D 预览并开始视觉自检`,
           {
             iteration: previewIteration,
             ok: true,
@@ -424,6 +425,8 @@ export async function runSandboxedPiModelingAgent(
             checkedParts: res.watertight.checkedParts,
             distinctMaterials: res.quality.distinctMaterials,
             jointCount: res.jointCount,
+            rigQaScore: res.rigQa.score,
+            rigQaOk: res.rigQa.ok,
             qualityWarnings: res.quality.warnings,
             parts: partNames,
             modelUrl: artifactBase ? `${artifactBase}/model.glb?v=${previewIteration}` : undefined,
@@ -462,6 +465,16 @@ export async function runSandboxedPiModelingAgent(
           bounds: res.quality.bounds,
           qualityWarnings: res.quality.warnings,
           severeWarnings: res.quality.severeWarnings,
+          rigQa: {
+            ok: res.rigQa.ok,
+            score: res.rigQa.score,
+            archetype: res.rigQa.archetype,
+            boundParts: res.rigQa.boundParts,
+            totalParts: res.rigQa.totalParts,
+            unboundParts: res.rigQa.unboundParts,
+            autoFixHints: res.rigQa.autoFixHints,
+            checks: res.rigQa.checks,
+          },
           stdout: res.stdout.slice(0, 3500),
           stderr: res.stderr.slice(0, 2000),
           nextStep: res.ok

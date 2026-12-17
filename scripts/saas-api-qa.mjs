@@ -24,6 +24,8 @@ import {
   extractSearchQueryEn,
 } from "../dist-server/services/referenceSearch.js";
 import { inspectGlbBounds, mergeBaseAndAddonsGlb } from "../dist-server/services/glbKitbasher.js";
+import { runRigQaValidation } from "../dist-server/services/rigQaValidator.js";
+import { parseRigMetadata } from "../dist-server/services/scultaCompiler.js";
 
 async function waitForJobDone(baseUrl, jobId, apiKey, timeoutMs = 30000) {
   const deadline = Date.now() + timeoutMs;
@@ -98,6 +100,48 @@ async function main() {
   assert.equal(routeArchetypeFromPrompt("生成一只凤凰").archetype, "avian");
   assert.equal(routeArchetypeFromPrompt("生成一只海豚").archetype, "aquatic");
   assert.equal(routeArchetypeFromPrompt("生成一个穿衣服的拟人小熊手办").archetype, "biped");
+
+  // Verify deterministic Action Rigging Self-QA Validator catches unbound parts, swapped L/R signs & cranial misbinds
+  const brokenSculta = `
+# @archetype biped
+# @joint hips 0 0 0.58
+# @joint chest 0 0 0.80
+# @joint head 0 0 1.15
+# @joint left_shoulder 0.28 0 0.90
+# @joint right_shoulder 0.28 0 0.90
+# @joint left_hip -0.15 0 0.50
+# @joint right_hip 0.15 0 0.50
+# @bind torso_core chest
+# @bind head_sphere head
+# @bind eye_left_gloss hips
+`;
+  const brokenRig = parseRigMetadata(brokenSculta, "broken-rig");
+  const brokenStdout = [
+    "  - torso_core: tris=500, bbox=[-0.2, -0.2, 0.5]..[0.2, 0.2, 1.0]",
+    "  - head_sphere: tris=500, bbox=[-0.2, -0.2, 1.0]..[0.2, 0.2, 1.4]",
+    "  - eye_left_gloss: tris=60, bbox=[-0.1, -0.25, 1.15]..[-0.04, -0.18, 1.22]",
+    "  - beret_hat: tris=200, bbox=[-0.18, -0.18, 1.38]..[0.18, 0.18, 1.56]",
+  ].join("\n");
+  const brokenRigQa = runRigQaValidation({
+    scultaSource: brokenSculta,
+    rig: brokenRig,
+    stdout: brokenStdout,
+    sceneBounds: { minX: -0.3, minY: -0.3, minZ: 0.0, maxX: 0.3, maxY: 0.3, maxZ: 1.56 },
+  });
+  assert.equal(brokenRigQa.ok, false, "Broken rig fixture must fail Rig Self-QA");
+  assert.ok(brokenRigQa.unboundParts.includes("beret_hat"), "Missing @bind beret_hat must be reported");
+  assert.ok(
+    brokenRigQa.autoFixHints.some((h) => h.includes("# @bind beret_hat head")),
+    "Auto-fix hint should suggest binding beret_hat to head",
+  );
+  assert.ok(
+    brokenRigQa.severeWarnings.some((w) => w.includes("left_shoulder") || w.includes("X 坐标")),
+    "Swapped left_shoulder positive X must be flagged",
+  );
+  assert.ok(
+    brokenRigQa.severeWarnings.some((w) => w.includes("eye_left_gloss") && w.includes("hips")),
+    "Cranial eye bound to hips must be flagged",
+  );
 
   // Verify LLM custom endpoint + official provider resolution directly
   const customRuntime = resolveLlmRuntime(config.llm);
@@ -189,6 +233,16 @@ async function main() {
     assert.equal(completed.status, "succeeded", `Job failed: ${completed.error}`);
     assert.equal(completed.telemetry?.watertight, true);
     assert.equal(completed.telemetry?.jointCount, 15);
+    assert.equal(completed.telemetry?.rigQa?.ok, true, "plush-doll template must pass Action Rigging Self-QA");
+    assert.ok((completed.telemetry?.rigQa?.score ?? 0) >= 95, "plush-doll Rig QA score should be >= 95");
+    assert.equal(completed.telemetry?.rigQa?.unboundCount, 0, "plush-doll template should have 0 unbound parts");
+
+    const rigArtifactRes = await fetch(`${baseUrl}/api/v1/jobs/${jobId}/artifacts/rig.json`, {
+      headers: { "X-API-Key": "sk_test_tenant_a" },
+    });
+    assert.equal(rigArtifactRes.status, 200);
+    const rigArtifactJson = await rigArtifactRes.json();
+    assert.equal(rigArtifactJson.rigQa?.ok, true, "rig.json must persist rigQa report");
 
     // 6. Verify all compiled artifacts are downloadable
     for (const file of ["model.glb", "preview.png", "blueprint.svg", "rig.json", "source.sculta"]) {
@@ -388,6 +442,7 @@ async function main() {
             "edit_fork_lineage_and_tenant_isolation_ok",
             "hitl_rig_rebind_persisted_ok",
             "hitl_plan_gate_nonblocking_queue_release_ok",
+            "rig_qa_validator_gate_and_rig_json_ok",
           ],
         },
         null,

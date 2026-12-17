@@ -8,6 +8,7 @@
 import { spawn } from "node:child_process";
 import fs from "node:fs";
 import path from "node:path";
+import { runRigQaValidation, type RigQaReport } from "./rigQaValidator.js";
 
 export interface WatertightPartReport {
   line: string;
@@ -45,6 +46,7 @@ export interface ScultaCompileResult {
     parts: WatertightPartReport[];
   };
   quality: ScultaQualityReport;
+  rigQa: RigQaReport;
   files: {
     sourceSculta: string;
     modelGlb: string;
@@ -69,6 +71,7 @@ export interface RigMetadata {
   };
   joints: Record<string, { sculta: [number, number, number]; three: [number, number, number] }>;
   partToJoint: Record<string, string>;
+  rigQa?: RigQaReport;
 }
 
 const specCache = new Map<string, string>();
@@ -368,8 +371,17 @@ export async function compileScultaInJobDir(options: {
   scultaBin: string;
   previewSize?: number;
   timeoutMs?: number;
+  skipRigQa?: boolean;
 }): Promise<ScultaCompileResult> {
-  const { jobDir, jobName, scultaSource, scultaBin, previewSize = 1024, timeoutMs = 45000 } = options;
+  const {
+    jobDir,
+    jobName,
+    scultaSource,
+    scultaBin,
+    previewSize = 1024,
+    timeoutMs = 45000,
+    skipRigQa = false,
+  } = options;
 
   fs.mkdirSync(jobDir, { recursive: true });
   const sourcePath = path.join(jobDir, "source.sculta");
@@ -408,6 +420,40 @@ export async function compileScultaInJobDir(options: {
   const bindCount = Object.keys(rigMeta.partToJoint).length;
   const quality = analyzeGeometryQuality(scultaSource, combined, watertight.checkedParts, jointCount, bindCount);
 
+  // Run deterministic Action Rigging Self-QA (validates joints, @bind coverage, L/R symmetry, bbox pivots & cranial cohesion)
+  const rigQa: RigQaReport = skipRigQa
+    ? {
+        ok: true,
+        score: 100,
+        archetype: rigMeta.archetype || "biped",
+        jointCount,
+        totalParts: watertight.checkedParts,
+        boundParts: bindCount,
+        unboundParts: [],
+        checks: [
+          {
+            id: "kitbash_addons",
+            label: "Kitbash 配件模式",
+            status: "pass",
+            detail: "配件合并至外部底模，跳过全角色骨架门禁",
+          },
+        ],
+        warnings: [],
+        severeWarnings: [],
+        autoFixHints: [],
+      }
+    : runRigQaValidation({
+        scultaSource,
+        rig: rigMeta,
+        stdout: proc.stdout,
+        sceneBounds: quality.bounds,
+      });
+
+  if (!skipRigQa) {
+    quality.warnings.push(...rigQa.warnings);
+    quality.severeWarnings.push(...rigQa.severeWarnings);
+  }
+
   const outputsReady =
     fs.existsSync(glbPath) &&
     fs.statSync(glbPath).size > 0 &&
@@ -419,6 +465,7 @@ export async function compileScultaInJobDir(options: {
   const ok = proc.code === 0 && watertight.allWatertight && outputsReady;
 
   rigMeta.watertight = ok;
+  rigMeta.rigQa = rigQa;
   fs.writeFileSync(rigPath, `${JSON.stringify(rigMeta, null, 2)}\n`, "utf8");
 
   return {
@@ -428,6 +475,7 @@ export async function compileScultaInJobDir(options: {
     jointCount,
     watertight,
     quality,
+    rigQa,
     files: {
       sourceSculta: sourcePath,
       modelGlb: glbPath,

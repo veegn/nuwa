@@ -1739,6 +1739,103 @@ code {
   border: 1px solid rgba(242, 204, 143, 0.5);
 }
 
+/* Action Rigging Self-QA Report Card in Right Inspector */
+.btn.btn-rig-qa {
+  background: rgba(129, 178, 154, 0.14);
+  border-color: rgba(129, 178, 154, 0.4);
+  color: #b7eed6;
+  font-weight: 600;
+}
+
+.btn.btn-rig-qa:hover:not(:disabled) {
+  background: rgba(129, 178, 154, 0.24);
+  border-color: var(--teal);
+}
+
+.rig-qa-card {
+  background: var(--bg-input);
+  border: 1px solid var(--border-subtle);
+  border-radius: 8px;
+  padding: 8px;
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+}
+
+.rig-qa-card.qa-pass {
+  border-color: rgba(129, 178, 154, 0.42);
+}
+
+.rig-qa-card.qa-fail {
+  border-color: rgba(255, 107, 107, 0.52);
+}
+
+.rig-qa-head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  font-size: 11px;
+}
+
+#rig-qa-score {
+  font-family: ui-monospace, SFMono-Regular, Menlo, monospace;
+  color: #9be8cd;
+}
+
+.rig-qa-card.qa-fail #rig-qa-score {
+  color: #ff9c9c;
+}
+
+.rig-qa-list {
+  list-style: none;
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+}
+
+.rig-qa-item {
+  font-size: 10.5px;
+  line-height: 1.35;
+  padding: 4px 6px;
+  border-radius: 6px;
+  background: rgba(255, 255, 255, 0.03);
+  border: 1px solid transparent;
+}
+
+.rig-qa-item.clickable {
+  cursor: pointer;
+}
+
+.rig-qa-item.clickable:hover {
+  border-color: var(--accent);
+  background: var(--accent-soft);
+}
+
+.rig-qa-item-title {
+  display: flex;
+  align-items: center;
+  gap: 5px;
+  font-weight: 600;
+}
+
+.rig-qa-item-detail {
+  color: var(--text-muted);
+  font-size: 10px;
+  margin-top: 1px;
+}
+
+.qa-dot-pass {
+  color: #81b29a;
+}
+
+.qa-dot-warn {
+  color: #f2cc8f;
+}
+
+.qa-dot-fail {
+  color: #ff7b7b;
+}
+
 /* Material Swatch Grid */
 .swatch-grid {
   display: grid;

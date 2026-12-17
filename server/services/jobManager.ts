@@ -104,6 +104,11 @@ export interface JobRecord {
     watertight: boolean;
     checkedParts: number;
     jointCount: number;
+    rigQa?: {
+      ok: boolean;
+      score: number;
+      unboundCount: number;
+    };
   };
   mediaReport?: Record<string, unknown> | null;
   artifacts: Record<string, string>;
@@ -899,6 +904,11 @@ export class SaasJobManager {
             watertight: result.compileResult.ok,
             checkedParts: result.compileResult.watertight.checkedParts,
             jointCount: result.compileResult.jointCount,
+            rigQa: {
+              ok: result.compileResult.rigQa.ok,
+              score: result.compileResult.rigQa.score,
+              unboundCount: result.compileResult.rigQa.unboundParts.length,
+            },
           };
         }
 
@@ -962,6 +972,11 @@ export class SaasJobManager {
           watertight: compile.ok,
           checkedParts: compile.watertight.checkedParts,
           jointCount: compile.jointCount,
+          rigQa: {
+            ok: compile.rigQa.ok,
+            score: compile.rigQa.score,
+            unboundCount: compile.rigQa.unboundParts.length,
+          },
         };
 
         if (compile.ok) {

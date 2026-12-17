@@ -528,6 +528,16 @@
             <button class="btn btn-wide" id="btn-skeleton" data-testid="toggle-skeleton">
               Skeleton X-Ray: OFF
             </button>
+            <button class="btn btn-wide btn-rig-qa" id="btn-rig-selfcheck" data-testid="btn-rig-selfcheck">
+              🩺 动作绑骨自检 (Rig Self-QA)
+            </button>
+            <div class="rig-qa-card hidden" id="rig-qa-report" data-testid="rig-qa-report">
+              <div class="rig-qa-head">
+                <span id="rig-qa-score">Rig QA --/100</span>
+                <button class="btn btn-mini hidden" id="btn-rig-ai-fix" type="button">✨ AI 修复</button>
+              </div>
+              <ul class="rig-qa-list" id="rig-qa-list"></ul>
+            </div>
           </section>
         </aside>
       </div>
