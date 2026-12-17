@@ -1,11 +1,13 @@
 import "./style.css";
 import * as THREE from "three";
 import { OrbitControls } from "three/examples/jsm/controls/OrbitControls.js";
+import { TransformControls } from "three/examples/jsm/controls/TransformControls.js";
 import { GLTFLoader } from "three/examples/jsm/loaders/GLTFLoader.js";
 import {
   buildAutoRig,
   type ActionName,
   type AutoRigInstance,
+  type JointName,
   type ModelArchetype,
   type ModelRigConfig,
 } from "./rig/autoRig";
@@ -44,17 +46,51 @@ interface JobStreamDto {
   parts?: string[];
 }
 
+interface HitlCheckpointDto {
+  kind: "plan_confirm" | "visual_qa";
+  title: string;
+  message: string;
+  createdAt: string;
+  plan?: {
+    archetype: ModelArchetype;
+    templateLabel: string;
+    checklist: string[];
+    prompt: string;
+    candidates: CcReferenceDto[];
+    selectedReferenceId: string | null;
+    remixMode: "rebuild" | "kitbash";
+  };
+  visualQa?: {
+    iteration: number;
+    previewUrl: string;
+    modelUrl: string;
+    rigUrl?: string;
+    checkedParts: number;
+    jointCount: number;
+    warnings: string[];
+  };
+}
+
+interface AddonsTransformDto {
+  position: [number, number, number];
+  rotation: [number, number, number];
+  scale: [number, number, number];
+}
+
 interface SaasJobDto {
   id: string;
   name: string;
   mode: string;
-  status: "queued" | "running" | "succeeded" | "failed";
+  status: "queued" | "running" | "waiting_for_input" | "succeeded" | "failed";
   videoStatus?: string;
   preset?: string;
   parentJobId?: string;
   rootJobId?: string;
   version?: number;
   editInstruction?: string;
+  interactive?: boolean;
+  checkpoint?: HitlCheckpointDto | null;
+  addonsTransform?: AddonsTransformDto;
   createdAt: string;
   summary?: string;
   error?: string;
@@ -481,11 +517,32 @@ async function initStudio() {
   const inspectorEmptyHint = document.getElementById("inspector-empty-hint") as HTMLElement;
   const inspectorPartCard = document.getElementById("inspector-part-card") as HTMLElement;
   const propPartName = document.getElementById("prop-part-name") as HTMLElement;
-  const propPartJoint = document.getElementById("prop-part-joint") as HTMLElement;
+  const selectPartJoint = document.getElementById("select-part-joint") as HTMLSelectElement;
+  const propRebindStatus = document.getElementById("prop-rebind-status") as HTMLElement;
   const propPartTris = document.getElementById("prop-part-tris") as HTMLElement;
   const partFocusBtn = document.getElementById("btn-part-focus") as HTMLButtonElement;
   const partVisibilityBtn = document.getElementById("btn-part-visibility") as HTMLButtonElement;
   const partAiEditBtn = document.getElementById("btn-part-ai-edit") as HTMLButtonElement;
+  const hitlModeChk = document.getElementById("chk-hitl-mode") as HTMLInputElement;
+  const kitbashAlignBar = document.getElementById("kitbash-align-bar") as HTMLElement;
+  const alignResetBtn = document.getElementById("btn-align-reset") as HTMLButtonElement;
+  const alignApplyBtn = document.getElementById("btn-align-apply") as HTMLButtonElement;
+  const alignExitBtn = document.getElementById("btn-align-exit") as HTMLButtonElement;
+  const hitlGateCard = document.getElementById("hitl-gate-card") as HTMLElement;
+  const hitlGateTitle = document.getElementById("hitl-gate-title") as HTMLElement;
+  const hitlCancelBtn = document.getElementById("btn-hitl-cancel") as HTMLButtonElement;
+  const hitlPlanView = document.getElementById("hitl-plan-view") as HTMLElement;
+  const hitlPlanPrompt = document.getElementById("hitl-plan-prompt") as HTMLTextAreaElement;
+  const hitlPlanRemixMode = document.getElementById("hitl-plan-remix-mode") as HTMLSelectElement;
+  const hitlPlanCandidates = document.getElementById("hitl-plan-candidates") as HTMLElement;
+  const hitlConfirmPlanBtn = document.getElementById("btn-hitl-confirm-plan") as HTMLButtonElement;
+  const hitlVisualView = document.getElementById("hitl-visual-view") as HTMLElement;
+  const hitlVisualThumbLink = document.getElementById("hitl-visual-thumb-link") as HTMLAnchorElement;
+  const hitlVisualThumb = document.getElementById("hitl-visual-thumb") as HTMLImageElement;
+  const hitlVisualStats = document.getElementById("hitl-visual-stats") as HTMLElement;
+  const hitlVisualFeedback = document.getElementById("hitl-visual-feedback") as HTMLTextAreaElement;
+  const hitlApproveVisualBtn = document.getElementById("btn-hitl-approve-visual") as HTMLButtonElement;
+  const hitlRefineVisualBtn = document.getElementById("btn-hitl-refine-visual") as HTMLButtonElement;
   const shadeSolidBtn = document.getElementById("btn-shade-solid") as HTMLButtonElement;
   const shadeWireBtn = document.getElementById("btn-shade-wire") as HTMLButtonElement;
   const toggleGridBtn = document.getElementById("btn-toggle-grid") as HTMLButtonElement;
@@ -560,7 +617,11 @@ async function initStudio() {
     inspectorPartCard.classList.remove("hidden");
     inspectorSelBadge.textContent = entry.jointName;
     propPartName.textContent = entry.name;
-    propPartJoint.textContent = entry.jointName;
+    propRebindStatus.classList.add("hidden");
+    const jointList = autoRig?.activeJointNames ?? (["hips", "chest", "head"] as JointName[]);
+    selectPartJoint.innerHTML = jointList
+      .map((j) => `<option value="${j}" ${j === entry.jointName ? "selected" : ""}>${j}</option>`)
+      .join("");
     propPartTris.textContent = `${entry.triangles.toLocaleString()} tris`;
     partVisibilityBtn.textContent = entry.mesh.visible ? "隐藏部件" : "显示部件";
   };
@@ -890,6 +951,17 @@ async function initStudio() {
       artifactLinks.appendChild(a);
     }
 
+    if (job.status === "succeeded" && job.artifacts["ref.glb"] && job.artifacts["addons.glb"]) {
+      const alignBtn = document.createElement("button");
+      alignBtn.type = "button";
+      alignBtn.dataset.testid = "btn-open-kitbash-align";
+      alignBtn.textContent = "📐 配件对齐 (Kitbash)";
+      alignBtn.addEventListener("click", () => {
+        void enterKitbashAlignMode(job);
+      });
+      artifactLinks.appendChild(alignBtn);
+    }
+
     if (job.status === "succeeded" && !job.artifacts["video.mp4"]) {
       const renderBtn = document.createElement("button");
       renderBtn.type = "button";
@@ -943,7 +1015,15 @@ async function initStudio() {
   };
 
   const loadJobIntoViewport = async (job: SaasJobDto, animateBuildUp = false) => {
+    if (job.status === "waiting_for_input" && job.checkpoint) {
+      statusBox.classList.remove("hidden");
+      statusText.textContent = job.checkpoint.message;
+      renderHitlCheckpoint(job);
+      watchJobEvents(job.id);
+      return;
+    }
     if (job.status !== "succeeded" || !job.artifacts["model.glb"]) return;
+    exitKitbashAlignMode();
     activeLoadedJob = job;
     const modelUrl = withApiKeyQuery(job.artifacts["model.glb"]);
     const rigUrl = job.artifacts["rig.json"] ? withApiKeyQuery(job.artifacts["rig.json"]) : undefined;
@@ -1100,7 +1180,24 @@ async function initStudio() {
           processMilestone(payload.event, job);
         }
 
+        if (job.status === "waiting_for_input" && job.checkpoint) {
+          stopLiveTimer();
+          liveTurntableActive = false;
+          liveDot.className = "live-dot";
+          liveStageTitle.textContent = job.checkpoint.title;
+          renderHitlCheckpoint(job);
+          void refreshJobs();
+          return;
+        }
+
+        if (job.status === "running" || job.status === "queued") {
+          if (activeHitlJob?.id === job.id) {
+            hideHitlCheckpoint();
+          }
+        }
+
         if (job.status === "succeeded") {
+          hideHitlCheckpoint();
           stopLiveTimer();
           setLiveStep("done");
           liveDot.className = "live-dot done";
@@ -1120,6 +1217,7 @@ async function initStudio() {
             es.close();
           }
         } else if (job.status === "failed") {
+          hideHitlCheckpoint();
           stopLiveTimer();
           liveDot.className = "live-dot error";
           liveStageTitle.textContent = `建模失败：${job.error || "Unknown error"}`;
@@ -1342,6 +1440,7 @@ async function initStudio() {
         return;
       }
       payload.prompt = promptInput.value.trim();
+      payload.interactive = hitlModeChk.checked;
       payload.remixMode = remixModeSelect.value === "kitbash" ? "kitbash" : "rebuild";
       if (selectedReference) {
         payload.referenceAsset = selectedReference;
@@ -1409,6 +1508,7 @@ async function initStudio() {
         headers: getApiHeaders(),
         body: JSON.stringify({
           instruction,
+          interactive: hitlModeChk.checked,
           preset: currentPreset,
         }),
       });
@@ -1481,8 +1581,16 @@ async function initStudio() {
   const routeSelectedPartToAiEdit = () => {
     const entry = selectedMesh ? sceneParts.find((p) => p.mesh === selectedMesh) : null;
     if (!entry) return;
-    activateRailPanel("create", true);
     const prefix = `针对部件 ${entry.name}：`;
+    // If HITL Visual QA gate is currently open, inject directly into the Visual QA feedback box!
+    if (!hitlGateCard.classList.contains("hidden") && !hitlVisualView.classList.contains("hidden")) {
+      if (!hitlVisualFeedback.value.includes(entry.name)) {
+        hitlVisualFeedback.value = `${prefix}${hitlVisualFeedback.value}`.trim();
+      }
+      hitlVisualFeedback.focus();
+      return;
+    }
+    activateRailPanel("create", true);
     if (!editFollowupBox.classList.contains("hidden")) {
       if (!editInstructionInput.value.includes(entry.name)) {
         editInstructionInput.value = `${prefix}${editInstructionInput.value}`.trim();
@@ -1496,6 +1604,354 @@ async function initStudio() {
       promptInput.focus();
     }
   };
+
+  // ---- HITL Checkpoint 4: Live Inspector Rig Rebind + Server Persistence ----
+  selectPartJoint.addEventListener("change", async () => {
+    if (!selectedMesh || !autoRig) return;
+    const entry = sceneParts.find((p) => p.mesh === selectedMesh);
+    if (!entry) return;
+    const targetJoint = selectPartJoint.value as JointName;
+    const ok = autoRig.rebindPart(selectedMesh, targetJoint);
+    if (!ok) return;
+    entry.jointName = targetJoint;
+    inspectorSelBadge.textContent = targetJoint;
+    renderOutliner();
+
+    if (activeLoadedJob && saasApiAvailable) {
+      propRebindStatus.classList.remove("hidden");
+      propRebindStatus.textContent = "正在同步 rig.json...";
+      try {
+        const res = await fetch(`/api/v1/jobs/${activeLoadedJob.id}/rig-rebind`, {
+          method: "POST",
+          headers: getApiHeaders(),
+          body: JSON.stringify({ partName: entry.name, joint: targetJoint }),
+        });
+        propRebindStatus.textContent = res.ok ? `✓ 已永久绑定至 ${targetJoint}` : "仅本地预览生效";
+      } catch {
+        propRebindStatus.textContent = "仅本地预览生效";
+      }
+    } else {
+      propRebindStatus.classList.remove("hidden");
+      propRebindStatus.textContent = `✓ 已实时重绑至 ${targetJoint}`;
+    }
+  });
+
+  // ---- HITL Checkpoint 3: Kitbash TransformControls Interactive Alignment ----
+  let kitbashAlignJob: SaasJobDto | null = null;
+  let kitbashAlignContainer: THREE.Group | null = null;
+  let kitbashAddonsGroup: THREE.Group | null = null;
+  let transformControls: TransformControls | null = null;
+
+  const setTransformMode = (mode: "translate" | "rotate" | "scale") => {
+    if (!transformControls) return;
+    transformControls.setMode(mode);
+    document.querySelectorAll<HTMLButtonElement>("[data-gizmo-mode]").forEach((b) => {
+      b.classList.toggle("active", b.dataset.gizmoMode === mode);
+    });
+  };
+
+  const exitKitbashAlignMode = () => {
+    if (transformControls) {
+      transformControls.detach();
+      scene.remove(transformControls.getHelper());
+      transformControls.dispose();
+      transformControls = null;
+    }
+    if (kitbashAlignContainer) {
+      scene.remove(kitbashAlignContainer);
+      kitbashAlignContainer = null;
+    }
+    kitbashAddonsGroup = null;
+    kitbashAlignJob = null;
+    kitbashAlignBar.classList.add("hidden");
+    if (autoRig) autoRig.root.visible = true;
+    controls.enabled = true;
+  };
+
+  const enterKitbashAlignMode = async (job: SaasJobDto) => {
+    if (!job.artifacts["ref.glb"] || !job.artifacts["addons.glb"]) return;
+    exitKitbashAlignMode();
+    kitbashAlignJob = job;
+    statusText.textContent = "正在进入 Kitbash 配件对齐模式...";
+
+    try {
+      const [refGltf, addonsGltf] = await Promise.all([
+        loader.loadAsync(withApiKeyQuery(job.artifacts["ref.glb"])),
+        loader.loadAsync(withApiKeyQuery(job.artifacts["addons.glb"])),
+      ]);
+
+      if (autoRig) autoRig.root.visible = false;
+      clearSelectionHighlight();
+      selectedMesh = null;
+      syncInspectorSelectionUi();
+
+      const container = new THREE.Group();
+      container.name = "kitbash_align_container";
+
+      // Normalize ref.glb identically to glbKitbasher (targetMaxDim = 1.0, centered X/Z, floor Y=0)
+      refGltf.scene.updateMatrixWorld(true);
+      const refBox = new THREE.Box3().setFromObject(refGltf.scene);
+      const refSize = new THREE.Vector3();
+      const refCenter = new THREE.Vector3();
+      refBox.getSize(refSize);
+      refBox.getCenter(refCenter);
+      const maxDim = Math.max(refSize.x, refSize.y, refSize.z, 0.001);
+      const scale = 1.0 / maxDim;
+      const baseWrapper = new THREE.Group();
+      baseWrapper.scale.set(scale, scale, scale);
+      baseWrapper.position.set(-refCenter.x * scale, -refBox.min.y * scale, -refCenter.z * scale);
+      baseWrapper.add(refGltf.scene);
+      container.add(baseWrapper);
+
+      const addonsWrapper = new THREE.Group();
+      addonsWrapper.name = "kitbash_addons_gizmo_target";
+      addonsWrapper.add(addonsGltf.scene);
+      if (job.addonsTransform) {
+        addonsWrapper.position.set(...job.addonsTransform.position);
+        addonsWrapper.rotation.set(...job.addonsTransform.rotation);
+        addonsWrapper.scale.set(...job.addonsTransform.scale);
+      }
+      container.add(addonsWrapper);
+
+      scene.add(container);
+      kitbashAlignContainer = container;
+      kitbashAddonsGroup = addonsWrapper;
+
+      const tc = new TransformControls(camera, canvas);
+      tc.addEventListener("dragging-changed", (ev) => {
+        controls.enabled = !ev.value;
+      });
+      tc.attach(addonsWrapper);
+      scene.add(tc.getHelper());
+      transformControls = tc;
+
+      setTransformMode("translate");
+      kitbashAlignBar.classList.remove("hidden");
+      statusText.textContent = "拖拽三轴手柄对齐配件（W 移动 / E 旋转 / R 缩放），满意后点击「✓ 应用合并 GLB」";
+    } catch (err) {
+      statusText.textContent = `无法进入对齐模式: ${String(err)}`;
+      exitKitbashAlignMode();
+    }
+  };
+
+  document.querySelectorAll<HTMLButtonElement>("[data-gizmo-mode]").forEach((btn) => {
+    btn.addEventListener("click", () => {
+      const m = btn.dataset.gizmoMode as "translate" | "rotate" | "scale";
+      if (m) setTransformMode(m);
+    });
+  });
+
+  alignResetBtn.addEventListener("click", () => {
+    if (!kitbashAddonsGroup) return;
+    kitbashAddonsGroup.position.set(0, 0, 0);
+    kitbashAddonsGroup.rotation.set(0, 0, 0);
+    kitbashAddonsGroup.scale.set(1, 1, 1);
+  });
+
+  alignExitBtn.addEventListener("click", () => {
+    exitKitbashAlignMode();
+  });
+
+  alignApplyBtn.addEventListener("click", async () => {
+    if (!kitbashAlignJob || !kitbashAddonsGroup) return;
+    alignApplyBtn.disabled = true;
+    alignApplyBtn.textContent = "合并中...";
+    const targetJob = kitbashAlignJob;
+    const payload = {
+      position: [
+        Number(kitbashAddonsGroup.position.x.toFixed(4)),
+        Number(kitbashAddonsGroup.position.y.toFixed(4)),
+        Number(kitbashAddonsGroup.position.z.toFixed(4)),
+      ],
+      rotation: [
+        Number(kitbashAddonsGroup.rotation.x.toFixed(4)),
+        Number(kitbashAddonsGroup.rotation.y.toFixed(4)),
+        Number(kitbashAddonsGroup.rotation.z.toFixed(4)),
+      ],
+      scale: [
+        Number(kitbashAddonsGroup.scale.x.toFixed(4)),
+        Number(kitbashAddonsGroup.scale.y.toFixed(4)),
+        Number(kitbashAddonsGroup.scale.z.toFixed(4)),
+      ],
+    };
+
+    try {
+      const res = await fetch(`/api/v1/jobs/${targetJob.id}/kitbash-align`, {
+        method: "POST",
+        headers: getApiHeaders(),
+        body: JSON.stringify(payload),
+      });
+      const data = (await res.json()) as { ok?: boolean; modelUrl?: string; job?: SaasJobDto; error?: string };
+      if (!res.ok || !data.job) {
+        statusText.textContent = `对齐合并失败: ${data.error || res.statusText}`;
+        return;
+      }
+      exitKitbashAlignMode();
+      activeLoadedJob = data.job;
+      const url = withApiKeyQuery(data.modelUrl || data.job.artifacts["model.glb"]);
+      const rigUrl = data.job.artifacts["rig.json"] ? withApiKeyQuery(data.job.artifacts["rig.json"]) : undefined;
+      await loadAsset(url, rigUrl, { animateBuildUp: false });
+      statusText.textContent = `✓ 已按人工对齐坐标重新合并 ${data.job.name} 的 GLB`;
+      void refreshJobs();
+    } catch (err) {
+      statusText.textContent = `网络错误: ${String(err)}`;
+    } finally {
+      alignApplyBtn.disabled = false;
+      alignApplyBtn.textContent = "✓ 应用合并 GLB";
+    }
+  });
+
+  // ---- HITL Checkpoints 1 & 2: Plan/Reference Confirmation & v1 Visual QA Gate ----
+  let activeHitlJob: SaasJobDto | null = null;
+  let hitlSelectedArchetype: ModelArchetype = "biped";
+  let hitlSelectedCandidate: CcReferenceDto | null = null;
+
+  const hideHitlCheckpoint = () => {
+    activeHitlJob = null;
+    hitlGateCard.classList.add("hidden");
+    hitlPlanView.classList.add("hidden");
+    hitlVisualView.classList.add("hidden");
+  };
+
+  const renderHitlCheckpoint = (job: SaasJobDto) => {
+    if (!job.checkpoint) return;
+    activeHitlJob = job;
+    // Temporarily hide live-process-panel while HITL gate occupies the bottom viewport slot (zero overlap!)
+    livePanel.classList.add("hidden");
+    hitlGateCard.classList.remove("hidden");
+    hitlGateTitle.textContent = job.checkpoint.title;
+
+    if (job.checkpoint.kind === "plan_confirm" && job.checkpoint.plan) {
+      const plan = job.checkpoint.plan;
+      hitlPlanView.classList.remove("hidden");
+      hitlVisualView.classList.add("hidden");
+      hitlSelectedArchetype = plan.archetype;
+      hitlPlanPrompt.value = plan.prompt;
+      hitlPlanRemixMode.value = plan.remixMode || "rebuild";
+
+      document.querySelectorAll<HTMLButtonElement>("[data-hitl-arch]").forEach((b) => {
+        b.classList.toggle("active", b.dataset.hitlArch === hitlSelectedArchetype);
+      });
+
+      hitlSelectedCandidate =
+        plan.candidates.find((c) => c.id === plan.selectedReferenceId) ?? null;
+
+      const renderCandGrid = () => {
+        hitlPlanCandidates.innerHTML = "";
+        const noneCard = document.createElement("button");
+        noneCard.type = "button";
+        noneCard.className = `hitl-cand-card${hitlSelectedCandidate === null ? " selected" : ""}`;
+        noneCard.innerHTML = `<div class="hitl-cand-none">✨ 纯 AI 原创</div><div class="hitl-cand-meta">不使用外部参考</div>`;
+        noneCard.addEventListener("click", () => {
+          hitlSelectedCandidate = null;
+          renderCandGrid();
+        });
+        hitlPlanCandidates.appendChild(noneCard);
+
+        for (const cand of plan.candidates.slice(0, 5)) {
+          const card = document.createElement("button");
+          card.type = "button";
+          card.className = `hitl-cand-card${hitlSelectedCandidate?.id === cand.id ? " selected" : ""}`;
+          card.innerHTML = `
+            <img src="${cand.thumbnailUrl}" alt="${cand.title}" />
+            <div class="hitl-cand-meta">${cand.license} · ${cand.title}</div>
+          `;
+          card.addEventListener("click", () => {
+            hitlSelectedCandidate = cand;
+            if (cand.supportsKitbash) hitlPlanRemixMode.value = "kitbash";
+            renderCandGrid();
+          });
+          hitlPlanCandidates.appendChild(card);
+        }
+      };
+      renderCandGrid();
+    } else if (job.checkpoint.kind === "visual_qa" && job.checkpoint.visualQa) {
+      const vq = job.checkpoint.visualQa;
+      hitlPlanView.classList.add("hidden");
+      hitlVisualView.classList.remove("hidden");
+      const thumbUrl = withApiKeyQuery(vq.previewUrl);
+      hitlVisualThumb.src = thumbUrl;
+      hitlVisualThumbLink.href = thumbUrl;
+      hitlVisualStats.textContent = `WT=ok · ${vq.checkedParts} 部件 · ${vq.jointCount} 关节`;
+      hitlVisualFeedback.value = "";
+      // Ensure v1 3D model is interactively loaded on the stage for human inspection!
+      if (vq.modelUrl) {
+        void loadAsset(
+          withApiKeyQuery(vq.modelUrl),
+          vq.rigUrl ? withApiKeyQuery(vq.rigUrl) : undefined,
+          { animateBuildUp: false },
+        );
+      }
+    }
+  };
+
+  document.querySelectorAll<HTMLButtonElement>("[data-hitl-arch]").forEach((btn) => {
+    btn.addEventListener("click", () => {
+      const a = btn.dataset.hitlArch as ModelArchetype;
+      if (!a) return;
+      hitlSelectedArchetype = a;
+      document.querySelectorAll<HTMLButtonElement>("[data-hitl-arch]").forEach((b) => {
+        b.classList.toggle("active", b.dataset.hitlArch === a);
+      });
+    });
+  });
+
+  const submitHitlResume = async (payload: Record<string, unknown>) => {
+    if (!activeHitlJob) return;
+    const jobId = activeHitlJob.id;
+    const jobName = activeHitlJob.name;
+    try {
+      const res = await fetch(`/api/v1/jobs/${jobId}/resume`, {
+        method: "POST",
+        headers: getApiHeaders(),
+        body: JSON.stringify(payload),
+      });
+      const data = (await res.json()) as { job?: SaasJobDto; error?: string };
+      if (!res.ok || !data.job) {
+        statusText.textContent = `恢复任务失败: ${data.error || res.statusText}`;
+        return;
+      }
+      hideHitlCheckpoint();
+      if (data.job.status === "succeeded") {
+        void loadJobIntoViewport(data.job, false);
+        void refreshJobs();
+      } else if (data.job.status === "queued" || data.job.status === "running") {
+        watchJobEvents(jobId, jobName, "prompt");
+      } else {
+        void refreshJobs();
+      }
+    } catch (err) {
+      statusText.textContent = `网络错误: ${String(err)}`;
+    }
+  };
+
+  hitlConfirmPlanBtn.addEventListener("click", () => {
+    void submitHitlResume({
+      action: "confirm_plan",
+      archetype: hitlSelectedArchetype,
+      promptOverride: hitlPlanPrompt.value.trim(),
+      referenceAsset: hitlSelectedCandidate,
+      remixMode: hitlPlanRemixMode.value === "kitbash" ? "kitbash" : "rebuild",
+    });
+  });
+
+  hitlApproveVisualBtn.addEventListener("click", () => {
+    void submitHitlResume({ action: "approve_visual" });
+  });
+
+  hitlRefineVisualBtn.addEventListener("click", () => {
+    const fb = hitlVisualFeedback.value.trim();
+    if (!fb) {
+      hitlVisualFeedback.focus();
+      statusText.textContent = "请输入需要精修的具体意见，或点击「满意，直接交付」。";
+      return;
+    }
+    void submitHitlResume({ action: "refine_visual", feedback: fb });
+  });
+
+  hitlCancelBtn.addEventListener("click", () => {
+    void submitHitlResume({ action: "cancel" });
+  });
 
   selAiEditBtn.addEventListener("click", routeSelectedPartToAiEdit);
   partAiEditBtn.addEventListener("click", routeSelectedPartToAiEdit);
@@ -1608,6 +2064,14 @@ async function initStudio() {
     const tag = (ev.target as HTMLElement | null)?.tagName;
     if (tag === "INPUT" || tag === "TEXTAREA" || tag === "SELECT") return;
     if (ev.metaKey || ev.ctrlKey || ev.altKey) return;
+
+    if (kitbashAlignJob) {
+      if (ev.key === "w" || ev.key === "W") setTransformMode("translate");
+      else if (ev.key === "e" || ev.key === "E") setTransformMode("rotate");
+      else if (ev.key === "r" || ev.key === "R") setTransformMode("scale");
+      else if (ev.key === "Escape") exitKitbashAlignMode();
+      return;
+    }
 
     if (ev.key === "1") setCameraView("front");
     else if (ev.key === "3") setCameraView("side");

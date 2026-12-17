@@ -1453,6 +1453,270 @@ code {
   gap: 6px;
 }
 
+.prop-select {
+  background: var(--bg-panel-elevated);
+  border: 1px solid rgba(129, 178, 154, 0.4);
+  border-radius: 6px;
+  color: var(--text-main);
+  font-family: ui-monospace, SFMono-Regular, Menlo, monospace;
+  font-size: 10.5px;
+  padding: 3px 6px;
+  max-width: 140px;
+}
+
+.prop-select:focus {
+  outline: none;
+  border-color: var(--accent);
+}
+
+.prop-rebind-status {
+  font-size: 10px;
+  color: #9be8cd;
+  text-align: right;
+}
+
+/* HITL Toggle Row in Create Panel */
+.hitl-toggle-row {
+  display: flex;
+  align-items: center;
+  gap: 7px;
+  padding: 6px 8px;
+  border-radius: 7px;
+  background: rgba(242, 204, 143, 0.08);
+  border: 1px solid rgba(242, 204, 143, 0.24);
+  font-size: 11px;
+  color: #f6d598;
+  cursor: pointer;
+}
+
+.hitl-toggle-row input {
+  width: auto;
+  accent-color: var(--accent);
+}
+
+/* Kitbash TransformControls Alignment Bar */
+.kitbash-align-bar {
+  position: absolute;
+  top: 12px;
+  left: 50%;
+  transform: translateX(-50%);
+  display: flex;
+  align-items: center;
+  gap: 7px;
+  padding: 6px 10px;
+  border-radius: 10px;
+  background: rgba(20, 23, 33, 0.92);
+  backdrop-filter: blur(14px);
+  border: 1px solid rgba(242, 204, 143, 0.45);
+  box-shadow: 0 12px 30px rgba(0, 0, 0, 0.3);
+  z-index: 18;
+  white-space: nowrap;
+}
+
+.align-tag {
+  font-size: 11px;
+  font-weight: 700;
+  color: var(--amber);
+}
+
+/* HITL Human-in-the-Loop Interactive Checkpoint Card (anchored cleanly at bottom above dock) */
+.hitl-gate-card {
+  position: absolute;
+  bottom: 72px;
+  left: 50%;
+  transform: translateX(-50%);
+  width: min(520px, calc(100% - 28px));
+  max-height: min(360px, calc(100% - 128px));
+  overflow-y: auto;
+  background: rgba(20, 23, 34, 0.94);
+  backdrop-filter: blur(18px);
+  border: 1px solid rgba(242, 204, 143, 0.55);
+  border-radius: 14px;
+  padding: 11px 13px;
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+  z-index: 19;
+  box-shadow: 0 20px 50px rgba(8, 10, 18, 0.46);
+}
+
+.hitl-header {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+}
+
+.hitl-title-row {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+}
+
+.hitl-badge {
+  font-size: 9.5px;
+  font-weight: 700;
+  color: #161822;
+  background: var(--amber);
+  padding: 2px 7px;
+  border-radius: 999px;
+  letter-spacing: 0.04em;
+}
+
+.hitl-title-row strong {
+  font-size: 12.5px;
+  font-weight: 700;
+}
+
+.hitl-body {
+  display: flex;
+  flex-direction: column;
+  gap: 9px;
+}
+
+.hitl-field {
+  display: flex;
+  flex-direction: column;
+  gap: 5px;
+}
+
+.hitl-field label {
+  font-size: 11px;
+  font-weight: 600;
+  color: var(--text-muted);
+}
+
+.hitl-archetype-row {
+  display: grid;
+  grid-template-columns: repeat(4, 1fr);
+  gap: 5px;
+}
+
+.hitl-body textarea {
+  width: 100%;
+  background: var(--bg-input);
+  border: 1px solid var(--border-subtle);
+  border-radius: 7px;
+  color: var(--text-main);
+  padding: 6px 8px;
+  font-size: 11.5px;
+  font-family: inherit;
+  resize: vertical;
+}
+
+.hitl-body textarea:focus {
+  outline: none;
+  border-color: var(--accent);
+}
+
+.hitl-select {
+  background: var(--bg-input);
+  border: 1px solid var(--border-subtle);
+  border-radius: 6px;
+  color: var(--text-main);
+  font-size: 10.5px;
+  padding: 3px 6px;
+}
+
+.hitl-candidates {
+  display: flex;
+  gap: 7px;
+  overflow-x: auto;
+  padding-bottom: 2px;
+}
+
+.hitl-cand-card {
+  flex: 0 0 118px;
+  display: flex;
+  flex-direction: column;
+  border: 1px solid var(--border-subtle);
+  background: var(--bg-input);
+  border-radius: 8px;
+  overflow: hidden;
+  cursor: pointer;
+  padding: 0;
+  color: var(--text-main);
+  text-align: left;
+}
+
+.hitl-cand-card.selected {
+  border-color: var(--amber);
+  background: rgba(242, 204, 143, 0.14);
+}
+
+.hitl-cand-card img {
+  width: 100%;
+  height: 52px;
+  object-fit: cover;
+  display: block;
+}
+
+.hitl-cand-none {
+  height: 52px;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  font-size: 11px;
+  font-weight: 600;
+  color: var(--teal);
+  background: rgba(129, 178, 154, 0.1);
+}
+
+.hitl-cand-meta {
+  padding: 4px 6px;
+  font-size: 10px;
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+
+.hitl-visual-top {
+  display: flex;
+  gap: 10px;
+  align-items: center;
+}
+
+.hitl-visual-top img {
+  width: 96px;
+  height: 96px;
+  border-radius: 8px;
+  object-fit: cover;
+  border: 1px solid var(--border-strong);
+  background: #141722;
+  display: block;
+}
+
+.hitl-visual-meta {
+  flex: 1;
+  display: flex;
+  flex-direction: column;
+  gap: 5px;
+  font-size: 11px;
+}
+
+#hitl-visual-stats {
+  font-family: ui-monospace, SFMono-Regular, Menlo, monospace;
+  color: #9be8cd;
+  font-weight: 600;
+}
+
+.hitl-visual-tip {
+  color: var(--text-muted);
+  line-height: 1.4;
+}
+
+.hitl-actions {
+  display: flex;
+  gap: 8px;
+  justify-content: flex-end;
+}
+
+.badge-waiting_for_input {
+  background: rgba(242, 204, 143, 0.26);
+  color: #ffe2a8;
+  border: 1px solid rgba(242, 204, 143, 0.5);
+}
+
 /* Material Swatch Grid */
 .swatch-grid {
   display: grid;

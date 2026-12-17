@@ -286,6 +286,7 @@ export function createSaasServer(config: SaasConfig = loadConfig()) {
           const preset = typeof body.preset === "string" ? body.preset.trim() : "plush";
           const webhookUrl = typeof body.webhookUrl === "string" ? body.webhookUrl.trim() : undefined;
           const autoSearchReference = body.autoSearchReference === true;
+          const interactive = body.interactive === true;
           const remixMode: RemixMode = body.remixMode === "kitbash" ? "kitbash" : "rebuild";
 
           let referenceAsset: CcReferenceAsset | undefined;
@@ -376,6 +377,7 @@ export function createSaasServer(config: SaasConfig = loadConfig()) {
             scultaSource,
             templateId,
             prompt,
+            interactive,
             referenceAsset,
             autoSearchReference,
             remixMode,
@@ -465,6 +467,7 @@ export function createSaasServer(config: SaasConfig = loadConfig()) {
             const name = typeof body.name === "string" ? body.name.trim() : undefined;
             const preset = typeof body.preset === "string" ? body.preset.trim() : undefined;
             const webhookUrl = typeof body.webhookUrl === "string" ? body.webhookUrl.trim() : undefined;
+            const interactive = body.interactive === true;
 
             if (!instruction) {
               sendJson(res, 400, { error: "Provide a non-empty `instruction` (or `prompt`) describing the edit." });
@@ -482,6 +485,7 @@ export function createSaasServer(config: SaasConfig = loadConfig()) {
               tenantId,
               parentJobId: jobId,
               instruction,
+              interactive,
               name,
               preset,
               webhookUrl,
@@ -496,6 +500,169 @@ export function createSaasServer(config: SaasConfig = loadConfig()) {
               eventsUrl: `/api/v1/jobs/${result.job.id}/events`,
               statusUrl: `/api/v1/jobs/${result.job.id}`,
             });
+            return;
+          } catch (err) {
+            sendJson(res, 400, { error: err instanceof Error ? err.message : String(err) });
+            return;
+          }
+        }
+
+        // POST /api/v1/jobs/:jobId/resume -> resume HITL job paused in `waiting_for_input`
+        if (req.method === "POST" && subPath === "resume") {
+          try {
+            const body = await readJsonBody(req, config.maxRequestBodyBytes);
+            const action = body.action;
+            if (
+              action !== "confirm_plan" &&
+              action !== "approve_visual" &&
+              action !== "refine_visual" &&
+              action !== "cancel"
+            ) {
+              sendJson(res, 400, {
+                error: "Invalid `action`. Expected one of: confirm_plan, approve_visual, refine_visual, cancel.",
+              });
+              return;
+            }
+
+            const archetypeRaw = typeof body.archetype === "string" ? body.archetype : undefined;
+            const archetype =
+              archetypeRaw === "biped" ||
+              archetypeRaw === "quadruped" ||
+              archetypeRaw === "avian" ||
+              archetypeRaw === "aquatic"
+                ? archetypeRaw
+                : undefined;
+
+            const promptOverride = typeof body.promptOverride === "string" ? body.promptOverride.trim() : undefined;
+            const feedback = typeof body.feedback === "string" ? body.feedback.trim() : undefined;
+            const remixMode: RemixMode | undefined =
+              body.remixMode === "kitbash" ? "kitbash" : body.remixMode === "rebuild" ? "rebuild" : undefined;
+
+            let referenceAsset: CcReferenceAsset | null | undefined = undefined;
+            if (body.referenceAsset === null) {
+              referenceAsset = null;
+            } else if (body.referenceAsset && typeof body.referenceAsset === "object") {
+              const raw = body.referenceAsset as Record<string, unknown>;
+              const license = classifyAllowedCcLicense(
+                typeof raw.licenseLabel === "string"
+                  ? raw.licenseLabel
+                  : typeof raw.license === "string"
+                    ? raw.license
+                    : undefined,
+              );
+              if (!license) {
+                sendJson(res, 400, {
+                  error: "Reference asset license not permitted. Only CC0 and CC-BY assets are allowed.",
+                });
+                return;
+              }
+              const dlUrl = typeof raw.downloadGlbUrl === "string" ? raw.downloadGlbUrl.trim() : undefined;
+              if (dlUrl) {
+                const check = validateWebhookUrl(dlUrl);
+                if (!check.valid) {
+                  sendJson(res, 400, { error: `Invalid reference downloadGlbUrl: ${check.error}` });
+                  return;
+                }
+              }
+              const title = typeof raw.title === "string" ? raw.title.slice(0, 120) : "CC Reference Model";
+              const author = typeof raw.author === "string" ? raw.author.slice(0, 80) : "Creator";
+              const sourceUrl = typeof raw.sourceUrl === "string" ? raw.sourceUrl : dlUrl || "";
+              const licenseLabel = typeof raw.licenseLabel === "string" ? raw.licenseLabel : license;
+              referenceAsset = {
+                id: typeof raw.id === "string" ? raw.id : "custom:ref",
+                provider:
+                  raw.provider === "sketchfab" ||
+                  raw.provider === "polyhaven" ||
+                  raw.provider === "polypizza" ||
+                  raw.provider === "custom-url"
+                    ? raw.provider
+                    : "custom-url",
+                title,
+                author,
+                license,
+                licenseLabel,
+                attribution:
+                  typeof raw.attribution === "string" && raw.attribution.trim()
+                    ? raw.attribution
+                    : `"${title}" by ${author} (${licenseLabel}) — ${sourceUrl}`,
+                sourceUrl,
+                thumbnailUrl: typeof raw.thumbnailUrl === "string" ? raw.thumbnailUrl : "",
+                downloadGlbUrl: dlUrl,
+                faceCount: typeof raw.faceCount === "number" ? raw.faceCount : undefined,
+                tags: Array.isArray(raw.tags) ? raw.tags.map(String).slice(0, 8) : [],
+                supportsKitbash: Boolean(dlUrl || raw.provider === "polyhaven" || raw.supportsKitbash),
+              };
+            }
+
+            const result = jobs.resumeJob(tenantId, jobId, {
+              action,
+              archetype,
+              promptOverride,
+              referenceAsset,
+              remixMode,
+              feedback,
+            });
+            if (!result.job) {
+              sendJson(res, result.statusCode || 400, { error: result.error || "Unable to resume job" });
+              return;
+            }
+            sendJson(res, 200, { job: result.job });
+            return;
+          } catch (err) {
+            sendJson(res, 400, { error: err instanceof Error ? err.message : String(err) });
+            return;
+          }
+        }
+
+        // POST /api/v1/jobs/:jobId/rig-rebind -> persist human part-to-joint rebinding into rig.json + source.sculta
+        if (req.method === "POST" && subPath === "rig-rebind") {
+          try {
+            const body = await readJsonBody(req, config.maxRequestBodyBytes);
+            let bindings: Record<string, string> = {};
+            if (body.bindings && typeof body.bindings === "object") {
+              for (const [k, v] of Object.entries(body.bindings as Record<string, unknown>)) {
+                if (typeof v === "string") bindings[k] = v;
+              }
+            } else if (typeof body.partName === "string" && typeof body.joint === "string") {
+              bindings[body.partName] = body.joint;
+            }
+            const result = jobs.rebindJobParts(tenantId, jobId, bindings);
+            if (!result.job) {
+              sendJson(res, result.statusCode || 400, { error: result.error || "Unable to rebind rig" });
+              return;
+            }
+            sendJson(res, 200, { ok: true, job: result.job, rigConfig: result.rigConfig });
+            return;
+          } catch (err) {
+            sendJson(res, 400, { error: err instanceof Error ? err.message : String(err) });
+            return;
+          }
+        }
+
+        // POST /api/v1/jobs/:jobId/kitbash-align -> re-merge ref.glb + addons.glb with human TransformControls transform
+        if (req.method === "POST" && subPath === "kitbash-align") {
+          try {
+            const body = await readJsonBody(req, config.maxRequestBodyBytes);
+            const parseVec3 = (v: unknown, fallback: [number, number, number]): [number, number, number] => {
+              if (Array.isArray(v) && v.length === 3 && v.every((n) => typeof n === "number" && Number.isFinite(n))) {
+                return [v[0], v[1], v[2]];
+              }
+              return fallback;
+            };
+            const position = parseVec3(body.position, [0, 0, 0]);
+            const rotation = parseVec3(body.rotation, [0, 0, 0]);
+            const scale = parseVec3(body.scale, [1, 1, 1]);
+            if (scale.some((s) => s <= 0.05 || s > 10)) {
+              sendJson(res, 400, { error: "Scale components must be within (0.05, 10]." });
+              return;
+            }
+
+            const result = jobs.alignKitbashAddons(tenantId, jobId, { position, rotation, scale });
+            if (!result.job) {
+              sendJson(res, result.statusCode || 400, { error: result.error || "Unable to align Kitbash GLB" });
+              return;
+            }
+            sendJson(res, 200, { ok: true, modelUrl: result.modelUrl, job: result.job });
             return;
           } catch (err) {
             sendJson(res, 400, { error: err instanceof Error ? err.message : String(err) });

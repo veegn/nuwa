@@ -30,11 +30,17 @@ const QUADRUPED_RE =
  * visually-verified Golden Template so even low-thinking LLMs craft refined,
  * properly rigged 3D animals instead of defaulting to humanoid dolls.
  */
-export function routeArchetypeFromPrompt(prompt: string, cwd = process.cwd()): ArchetypeRoute {
+export function routeArchetypeFromPrompt(
+  prompt: string,
+  cwd = process.cwd(),
+  override?: ModelArchetype,
+): ArchetypeRoute {
   const text = prompt.trim();
 
   let archetype: ModelArchetype;
-  if (BIPED_OVERRIDE_RE.test(text)) {
+  if (override) {
+    archetype = override;
+  } else if (BIPED_OVERRIDE_RE.test(text)) {
     archetype = "biped";
   } else if (AVIAN_RE.test(text)) {
     archetype = "avian";

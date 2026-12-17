@@ -245,7 +245,86 @@ async function main() {
     });
     assert.equal(badLicRes.status, 400, "CC-BY-NC reference asset must be rejected");
 
-    // 10. Verify incremental secondary edit (`POST /api/v1/jobs/:jobId/edit`) lineage, validation & tenant isolation
+    // 10. Verify HITL Rig Rebind (`POST /api/v1/jobs/:jobId/rig-rebind`) persists into rig.json + source.sculta
+    const rebindRes = await fetch(`${baseUrl}/api/v1/jobs/${jobId}/rig-rebind`, {
+      method: "POST",
+      headers: {
+        "Content-Type": "application/json",
+        "X-API-Key": "sk_test_tenant_a",
+      },
+      body: JSON.stringify({ partName: "beret_hat", joint: "head" }),
+    });
+    assert.equal(rebindRes.status, 200, "Valid rig-rebind must return 200");
+    const rebindJson = await rebindRes.json();
+    assert.equal(rebindJson.rigConfig.partToJoint.beret_hat, "head");
+
+    // 11. Verify HITL Gate 1 (`interactive: true`) pauses in `waiting_for_input`, releases worker queue (`activeJobs === 0`), and cancels cleanly
+    const hitlCreateRes = await fetch(`${baseUrl}/api/v1/jobs/generate`, {
+      method: "POST",
+      headers: {
+        "Content-Type": "application/json",
+        "X-API-Key": "sk_test_tenant_a",
+      },
+      body: JSON.stringify({
+        name: "hitl-fox-gate-test",
+        prompt: "一只自然四足小狐狸，戴着绿色围巾",
+        interactive: true,
+        referenceAsset: {
+          id: "polyhaven:test_fox",
+          provider: "polyhaven",
+          title: "Test Fox",
+          author: "Poly Haven",
+          licenseLabel: "CC0",
+        },
+      }),
+    });
+    assert.equal(hitlCreateRes.status, 202, "Interactive HITL job creation must return 202");
+    const hitlJobId = (await hitlCreateRes.json()).job.id;
+
+    let pausedJob = null;
+    for (let i = 0; i < 40; i++) {
+      const r = await fetch(`${baseUrl}/api/v1/jobs/${hitlJobId}`, {
+        headers: { "X-API-Key": "sk_test_tenant_a" },
+      });
+      const j = (await r.json()).job;
+      if (j.status === "waiting_for_input") {
+        pausedJob = j;
+        break;
+      }
+      await new Promise((res) => setTimeout(res, 150));
+    }
+    assert.ok(pausedJob, "Interactive job must pause in waiting_for_input for plan_confirm");
+    assert.equal(pausedJob.checkpoint?.kind, "plan_confirm");
+    assert.equal(pausedJob.checkpoint?.plan?.archetype, "quadruped");
+
+    // Verify worker slot is released while paused!
+    const healthWhilePaused = await (await fetch(`${baseUrl}/api/health`)).json();
+    assert.equal(healthWhilePaused.queue.activeJobs, 0, "waiting_for_input must release active worker slot");
+
+    // Verify cross-tenant resume is blocked with 404
+    const crossResumeRes = await fetch(`${baseUrl}/api/v1/jobs/${hitlJobId}/resume`, {
+      method: "POST",
+      headers: {
+        "Content-Type": "application/json",
+        "X-API-Key": "sk_test_tenant_b",
+      },
+      body: JSON.stringify({ action: "cancel" }),
+    });
+    assert.equal(crossResumeRes.status, 404, "Cross-tenant resume must return 404");
+
+    // Cancel cleanly via resume
+    const cancelRes = await fetch(`${baseUrl}/api/v1/jobs/${hitlJobId}/resume`, {
+      method: "POST",
+      headers: {
+        "Content-Type": "application/json",
+        "X-API-Key": "sk_test_tenant_a",
+      },
+      body: JSON.stringify({ action: "cancel" }),
+    });
+    assert.equal(cancelRes.status, 200, "Valid resume cancel must return 200");
+    assert.equal((await cancelRes.json()).job.status, "failed");
+
+    // 12. Verify incremental secondary edit (`POST /api/v1/jobs/:jobId/edit`) lineage, validation & tenant isolation
     const emptyEditRes = await fetch(`${baseUrl}/api/v1/jobs/${jobId}/edit`, {
       method: "POST",
       headers: {
@@ -307,6 +386,8 @@ async function main() {
             "webhook_ssrf_blocked_400",
             "cc_by_nc_reference_blocked_400",
             "edit_fork_lineage_and_tenant_isolation_ok",
+            "hitl_rig_rebind_persisted_ok",
+            "hitl_plan_gate_nonblocking_queue_release_ok",
           ],
         },
         null,

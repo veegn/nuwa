@@ -6,11 +6,51 @@ import type { SaasConfig } from "../config.js";
 import { compileScultaInJobDir } from "./scultaCompiler.js";
 import { runSandboxedPiModelingAgent } from "./piAgentRunner.js";
 import { renderJobVideoAndCovers } from "./videoRenderer.js";
-import type { CcReferenceAsset, RemixMode } from "./referenceSearch.js";
+import { searchCcReferences, type CcReferenceAsset, type RemixMode } from "./referenceSearch.js";
+import { routeArchetypeFromPrompt, type ModelArchetype } from "./archetypeRouter.js";
+import { inspectGlbBounds, mergeBaseAndAddonsGlb, type AddonsTransformYUp } from "./glbKitbasher.js";
 
-export type JobStatus = "queued" | "running" | "succeeded" | "failed";
+export type JobStatus = "queued" | "running" | "waiting_for_input" | "succeeded" | "failed";
 export type JobMode = "sculta" | "template" | "prompt" | "edit";
 export type VideoStatus = "idle" | "queued" | "rendering" | "succeeded" | "failed";
+
+export interface HitlPlanCheckpointData {
+  archetype: ModelArchetype;
+  templateLabel: string;
+  checklist: string[];
+  prompt: string;
+  candidates: CcReferenceAsset[];
+  selectedReferenceId: string | null;
+  remixMode: RemixMode;
+}
+
+export interface HitlVisualQaCheckpointData {
+  iteration: number;
+  previewUrl: string;
+  modelUrl: string;
+  rigUrl?: string;
+  checkedParts: number;
+  jointCount: number;
+  warnings: string[];
+}
+
+export interface HitlCheckpoint {
+  kind: "plan_confirm" | "visual_qa";
+  title: string;
+  message: string;
+  createdAt: string;
+  plan?: HitlPlanCheckpointData;
+  visualQa?: HitlVisualQaCheckpointData;
+}
+
+export interface ResumeJobInput {
+  action: "confirm_plan" | "approve_visual" | "refine_visual" | "cancel";
+  archetype?: ModelArchetype;
+  promptOverride?: string;
+  referenceAsset?: CcReferenceAsset | null;
+  remixMode?: RemixMode;
+  feedback?: string;
+}
 
 export interface JobEventEntry {
   ts: string;
@@ -40,6 +80,13 @@ export interface JobRecord {
   rootJobId?: string;
   version?: number;
   editInstruction?: string;
+  interactive?: boolean;
+  checkpoint?: HitlCheckpoint | null;
+  hitlPlanConfirmed?: boolean;
+  hitlArchetypeOverride?: ModelArchetype;
+  hitlVisualFeedback?: string;
+  hitlVisualApproved?: boolean;
+  addonsTransform?: AddonsTransformYUp;
   referenceAsset?: CcReferenceAsset;
   autoSearchReference?: boolean;
   remixMode?: RemixMode;
@@ -69,6 +116,7 @@ export interface CreateJobInput {
   scultaSource?: string;
   templateId?: string;
   prompt?: string;
+  interactive?: boolean;
   referenceAsset?: CcReferenceAsset;
   autoSearchReference?: boolean;
   remixMode?: RemixMode;
@@ -80,6 +128,7 @@ export interface CreateEditJobInput {
   tenantId: string;
   parentJobId: string;
   instruction: string;
+  interactive?: boolean;
   name?: string;
   preset?: string;
   webhookUrl?: string;
@@ -316,6 +365,8 @@ export class SaasJobManager {
       templateId: input.templateId,
       rootJobId: id,
       version: 1,
+      interactive: Boolean(input.interactive && input.mode === "prompt"),
+      checkpoint: null,
       referenceAsset: input.referenceAsset,
       autoSearchReference: input.autoSearchReference,
       remixMode: input.remixMode,
@@ -402,6 +453,8 @@ export class SaasJobManager {
       parentJobId: parent.id,
       rootJobId: parent.rootJobId || parent.id,
       version: nextVersion,
+      interactive: Boolean(input.interactive),
+      checkpoint: null,
       referenceAsset: parent.referenceAsset,
       remixMode: hasKitbashBase ? "kitbash" : parent.remixMode,
       effectiveRemixMode: hasKitbashBase ? "kitbash" : parent.effectiveRemixMode,
@@ -434,6 +487,201 @@ export class SaasJobManager {
     this.queue.push({ kind: "video", tenantId, jobId });
     this.pumpQueue();
     return job;
+  }
+
+  /**
+   * Resume a HITL job paused in `waiting_for_input` (either Plan/Reference confirmation or v1 Visual QA).
+   */
+  resumeJob(
+    tenantId: string,
+    jobId: string,
+    input: ResumeJobInput,
+  ): { job?: JobRecord; error?: string; statusCode?: number } {
+    const job = this.getJob(tenantId, jobId);
+    if (!job) return { error: "Job not found", statusCode: 404 };
+    if (job.status !== "waiting_for_input" || !job.checkpoint) {
+      return { error: `Job is not waiting for input (current status: ${job.status}).`, statusCode: 400 };
+    }
+
+    if (input.action === "cancel") {
+      job.status = "failed";
+      job.error = "Cancelled by user during interactive review.";
+      job.checkpoint = null;
+      this.emitProgress(job, "failed", "用户取消了当前协作任务");
+      return { job };
+    }
+
+    if (job.checkpoint.kind === "plan_confirm") {
+      if (input.action !== "confirm_plan") {
+        return { error: "Expected action `confirm_plan` or `cancel` for plan_confirm checkpoint.", statusCode: 400 };
+      }
+      if (input.archetype) job.hitlArchetypeOverride = input.archetype;
+      if (input.promptOverride && input.promptOverride.trim()) {
+        job.prompt = input.promptOverride.trim();
+      }
+      if (input.referenceAsset === null) {
+        job.referenceAsset = undefined;
+        job.autoSearchReference = false;
+      } else if (input.referenceAsset) {
+        job.referenceAsset = input.referenceAsset;
+        job.autoSearchReference = false;
+      }
+      if (input.remixMode) {
+        job.remixMode = input.remixMode;
+      }
+      job.hitlPlanConfirmed = true;
+      job.checkpoint = null;
+      job.status = "queued";
+      this.emitProgress(
+        job,
+        "plan_confirmed",
+        `方案已人工确认 (${job.hitlArchetypeOverride || "auto"} · ${job.referenceAsset ? `参考: ${job.referenceAsset.title}` : "纯 AI 原创"})，开始 3D 雕塑...`,
+      );
+      this.queue.push({ kind: "model", tenantId, jobId });
+      this.pumpQueue();
+      return { job };
+    }
+
+    if (job.checkpoint.kind === "visual_qa") {
+      if (input.action === "approve_visual") {
+        job.hitlVisualApproved = true;
+        job.checkpoint = null;
+        job.status = "succeeded";
+        job.completedAt = new Date().toISOString();
+        job.artifacts = this.buildArtifactUrls(job.id, this.getJobDir(tenantId, jobId));
+        this.emitProgress(job, "succeeded", "人工视觉验收通过，已正式交付最终 3D 模型！");
+        void this.notifyWebhook(job, "job.succeeded");
+        return { job };
+      }
+
+      if (input.action === "refine_visual") {
+        const fb = (input.feedback || "").trim();
+        if (!fb) {
+          return { error: "Provide non-empty `feedback` when choosing `refine_visual`.", statusCode: 400 };
+        }
+        job.hitlVisualFeedback = fb;
+        job.checkpoint = null;
+        job.status = "queued";
+        this.emitProgress(job, "visual_feedback_received", `已接收人工纠偏意见：「${fb.slice(0, 60)}」，开始定向精修...`);
+        this.queue.push({ kind: "model", tenantId, jobId });
+        this.pumpQueue();
+        return { job };
+      }
+
+      return { error: "Expected `approve_visual`, `refine_visual`, or `cancel` for visual_qa checkpoint.", statusCode: 400 };
+    }
+
+    return { error: "Unknown checkpoint state.", statusCode: 400 };
+  }
+
+  /**
+   * HITL Checkpoint 4: Persist human joint rebinding edits directly into `rig.json` AND `source.sculta`
+   * (zero LLM cost, immediate < 20ms update).
+   */
+  rebindJobParts(
+    tenantId: string,
+    jobId: string,
+    bindings: Record<string, string>,
+  ): { job?: JobRecord; rigConfig?: Record<string, unknown>; error?: string; statusCode?: number } {
+    const job = this.getJob(tenantId, jobId);
+    if (!job) return { error: "Job not found", statusCode: 404 };
+    const jobDir = this.getJobDir(tenantId, jobId);
+    const rigPath = path.join(jobDir, "rig.json");
+    if (!fs.existsSync(rigPath)) {
+      return { error: "Job has no rig.json yet.", statusCode: 400 };
+    }
+
+    const entries = Object.entries(bindings).filter(
+      ([part, joint]) => /^[a-zA-Z0-9_.-]+$/.test(part) && /^[a-z_]+$/.test(joint),
+    );
+    if (entries.length === 0) {
+      return { error: "Provide at least one valid `{ partName: jointName }` mapping.", statusCode: 400 };
+    }
+
+    const rigConfig = JSON.parse(fs.readFileSync(rigPath, "utf8")) as Record<string, unknown>;
+    const partToJoint =
+      rigConfig.partToJoint && typeof rigConfig.partToJoint === "object"
+        ? { ...(rigConfig.partToJoint as Record<string, string>) }
+        : {};
+
+    for (const [part, joint] of entries) {
+      partToJoint[part] = joint;
+    }
+    rigConfig.partToJoint = partToJoint;
+    fs.writeFileSync(rigPath, `${JSON.stringify(rigConfig, null, 2)}\n`, "utf8");
+
+    // Also synchronize `# @bind <part> <joint>` comments in `source.sculta` so future forks inherit the fix!
+    const sourcePath = path.join(jobDir, "source.sculta");
+    if (fs.existsSync(sourcePath)) {
+      let lines = fs.readFileSync(sourcePath, "utf8").split(/\r?\n/);
+      for (const [part, joint] of entries) {
+        const bindRe = new RegExp(`^#\\s*@bind\\s+${part.replace(/[.*+?^${}()|[\\]\\\\]/g, "\\$&")}\\s+\\S+`);
+        const idx = lines.findIndex((l) => bindRe.test(l.trim()));
+        if (idx >= 0) {
+          lines[idx] = `# @bind ${part} ${joint}`;
+        } else {
+          // Insert right after last @bind or @joint header comment
+          let insertAt = 0;
+          for (let i = 0; i < lines.length; i++) {
+            if (/^#\s*@(archetype|joint|bind)\b/.test(lines[i].trim())) insertAt = i + 1;
+          }
+          lines.splice(insertAt, 0, `# @bind ${part} ${joint}`);
+        }
+      }
+      fs.writeFileSync(sourcePath, lines.join("\n"), "utf8");
+    }
+
+    this.emitProgress(
+      job,
+      "rig_rebound",
+      `人工更新绑骨映射：${entries.map(([p, j]) => `${p} → ${j}`).join(", ")}`,
+      { bindings: Object.fromEntries(entries) },
+    );
+    return { job, rigConfig };
+  }
+
+  /**
+   * HITL Checkpoint 3: Re-merge Kitbash `ref.glb` + `addons.glb` using user-adjusted Three.js TransformControls
+   * position/rotation/scale (< 50ms pure-Node binary merge, zero LLM cost).
+   */
+  alignKitbashAddons(
+    tenantId: string,
+    jobId: string,
+    transform: AddonsTransformYUp,
+  ): { job?: JobRecord; modelUrl?: string; error?: string; statusCode?: number } {
+    const job = this.getJob(tenantId, jobId);
+    if (!job) return { error: "Job not found", statusCode: 404 };
+    const jobDir = this.getJobDir(tenantId, jobId);
+    const baseGlbPath = path.join(jobDir, "ref.glb");
+    const addonsGlbPath = path.join(jobDir, "addons.glb");
+    const outGlbPath = path.join(jobDir, "model.glb");
+
+    if (!fs.existsSync(baseGlbPath) || !fs.existsSync(addonsGlbPath)) {
+      return {
+        error: "Kitbash alignment requires both `ref.glb` and `addons.glb` (only available on Kitbash jobs).",
+        statusCode: 400,
+      };
+    }
+
+    const bounds = inspectGlbBounds(baseGlbPath);
+    mergeBaseAndAddonsGlb({
+      baseGlbPath,
+      addonsGlbPath,
+      outGlbPath,
+      bounds,
+      baseNodeName: "body",
+      addonsTransform: transform,
+    });
+
+    job.addonsTransform = transform;
+    job.artifacts = this.buildArtifactUrls(job.id, jobDir);
+    const cacheTag = Date.now();
+    const modelUrl = `/api/v1/jobs/${job.id}/artifacts/model.glb?t=${cacheTag}`;
+    this.emitProgress(job, "kitbash_aligned", "已按人工拖拽坐标重新对齐并合并 Kitbash GLB", {
+      addonsTransform: transform,
+      modelUrl,
+    });
+    return { job, modelUrl };
   }
 
   private pumpQueue(): void {
@@ -525,6 +773,48 @@ export class SaasJobManager {
 
     try {
       if (job.mode === "prompt" || job.mode === "edit") {
+        // ---- HITL GATE 1: Pre-Sculpt Plan & CC Reference Confirmation (non-blocking!) ----
+        if (job.interactive && job.mode === "prompt" && !job.hitlPlanConfirmed) {
+          const promptText = job.prompt || "Build a cute stylized 3D plush companion in A-Pose";
+          const route = routeArchetypeFromPrompt(promptText, process.cwd(), job.hitlArchetypeOverride);
+          let candidates: CcReferenceAsset[] = job.referenceAsset ? [job.referenceAsset] : [];
+          if (!job.referenceAsset) {
+            try {
+              this.emitProgress(job, "reference_search", "正在准备建模方案与 CC0/CC-BY 候选参考图...");
+              const searchRes = await searchCcReferences(promptText, {
+                limit: 4,
+                polyPizzaApiKey: this.config.polyPizzaApiKey,
+                sketchfabApiToken: this.config.sketchfabApiToken,
+              });
+              candidates = searchRes.results;
+            } catch {
+              candidates = [];
+            }
+          }
+
+          job.status = "waiting_for_input";
+          job.checkpoint = {
+            kind: "plan_confirm",
+            title: "方案与参考确认 (HITL 1/2)",
+            message: `系统推断体态为 ${route.archetype.toUpperCase()}，请确认体态原型与参考模型后开始 3D 雕塑`,
+            createdAt: new Date().toISOString(),
+            plan: {
+              archetype: route.archetype,
+              templateLabel: route.templateLabel,
+              checklist: route.adaptationChecklist.slice(0, 3),
+              prompt: promptText,
+              candidates,
+              selectedReferenceId: job.referenceAsset?.id ?? null,
+              remixMode: job.remixMode || "rebuild",
+            },
+          };
+          this.emitProgress(job, "waiting_for_input", job.checkpoint.message, {
+            checkpoint: job.checkpoint,
+          });
+          // Return immediately so `finally { activeCount--; pumpQueue(); }` releases worker lock!
+          return;
+        }
+
         const baseTemplate =
           job.mode === "prompt" && job.templateId
             ? this.readTemplateSource(job.templateId) ?? undefined
@@ -533,8 +823,24 @@ export class SaasJobManager {
           job.mode === "edit" && job.parentJobId
             ? this.getJob(job.tenantId, job.parentJobId)
             : null;
-        const editContext =
-          job.mode === "edit" && job.parentJobId
+
+        // Determine if this execution is resuming from HITL Visual QA feedback (surgical edit on v1 source!)
+        const isVisualFeedbackResume = Boolean(job.hitlVisualFeedback && fs.existsSync(path.join(jobDir, "source.sculta")));
+
+        const editContext = isVisualFeedbackResume
+          ? {
+              parentJobId: job.id,
+              parentName: job.name,
+              parentVersion: 1,
+              nextVersion: 2,
+              parentPrompt: job.prompt,
+              parentPreviewFilename: fs.existsSync(path.join(jobDir, "preview.png")) ? "preview.png" : undefined,
+              preservedKitbashGlbPath:
+                job.effectiveRemixMode === "kitbash" && fs.existsSync(path.join(jobDir, "ref.glb"))
+                  ? path.join(jobDir, "ref.glb")
+                  : undefined,
+            }
+          : job.mode === "edit" && job.parentJobId
             ? {
                 parentJobId: job.parentJobId,
                 parentName: parentJob?.name || job.parentJobId,
@@ -551,22 +857,35 @@ export class SaasJobManager {
               }
             : undefined;
 
+        const shouldPauseForVisualQa = Boolean(
+          job.interactive && !job.hitlVisualApproved && !job.hitlVisualFeedback,
+        );
+
         const result = await runSandboxedPiModelingAgent({
           jobId: job.id,
           jobDir,
           jobName: job.name,
-          prompt: job.editInstruction || job.prompt || "Build a cute stylized 3D plush companion in A-Pose",
+          prompt:
+            job.hitlVisualFeedback ||
+            job.editInstruction ||
+            job.prompt ||
+            "Build a cute stylized 3D plush companion in A-Pose",
           baseScultaSource: baseTemplate,
           editContext,
-          referenceAsset: job.mode === "edit" ? undefined : job.referenceAsset,
-          autoSearchReference: job.mode === "edit" ? false : job.autoSearchReference,
+          archetypeOverride: job.hitlArchetypeOverride,
+          pauseForHumanVisualQa: shouldPauseForVisualQa,
+          referenceAsset: job.mode === "edit" || isVisualFeedbackResume ? undefined : job.referenceAsset,
+          autoSearchReference:
+            job.mode === "edit" || isVisualFeedbackResume || job.hitlPlanConfirmed
+              ? false
+              : job.autoSearchReference,
           remixMode: job.remixMode,
           config: this.config,
           onProgress: (stage, message, data) => this.emitProgress(job, stage, message, data),
           onStream: (kind, content, parts) => this.emitStream(job, kind, content, parts),
         });
 
-        job.elapsedMs = Date.now() - startedAt;
+        job.elapsedMs = (job.elapsedMs || 0) + (Date.now() - startedAt);
         job.artifacts = this.buildArtifactUrls(job.id, jobDir);
         if (result.referenceUsed) {
           job.referenceAsset = result.referenceUsed.asset;
@@ -580,13 +899,41 @@ export class SaasJobManager {
           };
         }
 
+        // ---- HITL GATE 2: v1 Human Visual QA Pause (non-blocking!) ----
+        if (result.waitingForVisualQa && result.compileResult?.ok) {
+          const artifactBase = `/api/v1/jobs/${job.id}/artifacts`;
+          job.status = "waiting_for_input";
+          job.checkpoint = {
+            kind: "visual_qa",
+            title: "初版 v1 人工视觉验收 (HITL 2/2)",
+            message: `初版水密通过 (${result.compileResult.watertight.checkedParts} 部件 · ${result.compileResult.jointCount} 关节)，请在 3D 视口检查并决定「直接交付」或「注入纠偏意见」`,
+            createdAt: new Date().toISOString(),
+            visualQa: {
+              iteration: 1,
+              previewUrl: `${artifactBase}/preview.png?v=hitl1`,
+              modelUrl: `${artifactBase}/model.glb?v=hitl1`,
+              rigUrl: job.artifacts["rig.json"] ? `${artifactBase}/rig.json?v=hitl1` : undefined,
+              checkedParts: result.compileResult.watertight.checkedParts,
+              jointCount: result.compileResult.jointCount,
+              warnings: result.compileResult.quality.warnings,
+            },
+          };
+          this.emitProgress(job, "waiting_for_input", job.checkpoint.message, {
+            checkpoint: job.checkpoint,
+          });
+          // Release worker lock while human inspects the 3D model!
+          return;
+        }
+
         if (result.ok) {
           job.status = "succeeded";
+          job.checkpoint = null;
           job.summary = result.summary;
           job.completedAt = new Date().toISOString();
           this.emitProgress(job, "succeeded", "3D model generated and verified watertight (WT=ok NM=0 B=0)");
         } else {
           job.status = "failed";
+          job.checkpoint = null;
           job.error = result.error || "Pi modeling job failed";
           this.emitProgress(job, "failed", job.error);
         }

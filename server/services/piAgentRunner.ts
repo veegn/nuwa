@@ -14,7 +14,11 @@ import {
   getScultaSpecTopic,
   type ScultaCompileResult,
 } from "./scultaCompiler.js";
-import { readArchetypeTemplateSource, routeArchetypeFromPrompt } from "./archetypeRouter.js";
+import {
+  readArchetypeTemplateSource,
+  routeArchetypeFromPrompt,
+  type ModelArchetype,
+} from "./archetypeRouter.js";
 import { resolveLlmRuntime, type ResolvedLlmSummary } from "./llmConfig.js";
 import {
   prepareReferenceInJobDir,
@@ -43,6 +47,8 @@ export interface PiAgentRunOptions {
   prompt: string;
   baseScultaSource?: string;
   editContext?: PiEditContext;
+  archetypeOverride?: ModelArchetype;
+  pauseForHumanVisualQa?: boolean;
   referenceAsset?: CcReferenceAsset;
   autoSearchReference?: boolean;
   remixMode?: RemixMode;
@@ -53,6 +59,7 @@ export interface PiAgentRunOptions {
 
 export interface PiAgentRunResult {
   ok: boolean;
+  waitingForVisualQa?: boolean;
   compileResult: ScultaCompileResult | null;
   referenceUsed?: {
     asset: CcReferenceAsset;
@@ -189,6 +196,8 @@ export async function runSandboxedPiModelingAgent(
     prompt,
     baseScultaSource,
     editContext,
+    archetypeOverride,
+    pauseForHumanVisualQa = false,
     referenceAsset,
     autoSearchReference,
     remixMode = "rebuild",
@@ -471,7 +480,7 @@ export async function runSandboxedPiModelingAgent(
 
   // Route prompt to its authentic anatomical archetype (`quadruped` / `avian` / `aquatic` / `biped`)
   // and load ONLY the matching visually-verified Golden Template so low-thinking LLMs produce refined results fast.
-  const route = routeArchetypeFromPrompt(prompt, process.cwd());
+  const route = routeArchetypeFromPrompt(prompt, process.cwd(), archetypeOverride);
   const goldenTemplateSource = baseScultaSource || readArchetypeTemplateSource(route);
   const scultaSpecBundle = await getScultaSpecBundle(config.scultaBin);
 
@@ -714,6 +723,50 @@ export async function runSandboxedPiModelingAgent(
     };
 
     await promptWithTimeout(fullPrompt);
+
+    // Ensure final compile artifact exists even if agent edited source.sculta last
+    if (!latestCompile && fs.existsSync(sourcePath)) {
+      latestCompile = await compileScultaInJobDir({
+        jobDir,
+        jobName,
+        scultaSource: fs.readFileSync(sourcePath, "utf8"),
+        scultaBin: config.scultaBin,
+      });
+    }
+
+    // If HITL Human Visual QA Gate is active, pause right after the first passing v1 build so the user
+    // can inspect the live 3D model and either approve immediately or inject targeted visual feedback!
+    if (pauseForHumanVisualQa && latestCompile?.ok) {
+      if (
+        effectiveRemixMode === "kitbash" &&
+        kitbashBaseGlbPath &&
+        refBounds &&
+        fs.existsSync(latestCompile.files.modelGlb)
+      ) {
+        const addonsPath = path.join(jobDir, "addons.glb");
+        fs.copyFileSync(latestCompile.files.modelGlb, addonsPath);
+        mergeBaseAndAddonsGlb({
+          baseGlbPath: kitbashBaseGlbPath,
+          addonsGlbPath: addonsPath,
+          outGlbPath: latestCompile.files.modelGlb,
+          bounds: refBounds,
+          baseNodeName: "body",
+        });
+      }
+      return {
+        ok: true,
+        waitingForVisualQa: true,
+        compileResult: latestCompile,
+        referenceUsed: preparedRef
+          ? {
+              asset: preparedRef.asset,
+              requestedMode: remixMode,
+              effectiveMode: effectiveRemixMode,
+            }
+          : undefined,
+        summary: assistantSummary || "v1 水密初版已完成，等待人工视觉验收。",
+      };
+    }
 
     // Visual Self-QA Refinement Gate: never let the agent quit early with known visual/geometry defects
     for (let round = 1; round <= maxRefinementRounds; round++) {

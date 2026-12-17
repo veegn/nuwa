@@ -370,6 +370,7 @@ export interface AutoRigInstance {
   root: THREE.Group;
   archetype: ModelArchetype;
   joints: Record<JointName, THREE.Group>;
+  activeJointNames: JointName[];
   restPositions: Record<JointName, THREE.Vector3>;
   skeletonOverlay: THREE.Group;
   boundPartsCount: number;
@@ -378,6 +379,7 @@ export interface AutoRigInstance {
   updateSkeletonOverlay: () => void;
   resetPose: () => void;
   applyAction: (action: ActionName, timeSec: number) => void;
+  rebindPart: (obj: THREE.Object3D, targetJoint: JointName) => boolean;
 }
 
 /**
@@ -861,10 +863,21 @@ export function buildAutoRig(
 
   updateSkeletonOverlay();
 
+  const rebindPart = (obj: THREE.Object3D, targetJoint: JointName): boolean => {
+    const targetGroup = joints[targetJoint];
+    if (!targetGroup || !obj) return false;
+    resetPose();
+    root.updateMatrixWorld(true);
+    targetGroup.attach(obj);
+    updateSkeletonOverlay();
+    return true;
+  };
+
   return {
     root,
     archetype,
     joints,
+    activeJointNames: [...activeOrderedJoints],
     restPositions,
     skeletonOverlay,
     boundPartsCount,
@@ -876,5 +889,6 @@ export function buildAutoRig(
     updateSkeletonOverlay,
     resetPose,
     applyAction,
+    rebindPart,
   };
 }

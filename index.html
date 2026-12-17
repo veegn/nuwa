@@ -205,6 +205,11 @@
               <textarea id="input-sculta" rows="8" spellcheck="false" placeholder="# Sculta-Pipe script..."></textarea>
             </div>
 
+            <label class="hitl-toggle-row" title="开启后将在「方案/参考确认」与「初版 v1 验收」两个节点暂停等待人工确认">
+              <input id="chk-hitl-mode" data-testid="chk-hitl-mode" type="checkbox" checked />
+              <span>导演协作模式（方案确认 + 初版人工验收）</span>
+            </label>
+
             <button class="btn btn-primary btn-wide" id="btn-submit-job" data-testid="submit-saas-job">
               提交生成任务
             </button>
@@ -276,6 +281,98 @@
             <button class="btn-link" id="btn-sel-ai-edit" type="button">@AI修改</button>
             <button class="btn-icon-xs" id="btn-sel-clear" type="button" title="取消选中">✕</button>
           </div>
+
+          <!-- Top-Center Kitbash Alignment Toolbar (TransformControls W/E/R) -->
+          <div class="kitbash-align-bar hidden" id="kitbash-align-bar" data-testid="kitbash-align-bar">
+            <span class="align-tag">Kitbash 配件对齐</span>
+            <div class="seg-group">
+              <button class="seg-btn active" data-gizmo-mode="translate" type="button">W 移动</button>
+              <button class="seg-btn" data-gizmo-mode="rotate" type="button">E 旋转</button>
+              <button class="seg-btn" data-gizmo-mode="scale" type="button">R 缩放</button>
+            </div>
+            <button class="seg-btn" id="btn-align-reset" type="button">重置</button>
+            <button class="btn btn-primary btn-compact" id="btn-align-apply" data-testid="btn-align-apply" type="button">
+              ✓ 应用合并 GLB
+            </button>
+            <button class="btn-icon-xs" id="btn-align-exit" type="button" title="退出对齐模式">✕</button>
+          </div>
+
+          <!-- HITL Human-in-the-Loop Interactive Checkpoint Card (Gate 1 Plan Confirm / Gate 2 Visual QA) -->
+          <section
+            class="hitl-gate-card hidden"
+            id="hitl-gate-card"
+            data-testid="hitl-gate-card"
+            aria-label="Human-in-the-Loop Checkpoint"
+          >
+            <div class="hitl-header">
+              <div class="hitl-title-row">
+                <span class="hitl-badge">HITL 人工介入</span>
+                <strong id="hitl-gate-title">等待人工确认</strong>
+              </div>
+              <button class="btn-icon-xs" id="btn-hitl-cancel" title="取消当前任务" type="button">✕</button>
+            </div>
+
+            <!-- GATE 1: Pre-Sculpt Plan & CC Reference Confirmation -->
+            <div class="hitl-body hidden" id="hitl-plan-view" data-testid="hitl-plan-view">
+              <div class="hitl-field">
+                <label>1. 确认体态原型（Archetype）</label>
+                <div class="hitl-archetype-row" id="hitl-archetype-row">
+                  <button class="seg-btn" data-hitl-arch="biped" type="button">双足 Biped</button>
+                  <button class="seg-btn" data-hitl-arch="quadruped" type="button">四足 Quadruped</button>
+                  <button class="seg-btn" data-hitl-arch="avian" type="button">飞禽 Avian</button>
+                  <button class="seg-btn" data-hitl-arch="aquatic" type="button">水生 Aquatic</button>
+                </div>
+              </div>
+              <div class="hitl-field">
+                <label for="hitl-plan-prompt">2. 微调建模指令</label>
+                <textarea id="hitl-plan-prompt" rows="2"></textarea>
+              </div>
+              <div class="hitl-field">
+                <div class="label-row">
+                  <label>3. 选择 CC0/CC-BY 参考（或纯 AI 原创）</label>
+                  <select id="hitl-plan-remix-mode" class="hitl-select">
+                    <option value="rebuild">视觉参考重建</option>
+                    <option value="kitbash">GLB 直引二创</option>
+                  </select>
+                </div>
+                <div class="hitl-candidates" id="hitl-plan-candidates"></div>
+              </div>
+              <div class="hitl-actions">
+                <button class="btn btn-primary" id="btn-hitl-confirm-plan" data-testid="btn-hitl-confirm-plan" type="button">
+                  ✓ 确认方案，开始 3D 雕塑
+                </button>
+              </div>
+            </div>
+
+            <!-- GATE 2: v1 Human Visual QA Gate -->
+            <div class="hitl-body hidden" id="hitl-visual-view" data-testid="hitl-visual-view">
+              <div class="hitl-visual-top">
+                <a id="hitl-visual-thumb-link" target="_blank" rel="noopener noreferrer">
+                  <img id="hitl-visual-thumb" alt="v1 四视图" />
+                </a>
+                <div class="hitl-visual-meta">
+                  <div id="hitl-visual-stats">WT=ok</div>
+                  <p class="hitl-visual-tip">
+                    可在 3D 视口自由旋转、开关骨骼/线框，或直接点击任意部件后点 <strong>@AI修改</strong> 快速填入修改意见。
+                  </p>
+                </div>
+              </div>
+              <textarea
+                id="hitl-visual-feedback"
+                data-testid="hitl-visual-feedback"
+                rows="2"
+                placeholder="若需继续调整，请输入精准意见（如：耳朵再大 25%、围巾换深蓝色）..."
+              ></textarea>
+              <div class="hitl-actions">
+                <button class="btn btn-primary" id="btn-hitl-approve-visual" data-testid="btn-hitl-approve-visual" type="button">
+                  ✓ 满意，直接交付
+                </button>
+                <button class="btn btn-edit-submit" id="btn-hitl-refine-visual" data-testid="btn-hitl-refine-visual" type="button">
+                  ↻ 注入反馈继续精修
+                </button>
+              </div>
+            </div>
+          </section>
 
           <!-- Top-Right Interactive 3D Orientation Axis Gizmo (Blender style) -->
           <div class="axis-gizmo" id="axis-gizmo" aria-label="3D View Orientation Gizmo">
@@ -369,8 +466,9 @@
               </div>
               <div class="prop-row">
                 <span>绑定关节</span>
-                <strong id="prop-part-joint">-</strong>
+                <select id="select-part-joint" class="prop-select" data-testid="select-part-joint" aria-label="绑定关节"></select>
               </div>
+              <div class="prop-rebind-status hidden" id="prop-rebind-status"></div>
               <div class="prop-row">
                 <span>几何面数</span>
                 <strong id="prop-part-tris">-</strong>

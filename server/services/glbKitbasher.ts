@@ -188,6 +188,27 @@ export function inspectGlbBounds(glbPath: string, targetMaxDim = 1.05): GlbBound
   };
 }
 
+export interface AddonsTransformYUp {
+  position: [number, number, number];
+  rotation: [number, number, number]; // Euler XYZ radians
+  scale: [number, number, number];
+}
+
+function eulerXyzToQuat(rx: number, ry: number, rz: number): [number, number, number, number] {
+  const c1 = Math.cos(rx / 2);
+  const c2 = Math.cos(ry / 2);
+  const c3 = Math.cos(rz / 2);
+  const s1 = Math.sin(rx / 2);
+  const s2 = Math.sin(ry / 2);
+  const s3 = Math.sin(rz / 2);
+  const x = s1 * c2 * c3 + c1 * s2 * s3;
+  const y = c1 * s2 * c3 - s1 * c2 * s3;
+  const z = c1 * c2 * s3 + s1 * s2 * c3;
+  const w = c1 * c2 * c3 - s1 * s2 * s3;
+  const len = Math.hypot(x, y, z, w) || 1;
+  return [x / len, y / len, z / len, w / len];
+}
+
 /**
  * Merge a normalized CC0/CC-BY base `.glb` with Sculta-generated parametric `addons.glb`
  * into a single self-contained glTF 2.0 `.glb` file.
@@ -198,6 +219,7 @@ export function mergeBaseAndAddonsGlb(options: {
   outGlbPath: string;
   bounds: GlbBoundsReport;
   baseNodeName?: string;
+  addonsTransform?: AddonsTransformYUp;
 }): void {
   const base = parseGlb(fs.readFileSync(options.baseGlbPath));
   const addons = parseGlb(fs.readFileSync(options.addonsGlbPath));
@@ -345,7 +367,20 @@ export function mergeBaseAndAddonsGlb(options: {
     ? addons.json.scenes[addonSceneIdx].nodes.map((n: number) => n + nodeOffset)
     : [];
 
-  out.scenes[0].nodes = [baseWrapperIdx, ...addonRootNodes];
+  if (options.addonsTransform && addonRootNodes.length > 0) {
+    const t = options.addonsTransform;
+    const addonsWrapperIdx = out.nodes.length;
+    out.nodes.push({
+      name: "kitbash_addons_aligned",
+      translation: [t.position[0], t.position[1], t.position[2]],
+      rotation: eulerXyzToQuat(t.rotation[0], t.rotation[1], t.rotation[2]),
+      scale: [t.scale[0], t.scale[1], t.scale[2]],
+      children: addonRootNodes,
+    });
+    out.scenes[0].nodes = [baseWrapperIdx, addonsWrapperIdx];
+  } else {
+    out.scenes[0].nodes = [baseWrapperIdx, ...addonRootNodes];
+  }
 
   // Clean up empty optional arrays to keep glTF 2.0 spec valid
   for (const optKey of ["materials", "textures", "images", "samplers"]) {
