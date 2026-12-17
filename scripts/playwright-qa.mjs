@@ -92,8 +92,10 @@ async function main() {
     await page.waitForTimeout(250);
     await page.screenshot({ path: path.join(OUT_DIR, "02-action-wave.png") });
 
-    // 3. Toggle Skeleton X-Ray on A-Pose
+    // 3. Open Right Inspector (collapsed by default < 1440px), toggle Skeleton X-Ray on A-Pose
     await page.click('[data-testid="action-apose"]');
+    await page.click('[data-testid="btn-toggle-inspector"]');
+    await page.waitForSelector('[data-testid="hud-panel"].open', { timeout: 5000 });
     await page.click('[data-testid="toggle-skeleton"]');
     await page.waitForTimeout(250);
     await page.screenshot({ path: path.join(OUT_DIR, "03-skeleton-xray.png") });

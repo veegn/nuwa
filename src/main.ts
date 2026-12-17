@@ -159,42 +159,31 @@ const CAMERA_VIEWS: Record<
 };
 
 async function initStudio() {
+  const appShellEl = document.getElementById("app") as HTMLElement;
   const canvas = document.getElementById("studio-canvas") as HTMLCanvasElement;
   const viewportStage = document.getElementById("viewport-stage") as HTMLElement;
   const telemetryEl = document.getElementById("telemetry") as HTMLDivElement;
+  const webglFallbackEl = document.getElementById("webgl-fallback") as HTMLElement;
+  const webglFallbackMsgEl = document.getElementById("webgl-fallback-msg") as HTMLElement;
+  const webglRetryBtn = document.getElementById("btn-webgl-retry") as HTMLButtonElement;
+  const webglOpenSettingsBtn = document.getElementById("btn-webgl-open-settings") as HTMLButtonElement;
+  const axisGizmoEl = document.getElementById("axis-gizmo") as HTMLElement;
 
   const getStageSize = () => ({
     width: Math.max(1, viewportStage?.clientWidth || window.innerWidth),
     height: Math.max(1, viewportStage?.clientHeight || window.innerHeight),
   });
-  const initSize = getStageSize();
 
-  const renderer = new THREE.WebGLRenderer({
-    canvas,
-    antialias: true,
-    alpha: true,
-    preserveDrawingBuffer: true,
-  });
-  renderer.setPixelRatio(Math.min(window.devicePixelRatio, 2));
-  renderer.setSize(initSize.width, initSize.height, false);
-  renderer.shadowMap.enabled = true;
-  renderer.shadowMap.type = THREE.PCFSoftShadowMap;
-  renderer.toneMapping = THREE.ACESFilmicToneMapping;
-  renderer.toneMappingExposure = 1.08;
-
+  // Safe CPU-only Three.js containers (never require a WebGL context until initWebglRenderer runs!)
   const scene = new THREE.Scene();
-
+  const initSize = getStageSize();
   const camera = new THREE.PerspectiveCamera(36, initSize.width / initSize.height, 0.05, 50);
   camera.position.set(...CAMERA_VIEWS.front.pos);
 
-  const controls = new OrbitControls(camera, canvas);
-  controls.enableDamping = true;
-  controls.dampingFactor = 0.08;
-  controls.target.set(...CAMERA_VIEWS.front.target);
-  controls.minDistance = 0.9;
-  controls.maxDistance = 8.0;
-  controls.maxPolarAngle = Math.PI * 0.495;
-  controls.update();
+  let renderer: THREE.WebGLRenderer | null = null;
+  let controls: OrbitControls | null = null;
+  let webglAvailable = false;
+  let animateLoopStarted = false;
 
   // Soft 3-point studio lighting tailored for plush sheen & clearcoat eye highlights
   const hemiLight = new THREE.HemisphereLight(0xfffaf0, 0x7b8196, 1.15);
@@ -263,10 +252,7 @@ async function initStudio() {
   let skeletonVisible = params.get("skeleton") === "1";
   let frozenTimeSec: number | null = params.has("t") ? Number(params.get("t")) : null;
 
-  const theatreState = await fetch("/theatre-state.json")
-    .then((r) => (r.ok ? (r.json() as Promise<Record<string, unknown>>) : undefined))
-    .catch(() => undefined);
-  const theatreRig: TheatreCameraRig = createTheatreCameraRig(theatreState);
+  let theatreRig: TheatreCameraRig | null = null;
 
   const loader = new GLTFLoader();
   let autoRig: AutoRigInstance | null = null;
@@ -391,6 +377,7 @@ async function initStudio() {
   };
 
   const focusCameraOnObject = (targetObj: THREE.Object3D | null) => {
+    if (!webglAvailable || !controls) return;
     if (!targetObj) {
       setCameraView("front");
       return;
@@ -496,14 +483,14 @@ async function initStudio() {
     setActiveButton("[data-action]", "action", action);
     if (autoRig && frozenTimeSec !== null) {
       autoRig.applyAction(currentAction, frozenTimeSec);
-      renderer.render(scene, camera);
+      if (renderer) renderer.render(scene, camera);
     }
   };
 
   const setCameraView = (mode: CameraViewMode) => {
     currentCamMode = mode;
     setActiveButton("[data-cam]", "cam", mode);
-    if (mode !== "theatre") {
+    if (mode !== "theatre" && controls) {
       const cfg = CAMERA_VIEWS[mode];
       camera.position.set(...cfg.pos);
       controls.target.set(...cfg.target);
@@ -594,6 +581,66 @@ async function initStudio() {
   const gizmoDotX = document.getElementById("gizmo-dot-x") as HTMLButtonElement | null;
   const gizmoDotY = document.getElementById("gizmo-dot-y") as HTMLButtonElement | null;
   const gizmoDotZ = document.getElementById("gizmo-dot-z") as HTMLButtonElement | null;
+  const drawer = document.getElementById("saas-drawer") as HTMLElement;
+  const toggleDrawerBtn = document.getElementById("btn-saas-drawer") as HTMLButtonElement;
+  const hudPanel = document.getElementById("hud-panel") as HTMLElement;
+  const drawerBackdropEl = document.getElementById("drawer-backdrop") as HTMLElement;
+  const toggleInspectorBtn = document.getElementById("btn-toggle-inspector") as HTMLButtonElement;
+  const closeInspectorBtn = document.getElementById("btn-close-inspector") as HTMLButtonElement;
+  const zenModeBtn = document.getElementById("btn-zen-mode") as HTMLButtonElement;
+  const zenExitPill = document.getElementById("btn-zen-exit") as HTMLButtonElement;
+  const apiStatusBtn = document.getElementById("btn-api-status") as HTMLButtonElement;
+  const topbarApiDot = document.getElementById("topbar-api-dot") as HTMLElement;
+  const topbarApiText = document.getElementById("topbar-api-text") as HTMLElement;
+  const shortcutsHelpBtn = document.getElementById("btn-shortcuts-help") as HTMLButtonElement;
+  const shortcutsPopover = document.getElementById("shortcuts-popover") as HTMLElement;
+  const closeShortcutsBtn = document.getElementById("btn-close-shortcuts") as HTMLButtonElement;
+
+  let isZenMode = false;
+
+  const isOverlayBreakpoint = () => window.innerWidth <= 1024;
+
+  const syncDrawerBackdrop = () => {
+    const anyOverlayOpen =
+      !isZenMode &&
+      isOverlayBreakpoint() &&
+      (drawer.classList.contains("open") || hudPanel.classList.contains("open"));
+    drawerBackdropEl.classList.toggle("hidden", !anyOverlayOpen);
+    toggleDrawerBtn.setAttribute("aria-expanded", String(drawer.classList.contains("open")));
+    toggleInspectorBtn.setAttribute("aria-expanded", String(hudPanel.classList.contains("open")));
+    toggleInspectorBtn.classList.toggle("active", hudPanel.classList.contains("open"));
+  };
+
+  const setInspectorOpen = (open: boolean, persist = true) => {
+    if (open && isOverlayBreakpoint()) {
+      drawer.classList.remove("open");
+      document.querySelectorAll<HTMLButtonElement>("[data-rail-panel]").forEach((b) => b.classList.remove("active"));
+    }
+    hudPanel.classList.toggle("open", open);
+    if (persist) {
+      localStorage.setItem("nuwa_inspector_open", open ? "1" : "0");
+    }
+    syncDrawerBackdrop();
+  };
+
+  const setDrawerOpen = (open: boolean, persist = true) => {
+    if (open && isOverlayBreakpoint()) {
+      hudPanel.classList.remove("open");
+    }
+    drawer.classList.toggle("open", open);
+    if (persist) {
+      localStorage.setItem("nuwa_drawer_open", open ? "1" : "0");
+    }
+    syncDrawerBackdrop();
+  };
+
+  const setZenMode = (enabled: boolean) => {
+    isZenMode = enabled;
+    appShellEl.classList.toggle("zen-mode", enabled);
+    zenModeBtn.classList.toggle("active", enabled);
+    zenExitPill.classList.toggle("hidden", !enabled);
+    syncDrawerBackdrop();
+  };
 
   const renderOutliner = () => {
     const query = (outlinerFilterInput?.value || "").trim().toLowerCase();
@@ -669,6 +716,9 @@ async function initStudio() {
     applySelectionHighlight(mesh);
     syncInspectorSelectionUi();
     renderOutliner();
+    if (mesh && !hudPanel.classList.contains("open")) {
+      setInspectorOpen(true, false);
+    }
   };
 
   const rebuildScenePartsAndOutliner = (rootObj: THREE.Object3D) => {
@@ -741,6 +791,10 @@ async function initStudio() {
     rigUrl?: string,
     options?: { animateBuildUp?: boolean },
   ) => {
+    if (!webglAvailable) {
+      telemetryEl.textContent = "WebGL 不可用 · 安全交互模式";
+      return;
+    }
     telemetryEl.textContent = "Loading 3D asset...";
     const [rigConfig, gltf] = await Promise.all([
       rigUrl
@@ -790,9 +844,7 @@ async function initStudio() {
     }
   };
 
-  await loadAsset(initialModelUrl, initialRigUrl);
-
-  // Wire HUD controls
+  // Wire HUD controls BEFORE initializing WebGL so UI remains 100% responsive even if WebGL fails
   document.querySelectorAll<HTMLButtonElement>("[data-action]").forEach((btn) => {
     btn.addEventListener("click", () => {
       setAction(btn.dataset.action as ActionName);
@@ -816,10 +868,13 @@ async function initStudio() {
   });
 
   rigSelfCheckBtn.addEventListener("click", () => {
+    if (!webglAvailable) return;
+    if (!hudPanel.classList.contains("open")) {
+      setInspectorOpen(true, false);
+    }
     const isHidden = rigQaReportEl.classList.contains("hidden");
     const report = runAndRenderRigSelfCheck(true);
-    if (!isHidden && report?.ok) {
-      // Re-running keeps it fresh and visible; also briefly turn on Skeleton X-Ray if user wants to inspect
+    if (!isHidden && report?.ok && renderer) {
       renderer.render(scene, camera);
     }
   });
@@ -852,10 +907,8 @@ async function initStudio() {
   setSkeletonVisible(skeletonVisible);
 
   // ---- Conversational Agent Workspace & SaaS API Wiring ----
-  const drawer = document.getElementById("saas-drawer") as HTMLElement;
-  const toggleDrawerBtn = document.getElementById("btn-saas-drawer") as HTMLButtonElement;
-  const closeDrawerBtn = document.getElementById("btn-close-drawer") as HTMLButtonElement;
   const newChatBtn = document.getElementById("btn-new-chat") as HTMLButtonElement;
+  const closeDrawerBtn = document.getElementById("btn-close-drawer") as HTMLButtonElement;
   const serverBadgeEl = document.getElementById("saas-server-badge") as HTMLElement;
   const apiKeyInput = document.getElementById("input-api-key") as HTMLInputElement;
   const jobNameInput = document.getElementById("input-job-name") as HTMLInputElement;
@@ -1051,10 +1104,7 @@ async function initStudio() {
     setRefPopoverOpen(false);
   });
 
-  // Pause live auto-turntable as soon as user drags the 3D viewport manually
-  controls.addEventListener("start", () => {
-    liveTurntableActive = false;
-  });
+  // Live turntable pauses when user starts dragging controls (attached in initWebglRenderer)
 
   apiKeyInput.value = localStorage.getItem("nuwa_api_key") || "";
   apiKeyInput.addEventListener("change", () => {
@@ -1301,12 +1351,36 @@ async function initStudio() {
     }
   };
 
+  const setApiStatusUi = (
+    mode: "checking" | "online" | "auth_needed" | "offline",
+    pillText: string,
+    drawerSubText: string,
+  ) => {
+    topbarApiDot.className = `api-dot ${mode === "checking" ? "offline" : mode === "auth_needed" ? "error" : mode}`;
+    topbarApiText.textContent = pillText;
+    serverBadgeEl.textContent = drawerSubText;
+    serverBadgeEl.style.color = mode === "online" ? "" : "#f2cc8f";
+    if (mode === "offline") {
+      submitJobBtn.title = "当前处于离线静态模式 — 请先启动服务或前往 API 设置";
+      submitJobBtn.querySelector("span")!.textContent = "↑ 配置/发送";
+    } else if (mode === "auth_needed") {
+      submitJobBtn.title = "需要有效 API Key — 点击左侧 API 设置填写";
+      submitJobBtn.querySelector("span")!.textContent = "↑ 需 API Key";
+    } else {
+      submitJobBtn.title = "发送 (Enter)";
+      submitJobBtn.querySelector("span")!.textContent = "↑ 发送";
+    }
+  };
+
   const refreshJobs = async () => {
     if (!saasApiAvailable) return;
     try {
       const res = await fetch("/api/v1/jobs?limit=25", { headers: getApiHeaders() });
       if (!res.ok) {
         jobsListFullEl.innerHTML = `<li class="jobs-empty">需要有效 API Key (${res.status})</li>`;
+        if (res.status === 401) {
+          setApiStatusUi("auth_needed", "需 API Key", "需要 API Key（点击前往填写）");
+        }
         return;
       }
       const data = (await res.json()) as { jobs: SaasJobDto[] };
@@ -1570,20 +1644,33 @@ async function initStudio() {
           : info.llmConfigured
             ? "Pi AI Ready"
             : "Sculta Direct";
-      serverBadgeEl.textContent = `${info.authRequired ? "API Key" : "Open Demo"} · ${llmTag}`;
-      serverBadgeEl.style.color = "";
+      const hasKey = Boolean(apiKeyInput.value.trim());
+      if (info.authRequired && !hasKey) {
+        setApiStatusUi("auth_needed", "需 API Key", `API Online · 请先填写 API Key (${llmTag})`);
+      } else {
+        setApiStatusUi(
+          "online",
+          info.llm?.modelId ? `在线 · ${info.llm.modelId}` : "API 已连接",
+          `${info.authRequired ? "API Key" : "Open Demo"} · ${llmTag}`,
+        );
+      }
       await refreshJobs();
     } catch {
       saasApiAvailable = false;
-      serverBadgeEl.textContent = "静态预览模式（启动 SaaS 服务端以启用在线对话与生成）";
-      serverBadgeEl.style.color = "#f2cc8f";
+      setApiStatusUi(
+        "offline",
+        "静态预览",
+        "静态预览模式（点击配置 API 或启动服务端）",
+      );
     }
   };
 
   const setSaasTab = (tab: "prompt" | "sculta") => {
     activeTab = tab;
     document.querySelectorAll<HTMLButtonElement>("[data-saas-tab]").forEach((btn) => {
-      btn.classList.toggle("active", btn.dataset.saasTab === tab);
+      const isSelected = btn.dataset.saasTab === tab;
+      btn.classList.toggle("active", isSelected);
+      btn.setAttribute("aria-selected", String(isSelected));
     });
     promptPane.classList.toggle("hidden", tab !== "prompt");
     scultaPane.classList.toggle("hidden", tab !== "sculta");
@@ -1597,7 +1684,8 @@ async function initStudio() {
 
   toggleDrawerBtn.addEventListener("click", () => {
     const opening = !drawer.classList.contains("open");
-    drawer.classList.toggle("open", opening);
+    if (isZenMode && opening) setZenMode(false);
+    setDrawerOpen(opening, true);
     document.querySelectorAll<HTMLButtonElement>("[data-rail-panel]").forEach((b) => {
       b.classList.toggle("active", opening && b.dataset.railPanel === activeRailPanel);
     });
@@ -1607,10 +1695,56 @@ async function initStudio() {
   });
 
   closeDrawerBtn.addEventListener("click", () => {
-    drawer.classList.remove("open");
+    setDrawerOpen(false, true);
     document.querySelectorAll<HTMLButtonElement>("[data-rail-panel]").forEach((b) => {
       b.classList.remove("active");
     });
+  });
+
+  toggleInspectorBtn.addEventListener("click", () => {
+    if (isZenMode) setZenMode(false);
+    setInspectorOpen(!hudPanel.classList.contains("open"), true);
+  });
+
+  closeInspectorBtn.addEventListener("click", () => {
+    setInspectorOpen(false, true);
+  });
+
+  drawerBackdropEl.addEventListener("click", () => {
+    setDrawerOpen(false, false);
+    setInspectorOpen(false, false);
+    document.querySelectorAll<HTMLButtonElement>("[data-rail-panel]").forEach((b) => b.classList.remove("active"));
+  });
+
+  zenModeBtn.addEventListener("click", () => {
+    setZenMode(!isZenMode);
+    handleViewportResize();
+  });
+
+  zenExitPill.addEventListener("click", () => {
+    setZenMode(false);
+    handleViewportResize();
+  });
+
+  const openApiSettings = () => {
+    if (isZenMode) setZenMode(false);
+    activateRailPanel("settings", true);
+    setTimeout(() => apiKeyInput.focus(), 50);
+  };
+
+  apiStatusBtn.addEventListener("click", openApiSettings);
+  serverBadgeEl.addEventListener("click", openApiSettings);
+  webglOpenSettingsBtn.addEventListener("click", openApiSettings);
+
+  shortcutsHelpBtn.addEventListener("click", () => {
+    const opening = shortcutsPopover.classList.contains("hidden");
+    shortcutsPopover.classList.toggle("hidden", !opening);
+    shortcutsHelpBtn.setAttribute("aria-expanded", String(opening));
+  });
+
+  closeShortcutsBtn.addEventListener("click", () => {
+    shortcutsPopover.classList.add("hidden");
+    shortcutsHelpBtn.setAttribute("aria-expanded", "false");
   });
 
   loadTemplateBtn.addEventListener("click", async () => {
@@ -1720,7 +1854,12 @@ async function initStudio() {
     if (!saasApiAvailable) {
       chatWelcomeEl.classList.add("hidden");
       chatThreadEl.appendChild(createUserBubbleElement(rawText));
-      showNoticeMessage("当前处于静态预览模式，请先运行 `npm run start` 启动 SaaS 服务端以启用对话式 AI 建模。");
+      const offlineTurn = createAssistantTurnView(
+        "当前处于**离线静态预览模式**，暂未连接到 SaaS 生成服务端。你可以先点击右上角「静态预览」前往配置 API 或启动服务端，再试一次。",
+      );
+      offlineTurn.renderArtifacts([{ label: "⚙ 打开 API 设置", onClick: openApiSettings }]);
+      chatThreadEl.appendChild(offlineTurn.el);
+      scrollChatToBottom();
       promptInput.value = "";
       autoGrowComposer();
       return;
@@ -1954,14 +2093,15 @@ async function initStudio() {
   let activeRailPanel = "create";
 
   const activateRailPanel = (panelName: string, forceOpen = false) => {
+    if (isZenMode) setZenMode(false);
     const isSame = activeRailPanel === panelName;
     if (!forceOpen && isSame && drawer.classList.contains("open")) {
-      drawer.classList.remove("open");
+      setDrawerOpen(false, true);
       document.querySelectorAll<HTMLButtonElement>("[data-rail-panel]").forEach((b) => b.classList.remove("active"));
       return;
     }
     activeRailPanel = panelName;
-    drawer.classList.add("open");
+    setDrawerOpen(true, true);
     leftPanelTitle.textContent = RAIL_TITLES[panelName] || "Nuwa 3D Agent";
     newChatBtn.classList.toggle("hidden", panelName !== "create");
     document.querySelectorAll<HTMLButtonElement>("[data-rail-panel]").forEach((b) => {
@@ -2068,11 +2208,11 @@ async function initStudio() {
     isKitbashAlignActive = false;
     kitbashAlignBar.classList.add("hidden");
     if (autoRig) autoRig.root.visible = true;
-    controls.enabled = true;
+    if (controls) controls.enabled = true;
   };
 
   const enterKitbashAlignMode = async (job: SaasJobDto) => {
-    if (!job.artifacts["ref.glb"] || !job.artifacts["addons.glb"]) return;
+    if (!webglAvailable || !job.artifacts["ref.glb"] || !job.artifacts["addons.glb"]) return;
     exitKitbashAlignMode();
     kitbashAlignJob = job;
     isKitbashAlignActive = true;
@@ -2123,7 +2263,7 @@ async function initStudio() {
 
       const tc = new TransformControls(camera, canvas);
       tc.addEventListener("dragging-changed", (ev) => {
-        controls.enabled = !ev.value;
+        if (controls) controls.enabled = !ev.value;
       });
       tc.attach(addonsWrapper);
       scene.add(tc.getHelper());
@@ -2530,6 +2670,27 @@ async function initStudio() {
       return;
     }
 
+    if (ev.key === "Tab") {
+      ev.preventDefault();
+      setZenMode(!isZenMode);
+      handleViewportResize();
+      return;
+    }
+    if (ev.key === "Escape") {
+      if (!shortcutsPopover.classList.contains("hidden")) {
+        shortcutsPopover.classList.add("hidden");
+        shortcutsHelpBtn.setAttribute("aria-expanded", "false");
+        return;
+      }
+      if (isZenMode) {
+        setZenMode(false);
+        handleViewportResize();
+        return;
+      }
+      selectPartMesh(null);
+      return;
+    }
+
     if (ev.key === "1") setCameraView("front");
     else if (ev.key === "3") setCameraView("side");
     else if (ev.key === "7") setCameraView("top");
@@ -2538,25 +2699,71 @@ async function initStudio() {
     else if (ev.key === "g" || ev.key === "G") setGridVisible(!gridVisible);
     else if (ev.key === "z" || ev.key === "Z") setWireframeMode(!wireframeEnabled);
     else if (ev.key === "r" || ev.key === "R") setManualTurntable(!manualTurntableActive);
-    else if (ev.key === "Escape") selectPartMesh(null);
     else if (ev.code === "Space") {
       ev.preventDefault();
       setAnimationPaused(!animationPaused);
     }
   });
 
-  // Auto-connect SaaS backend when served from SaaS server (skip on standalone Vite :5173 unless ?drawer=1 so qa:browser has zero console errors)
+  // Auto-connect SaaS backend cleanly (skip on standalone Vite :5173 unless ?drawer=1 so qa:browser has zero console errors)
   if (window.location.port !== "5173" || params.get("drawer") === "1") {
     void detectSaasBackend();
+  } else {
+    setApiStatusUi("offline", "静态预览", "静态预览模式（独立前端展示）");
   }
 
-  // Expose deterministic QA handle for Playwright
-  const currentRig = autoRig as AutoRigInstance | null;
+  // Responsive initial panel state: collapse Right Inspector below 1440px unless explicitly saved/pinned
+  const savedInspectorPref = localStorage.getItem("nuwa_inspector_open");
+  const initialInspectorOpen =
+    params.get("inspector") === "1" ||
+    (savedInspectorPref !== null ? savedInspectorPref === "1" : window.innerWidth >= 1440);
+  setInspectorOpen(initialInspectorOpen, false);
+
+  const savedDrawerPref = localStorage.getItem("nuwa_drawer_open");
+  const initialDrawerOpen =
+    params.get("drawer") === "1" ||
+    (savedDrawerPref !== null ? savedDrawerPref === "1" : !isOverlayBreakpoint());
+  setDrawerOpen(initialDrawerOpen, false);
+
+  const setViewportControlsEnabled = (enabled: boolean) => {
+    const tip = enabled ? "" : "WebGL 3D 视口当前不可用";
+    const controlsToToggle: Array<HTMLButtonElement | null> = [
+      shadeSolidBtn,
+      shadeWireBtn,
+      toggleGridBtn,
+      toggleTurntableBtn,
+      toggleStageThemeBtn,
+      focusModelBtn,
+      playPauseBtn,
+      skeletonBtn,
+      rigSelfCheckBtn,
+      ...Array.from(document.querySelectorAll<HTMLButtonElement>("[data-action], [data-preset], [data-cam]")),
+    ];
+    for (const btn of controlsToToggle) {
+      if (!btn) continue;
+      btn.disabled = !enabled;
+      if (!enabled) {
+        btn.title = tip;
+      }
+    }
+    axisGizmoEl.classList.toggle("hidden", !enabled);
+  };
+
+  const showWebglFallback = (message: string) => {
+    webglAvailable = false;
+    webglFallbackMsgEl.textContent = message;
+    webglFallbackEl.classList.remove("hidden");
+    telemetryEl.textContent = "WebGL 不可用 · 安全交互模式";
+    telemetryEl.style.color = "#f2cc8f";
+    setViewportControlsEnabled(false);
+  };
+
+  // Expose deterministic QA handle for Playwright (`ready` flips true once bootWebglViewport settles!)
   window.__NUWA_QA__ = {
-    ready: true,
-    jointCount: currentRig?.jointCount ?? 0,
-    boundPartsCount: currentRig?.boundPartsCount ?? 0,
-    meshCount,
+    ready: false,
+    jointCount: 0,
+    boundPartsCount: 0,
+    meshCount: 0,
     getState: () => ({
       action: currentAction,
       preset: currentPreset,
@@ -2605,7 +2812,21 @@ async function initStudio() {
     place(gizmoVecZ, [0, 0, 1], gizmoLineZ, gizmoDotZ);
   };
 
+  const handleViewportResize = () => {
+    syncDrawerBackdrop();
+    if (!webglAvailable || !renderer) return;
+    const { width, height } = getStageSize();
+    camera.aspect = width / height;
+    camera.updateProjectionMatrix();
+    renderer.setSize(width, height, false);
+    renderer.render(scene, camera);
+  };
+
   const animate = () => {
+    if (!webglAvailable || !renderer) {
+      animateLoopStarted = false;
+      return;
+    }
     requestAnimationFrame(animate);
     const nowSec = clock.getElapsedTime();
     const elapsed =
@@ -2651,10 +2872,10 @@ async function initStudio() {
       }
     }
 
-    if (currentCamMode === "theatre") {
+    if (currentCamMode === "theatre" && theatreRig) {
       const t = elapsed % theatreRig.durationSeconds;
       theatreRig.applyToCamera(camera, t);
-    } else {
+    } else if (controls) {
       controls.update();
     }
 
@@ -2662,28 +2883,94 @@ async function initStudio() {
     renderer.render(scene, camera);
   };
 
-  animate();
+  const bootWebglViewport = async () => {
+    try {
+      const size = getStageSize();
+      if (!renderer) {
+        renderer = new THREE.WebGLRenderer({
+          canvas,
+          antialias: true,
+          alpha: true,
+          preserveDrawingBuffer: true,
+        });
+        renderer.setPixelRatio(Math.min(window.devicePixelRatio, 2));
+        renderer.shadowMap.enabled = true;
+        renderer.shadowMap.type = THREE.PCFSoftShadowMap;
+        renderer.toneMapping = THREE.ACESFilmicToneMapping;
+        renderer.toneMappingExposure = 1.08;
+      }
+      renderer.setSize(size.width, size.height, false);
 
-  const handleViewportResize = () => {
-    const { width, height } = getStageSize();
-    camera.aspect = width / height;
-    camera.updateProjectionMatrix();
-    renderer.setSize(width, height, false);
-    renderer.render(scene, camera);
+      if (!controls) {
+        controls = new OrbitControls(camera, canvas);
+        controls.enableDamping = true;
+        controls.dampingFactor = 0.08;
+        controls.target.set(...CAMERA_VIEWS.front.target);
+        controls.minDistance = 0.9;
+        controls.maxDistance = 8.0;
+        controls.maxPolarAngle = Math.PI * 0.495;
+        controls.update();
+        controls.addEventListener("start", () => {
+          liveTurntableActive = false;
+        });
+      }
+
+      webglAvailable = true;
+      webglFallbackEl.classList.add("hidden");
+      telemetryEl.style.color = "";
+      setViewportControlsEnabled(true);
+      setCameraView(currentCamMode);
+
+      if (!animateLoopStarted) {
+        animateLoopStarted = true;
+        animate();
+      }
+
+      if (!theatreRig) {
+        const theatreState = await fetch("/theatre-state.json")
+          .then((r) => (r.ok ? (r.json() as Promise<Record<string, unknown>>) : undefined))
+          .catch(() => undefined);
+        if (theatreState) {
+          theatreRig = createTheatreCameraRig(theatreState);
+        }
+      }
+
+      await loadAsset(initialModelUrl, initialRigUrl);
+    } catch (err) {
+      console.error("[NuwaStudio] WebGL init failed:", err);
+      showWebglFallback(
+        "当前浏览器环境无法初始化 WebGL 3D 视口（常见于硬件加速关闭或软件渲染限制）。您仍可正常使用左侧对话创作、Sculta 代码、资产历史与 API 设置。",
+      );
+    } finally {
+      if (window.__NUWA_QA__) {
+        window.__NUWA_QA__.ready = true;
+      }
+    }
   };
+
+  canvas.addEventListener("webglcontextlost", (ev) => {
+    ev.preventDefault();
+    showWebglFallback("3D WebGL 渲染上下文已断开，请点击「重试加载 3D 视口」或检查浏览器硬件加速设置。");
+  });
+
+  canvas.addEventListener("webglcontextrestored", () => {
+    void bootWebglViewport();
+  });
+
+  webglRetryBtn.addEventListener("click", () => {
+    void bootWebglViewport();
+  });
 
   if (typeof ResizeObserver !== "undefined") {
     const ro = new ResizeObserver(handleViewportResize);
     ro.observe(viewportStage);
   }
   window.addEventListener("resize", handleViewportResize);
+
+  // Boot 3D viewport asynchronously AFTER every UI control has already been bound!
+  void bootWebglViewport();
 }
 
 initStudio().catch((err) => {
-  console.error("[NuwaStudio] Failed to initialize:", err);
-  const telemetryEl = document.getElementById("telemetry");
-  if (telemetryEl) {
-    telemetryEl.textContent = `Init error: ${String(err)}`;
-    telemetryEl.style.color = "#ff7b7b";
-  }
+  console.error("[NuwaStudio] Unexpected startup error:", err);
 });

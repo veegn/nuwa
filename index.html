@@ -15,12 +15,12 @@
       <!-- TOP DCC HEADER BAR -->
       <header class="dcc-topbar">
         <div class="topbar-left">
-          <div class="brand-compact">
-            <span class="brand-dot"></span>
+          <h1 class="brand-compact">
+            <span class="brand-dot" aria-hidden="true"></span>
             <span class="brand-name">NUWA</span>
             <span class="brand-tag">3D STUDIO</span>
-          </div>
-          <span class="topbar-divider"></span>
+          </h1>
+          <span class="topbar-divider" aria-hidden="true"></span>
           <div class="asset-breadcrumb" id="asset-breadcrumb">
             <span class="asset-title" id="topbar-asset-name">Plush Mascot</span>
             <span class="asset-ver-badge" id="topbar-asset-ver">v1</span>
@@ -30,6 +30,7 @@
             id="btn-saas-drawer"
             data-testid="toggle-saas-drawer"
             type="button"
+            aria-expanded="true"
             title="展开/折叠左侧创作面板"
           >
             + 创作面板
@@ -47,9 +48,38 @@
             <button class="seg-btn" id="btn-toggle-stage-theme" type="button" title="切换亮/暗影棚背景">暗影棚</button>
           </div>
           <button class="seg-btn" id="btn-focus-model" type="button" title="聚焦模型 (F)">聚焦</button>
+          <button
+            class="seg-btn"
+            id="btn-zen-mode"
+            data-testid="btn-zen-mode"
+            type="button"
+            title="纯净预览模式（隐藏左右侧栏 · Tab）"
+          >
+            纯净
+          </button>
         </div>
 
         <div class="topbar-right">
+          <button
+            class="btn-top-pill api-status-pill"
+            id="btn-api-status"
+            data-testid="btn-api-status"
+            type="button"
+            title="点击打开 API 与连接设置"
+          >
+            <span class="api-dot" id="topbar-api-dot" aria-hidden="true"></span>
+            <span id="topbar-api-text">检测连接...</span>
+          </button>
+          <button
+            class="btn-top-pill"
+            id="btn-toggle-inspector"
+            data-testid="btn-toggle-inspector"
+            type="button"
+            aria-expanded="true"
+            title="展开/折叠右侧属性与绑骨检查器"
+          >
+            检查器
+          </button>
           <div class="telemetry" id="telemetry" data-testid="telemetry">Loading model...</div>
         </div>
       </header>
@@ -119,7 +149,14 @@
           <div class="drawer-header">
             <div class="drawer-title-stack">
               <h2 id="left-panel-title">Nuwa 3D Agent</h2>
-              <p class="drawer-sub" id="saas-server-badge">静态预览模式</p>
+              <button
+                class="drawer-sub-btn"
+                id="saas-server-badge"
+                type="button"
+                title="点击前往 API 与连接设置"
+              >
+                检测服务状态...
+              </button>
             </div>
             <div class="drawer-header-actions">
               <button
@@ -131,20 +168,52 @@
               >
                 + 新对话
               </button>
-              <button class="btn-icon" id="btn-close-drawer" title="收起左侧面板" aria-label="Close drawer">✕</button>
+              <button
+                class="btn-icon icon-btn"
+                id="btn-close-drawer"
+                type="button"
+                title="收起左侧面板"
+                aria-label="收起创作面板"
+              >
+                <svg width="16" height="16" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.75" stroke-linecap="round" aria-hidden="true">
+                  <path d="M4 4l8 8M12 4l-8 8" />
+                </svg>
+              </button>
             </div>
           </div>
 
           <!-- PANEL VIEW 1: CONVERSATIONAL AI AGENT WORKSPACE -->
           <div class="rail-pane rail-pane-chat" data-pane="create">
-            <div class="mode-tabs" role="tablist">
-              <button class="tab-btn active" data-saas-tab="prompt" data-testid="tab-prompt">💬 AI 对话</button>
-              <button class="tab-btn" data-saas-tab="sculta" data-testid="tab-sculta">&lt;/&gt; Sculta 代码</button>
+            <div class="mode-tabs" role="tablist" aria-label="AI 对话与代码模式">
+              <button
+                class="tab-btn active"
+                type="button"
+                role="tab"
+                id="tab-btn-prompt"
+                aria-selected="true"
+                aria-controls="prompt-pane"
+                data-saas-tab="prompt"
+                data-testid="tab-prompt"
+              >
+                💬 AI 对话
+              </button>
+              <button
+                class="tab-btn"
+                type="button"
+                role="tab"
+                id="tab-btn-sculta"
+                aria-selected="false"
+                aria-controls="sculta-pane"
+                data-saas-tab="sculta"
+                data-testid="tab-sculta"
+              >
+                &lt;/&gt; Sculta 代码
+              </button>
             </div>
 
             <!-- CONVERSATION MODE VIEW -->
-            <div class="chat-workspace" id="prompt-pane">
-              <div class="agent-chat-thread" id="agent-chat-thread" data-testid="agent-chat-thread">
+            <div class="chat-workspace" id="prompt-pane" role="tabpanel" aria-labelledby="tab-btn-prompt">
+              <div class="agent-chat-thread" id="agent-chat-thread" data-testid="agent-chat-thread" aria-live="polite">
                 <!-- Empty / Welcome Starter Card (hidden once conversation starts) -->
                 <div class="chat-welcome" id="chat-welcome" data-testid="chat-welcome">
                   <div class="welcome-emblem">✦</div>
@@ -207,7 +276,11 @@
                   <span>在线 CC0 / CC-BY 参考与命名</span>
                   <div class="ref-popover-head-actions">
                     <button class="btn-link hidden" id="btn-clear-ref" type="button">清除已选</button>
-                    <button class="btn-icon-xs" id="btn-close-ref-popover" type="button" title="收起参考检索">✕</button>
+                    <button class="btn-icon-xs icon-btn-sm" id="btn-close-ref-popover" type="button" title="收起参考检索" aria-label="收起参考检索">
+                      <svg width="12" height="12" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" aria-hidden="true">
+                        <path d="M4 4l8 8M12 4l-8 8" />
+                      </svg>
+                    </button>
                   </div>
                 </div>
                 <div class="ref-name-row">
@@ -297,7 +370,7 @@
             </div>
 
             <!-- POWER-USER SCULTA DIRECT CODE MODE -->
-            <div class="sculta-workspace hidden" id="sculta-pane">
+            <div class="sculta-workspace hidden" id="sculta-pane" role="tabpanel" aria-labelledby="tab-btn-sculta">
               <div class="drawer-field">
                 <div class="label-row">
                   <label for="input-sculta">Sculta-Pipe 源码</label>
@@ -359,17 +432,50 @@
           </div>
         </aside>
 
+        <!-- Responsive Floating Drawer Backdrop (<= 1024px) -->
+        <div class="drawer-backdrop hidden" id="drawer-backdrop" aria-hidden="true"></div>
+
         <!-- CENTER 3D VIEWPORT STAGE -->
         <main class="viewport-stage" id="viewport-stage">
           <canvas id="studio-canvas"></canvas>
+
+          <!-- Graceful WebGL Fallback Overlay (P0: keeps UI 100% responsive if WebGL fails or loses context) -->
+          <div class="webgl-fallback hidden" id="webgl-fallback" data-testid="webgl-fallback" role="alert">
+            <div class="webgl-fallback-card">
+              <div class="webgl-fallback-icon" aria-hidden="true">⚠</div>
+              <h3>3D WebGL 视口暂时不可用</h3>
+              <p id="webgl-fallback-msg">
+                当前浏览器环境未能初始化 WebGL 上下文（如关闭了硬件加速或 GPU 资源受限）。您仍可正常使用左侧对话创作、Sculta 代码编译、历史资产管理及 API 配置。
+              </p>
+              <div class="webgl-fallback-actions">
+                <button class="btn btn-primary" id="btn-webgl-retry" type="button">↻ 重试加载 3D 视口</button>
+                <button class="btn" id="btn-webgl-open-settings" type="button">配置 API 与设置</button>
+              </div>
+            </div>
+          </div>
 
           <!-- Top-Left Viewport Selection Pill (appears when user clicks a 3D mesh!) -->
           <div class="viewport-selection-pill hidden" id="viewport-selection-pill" data-testid="viewport-selection-pill">
             <span class="sel-dot"></span>
             <span id="viewport-sel-name">part</span>
             <button class="btn-link" id="btn-sel-ai-edit" type="button">@AI修改</button>
-            <button class="btn-icon-xs" id="btn-sel-clear" type="button" title="取消选中">✕</button>
+            <button class="btn-icon-xs icon-btn-sm" id="btn-sel-clear" type="button" title="取消选中" aria-label="取消选中部件">
+              <svg width="12" height="12" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" aria-hidden="true">
+                <path d="M4 4l8 8M12 4l-8 8" />
+              </svg>
+            </button>
           </div>
+
+          <!-- Zen Mode Floating Restore Pill -->
+          <button
+            class="zen-exit-pill hidden"
+            id="btn-zen-exit"
+            data-testid="btn-zen-exit"
+            type="button"
+            title="退出纯净预览模式 (Tab)"
+          >
+            退出纯净预览 (Tab)
+          </button>
 
           <!-- Top-Center Live 3D Sculpting Draft Badge (visible while streaming geometry onto stage) -->
           <div class="draft-sculpt-badge hidden" id="draft-sculpt-badge" data-testid="draft-sculpt-badge">
@@ -389,7 +495,11 @@
             <button class="btn btn-primary btn-compact" id="btn-align-apply" data-testid="btn-align-apply" type="button">
               ✓ 应用合并 GLB
             </button>
-            <button class="btn-icon-xs" id="btn-align-exit" type="button" title="退出对齐模式">✕</button>
+            <button class="btn-icon-xs icon-btn-sm" id="btn-align-exit" type="button" title="退出对齐模式" aria-label="退出配件对齐模式">
+              <svg width="12" height="12" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" aria-hidden="true">
+                <path d="M4 4l8 8M12 4l-8 8" />
+              </svg>
+            </button>
           </div>
 
           <!-- Top-Right Interactive 3D Orientation Axis Gizmo (Blender style) -->
@@ -406,27 +516,78 @@
 
           <!-- Bottom-Center Floating Action & Animation Dock (Blender/Mixamo/Tripo style) -->
           <div class="viewport-dock" aria-label="Animation Playback Dock">
-            <button class="dock-play-btn" id="btn-play-pause" type="button" title="暂停/播放动作 (Space)">
+            <button
+              class="dock-play-btn"
+              id="btn-play-pause"
+              type="button"
+              title="暂停/播放动作 (Space)"
+              aria-label="暂停或播放骨骼动画"
+            >
               <svg viewBox="0 0 16 16" width="12" height="12" fill="currentColor" aria-hidden="true">
                 <rect x="3.5" y="2.5" width="3" height="11" rx="0.8" />
                 <rect x="9.5" y="2.5" width="3" height="11" rx="0.8" />
               </svg>
             </button>
             <span class="dock-sep"></span>
-            <button class="btn dock-btn active" data-action="idle" data-testid="action-idle">Idle 待机</button>
-            <button class="btn dock-btn" data-action="wave" data-testid="action-wave">Wave 挥手</button>
-            <button class="btn dock-btn" data-action="jump" data-testid="action-jump">Jump 跳跃</button>
-            <button class="btn dock-btn" data-action="bow" data-testid="action-bow">Bow 鞠躬</button>
-            <button class="btn dock-btn" data-action="apose" data-testid="action-apose">A-Pose</button>
+            <button class="btn dock-btn active" type="button" data-action="idle" data-testid="action-idle">Idle 待机</button>
+            <button class="btn dock-btn" type="button" data-action="wave" data-testid="action-wave">Wave 挥手</button>
+            <button class="btn dock-btn" type="button" data-action="jump" data-testid="action-jump">Jump 跳跃</button>
+            <button class="btn dock-btn" type="button" data-action="bow" data-testid="action-bow">Bow 鞠躬</button>
+            <button class="btn dock-btn" type="button" data-action="apose" data-testid="action-apose">A-Pose</button>
           </div>
 
-          <div class="viewport-hint">
-            左键旋转 · 右键平移 · 滚轮缩放 · 点击选中部件 · 1/3/7 视角 · F 聚焦
+          <div class="viewport-hint" id="viewport-hint">
+            左键旋转 · 右键平移 · 滚轮缩放 · 点击部件 · 1/3/7 视角 · Tab 纯净
+          </div>
+
+          <button
+            class="shortcuts-help-btn"
+            id="btn-shortcuts-help"
+            data-testid="btn-shortcuts-help"
+            type="button"
+            aria-expanded="false"
+            aria-label="查看交互快捷键指南"
+            title="快捷键与操作指南"
+          >
+            ?
+          </button>
+
+          <div class="shortcuts-popover hidden" id="shortcuts-popover" role="dialog" aria-label="快捷键指南">
+            <div class="shortcuts-popover-head">
+              <strong>3D 视口快捷键</strong>
+              <button class="btn-icon-xs icon-btn-sm" id="btn-close-shortcuts" type="button" aria-label="关闭快捷键指南">
+                <svg width="12" height="12" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" aria-hidden="true">
+                  <path d="M4 4l8 8M12 4l-8 8" />
+                </svg>
+              </button>
+            </div>
+            <ul class="shortcut-list">
+              <li><span>左键 / 右键</span><kbd>旋转 / 平移</kbd></li>
+              <li><span>点击 3D 部件</span><kbd>选中 @修改</kbd></li>
+              <li><span>1 / 3 / 7</span><kbd>正 / 侧 / 顶视</kbd></li>
+              <li><span>F / Space</span><kbd>聚焦 / 启停动作</kbd></li>
+              <li><span>G / Z / R</span><kbd>网格 / 线框 / 转台</kbd></li>
+              <li><span>Tab</span><kbd>纯净预览模式</kbd></li>
+            </ul>
           </div>
         </main>
 
-        <!-- RIGHT DOCKED INSPECTOR PANEL (268px, Spline/Blender Properties style) -->
-        <aside class="hud-panel" aria-label="Studio Inspector">
+        <!-- RIGHT DOCKED INSPECTOR PANEL (Collapsible & responsive!) -->
+        <aside class="hud-panel" id="hud-panel" data-testid="hud-panel" aria-label="Studio Inspector">
+          <div class="inspector-drawer-bar">
+            <span class="inspector-drawer-title">属性与绑骨检查器</span>
+            <button
+              class="btn-icon icon-btn"
+              id="btn-close-inspector"
+              type="button"
+              title="收起右侧检查器"
+              aria-label="收起右侧检查器"
+            >
+              <svg width="15" height="15" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.75" stroke-linecap="round" aria-hidden="true">
+                <path d="M4 4l8 8M12 4l-8 8" />
+              </svg>
+            </button>
+          </div>
           <!-- Selected Part / Object Properties -->
           <section class="inspector-section" id="inspector-selection">
             <div class="inspector-head">
@@ -466,19 +627,19 @@
               <h2>材质预设 MATERIAL</h2>
             </div>
             <div class="swatch-grid">
-              <button class="btn swatch-btn active" data-preset="plush" data-testid="preset-plush">
+              <button class="btn swatch-btn active" type="button" data-preset="plush" data-testid="preset-plush">
                 <span class="swatch-orb swatch-plush"></span>
                 <span>Plush 绒面</span>
               </button>
-              <button class="btn swatch-btn" data-preset="clay" data-testid="preset-clay">
+              <button class="btn swatch-btn" type="button" data-preset="clay" data-testid="preset-clay">
                 <span class="swatch-orb swatch-clay"></span>
                 <span>Clay 软陶</span>
               </button>
-              <button class="btn swatch-btn" data-preset="cyber-metal" data-testid="preset-cyber-metal">
+              <button class="btn swatch-btn" type="button" data-preset="cyber-metal" data-testid="preset-cyber-metal">
                 <span class="swatch-orb swatch-cyber"></span>
                 <span>Cyber 金属</span>
               </button>
-              <button class="btn swatch-btn" data-preset="blueprint" data-testid="preset-blueprint">
+              <button class="btn swatch-btn" type="button" data-preset="blueprint" data-testid="preset-blueprint">
                 <span class="swatch-orb swatch-blueprint"></span>
                 <span>Blueprint 蓝图</span>
               </button>
@@ -491,15 +652,15 @@
               <h2>镜头与骨骼 CAMERA &amp; RIG</h2>
             </div>
             <div class="btn-grid">
-              <button class="btn active" data-cam="front" data-testid="cam-front">Front 正面</button>
-              <button class="btn" data-cam="iso" data-testid="cam-iso">ISO 等轴</button>
-              <button class="btn" data-cam="side" data-testid="cam-side">Side 侧面</button>
-              <button class="btn" data-cam="theatre" data-testid="cam-theatre">Theatre 运镜</button>
+              <button class="btn active" type="button" data-cam="front" data-testid="cam-front">Front 正面</button>
+              <button class="btn" type="button" data-cam="iso" data-testid="cam-iso">ISO 等轴</button>
+              <button class="btn" type="button" data-cam="side" data-testid="cam-side">Side 侧面</button>
+              <button class="btn" type="button" data-cam="theatre" data-testid="cam-theatre">Theatre 运镜</button>
             </div>
-            <button class="btn btn-wide" id="btn-skeleton" data-testid="toggle-skeleton">
+            <button class="btn btn-wide" id="btn-skeleton" type="button" data-testid="toggle-skeleton">
               Skeleton X-Ray: OFF
             </button>
-            <button class="btn btn-wide btn-rig-qa" id="btn-rig-selfcheck" data-testid="btn-rig-selfcheck">
+            <button class="btn btn-wide btn-rig-qa" id="btn-rig-selfcheck" type="button" data-testid="btn-rig-selfcheck">
               🩺 动作绑骨自检 (Rig Self-QA)
             </button>
             <div class="rig-qa-card hidden" id="rig-qa-report" data-testid="rig-qa-report">
