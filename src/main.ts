@@ -15,6 +15,12 @@ import { applyMaterialPreset, type MaterialPresetId } from "./materials/presets"
 import { createTheatreCameraRig, type TheatreCameraRig } from "./camera/theatreRig";
 import { LiveScultaDraftRenderer } from "./viewer/liveScultaDraft";
 import { runWebglRigSelfCheck, type WebglRigSelfCheckReport } from "./rig/rigSelfCheck";
+import {
+  createAssistantTurnView,
+  createUserBubbleElement,
+  type AgentArtifactAction,
+  type AgentTurnView,
+} from "./chat/agentChatUi";
 
 type CameraViewMode = "front" | "iso" | "side" | "top" | "theatre";
 
@@ -87,6 +93,7 @@ interface SaasJobDto {
   status: "queued" | "running" | "waiting_for_input" | "succeeded" | "failed";
   videoStatus?: string;
   preset?: string;
+  prompt?: string;
   parentJobId?: string;
   rootJobId?: string;
   version?: number;
@@ -95,6 +102,7 @@ interface SaasJobDto {
   checkpoint?: HitlCheckpointDto | null;
   addonsTransform?: AddonsTransformDto;
   createdAt: string;
+  elapsedMs?: number;
   summary?: string;
   error?: string;
   referenceAsset?: CcReferenceDto;
@@ -103,6 +111,11 @@ interface SaasJobDto {
     watertight: boolean;
     checkedParts: number;
     jointCount: number;
+    rigQa?: {
+      ok: boolean;
+      score: number;
+      unboundCount: number;
+    };
   };
   artifacts: Record<string, string>;
   events?: JobEventDto[];
@@ -568,21 +581,6 @@ async function initStudio() {
   const alignResetBtn = document.getElementById("btn-align-reset") as HTMLButtonElement;
   const alignApplyBtn = document.getElementById("btn-align-apply") as HTMLButtonElement;
   const alignExitBtn = document.getElementById("btn-align-exit") as HTMLButtonElement;
-  const hitlGateCard = document.getElementById("hitl-gate-card") as HTMLElement;
-  const hitlGateTitle = document.getElementById("hitl-gate-title") as HTMLElement;
-  const hitlCancelBtn = document.getElementById("btn-hitl-cancel") as HTMLButtonElement;
-  const hitlPlanView = document.getElementById("hitl-plan-view") as HTMLElement;
-  const hitlPlanPrompt = document.getElementById("hitl-plan-prompt") as HTMLTextAreaElement;
-  const hitlPlanRemixMode = document.getElementById("hitl-plan-remix-mode") as HTMLSelectElement;
-  const hitlPlanCandidates = document.getElementById("hitl-plan-candidates") as HTMLElement;
-  const hitlConfirmPlanBtn = document.getElementById("btn-hitl-confirm-plan") as HTMLButtonElement;
-  const hitlVisualView = document.getElementById("hitl-visual-view") as HTMLElement;
-  const hitlVisualThumbLink = document.getElementById("hitl-visual-thumb-link") as HTMLAnchorElement;
-  const hitlVisualThumb = document.getElementById("hitl-visual-thumb") as HTMLImageElement;
-  const hitlVisualStats = document.getElementById("hitl-visual-stats") as HTMLElement;
-  const hitlVisualFeedback = document.getElementById("hitl-visual-feedback") as HTMLTextAreaElement;
-  const hitlApproveVisualBtn = document.getElementById("btn-hitl-approve-visual") as HTMLButtonElement;
-  const hitlRefineVisualBtn = document.getElementById("btn-hitl-refine-visual") as HTMLButtonElement;
   const shadeSolidBtn = document.getElementById("btn-shade-solid") as HTMLButtonElement;
   const shadeWireBtn = document.getElementById("btn-shade-wire") as HTMLButtonElement;
   const toggleGridBtn = document.getElementById("btn-toggle-grid") as HTMLButtonElement;
@@ -833,16 +831,19 @@ async function initStudio() {
       .map((c) => `${c.label}：${c.detail}`)
       .join("；");
     if (!issues) return;
-    activateRailPanel("create", true);
-    const fixText = `请修复动作绑定自检发现的问题（更新 # @joint 与 # @bind，保持外观不变）：${issues}`;
-    if (!editFollowupBox.classList.contains("hidden")) {
-      editInstructionInput.value = fixText;
-      editInstructionInput.focus();
-    } else {
-      setSaasTab("prompt");
-      promptInput.value = fixText;
-      promptInput.focus();
+    const offendingParts = lastWebglRigReport.checks
+      .map((c) => c.offendingPart)
+      .filter((p): p is string => Boolean(p));
+    if (offendingParts.length === 1) {
+      attachComposerPart(offendingParts[0]);
     }
+    activateRailPanel("create", true);
+    setSaasTab("prompt");
+    composerForceNewMode = false;
+    syncComposerContextUi();
+    promptInput.value = `请修复动作绑定自检发现的问题（更新 # @joint 与 # @bind，保持外观不变）：${issues}`;
+    autoGrowComposer();
+    promptInput.focus();
   });
 
   setPreset(currentPreset);
@@ -850,10 +851,11 @@ async function initStudio() {
   setCameraView(currentCamMode);
   setSkeletonVisible(skeletonVisible);
 
-  // ---- SaaS Web Drawer Wiring ----
+  // ---- Conversational Agent Workspace & SaaS API Wiring ----
   const drawer = document.getElementById("saas-drawer") as HTMLElement;
   const toggleDrawerBtn = document.getElementById("btn-saas-drawer") as HTMLButtonElement;
   const closeDrawerBtn = document.getElementById("btn-close-drawer") as HTMLButtonElement;
+  const newChatBtn = document.getElementById("btn-new-chat") as HTMLButtonElement;
   const serverBadgeEl = document.getElementById("saas-server-badge") as HTMLElement;
   const apiKeyInput = document.getElementById("input-api-key") as HTMLInputElement;
   const jobNameInput = document.getElementById("input-job-name") as HTMLInputElement;
@@ -863,49 +865,55 @@ async function initStudio() {
   const scultaPane = document.getElementById("sculta-pane") as HTMLElement;
   const loadTemplateBtn = document.getElementById("btn-load-template") as HTMLButtonElement;
   const submitJobBtn = document.getElementById("btn-submit-job") as HTMLButtonElement;
-  const refreshJobsBtn = document.getElementById("btn-refresh-jobs") as HTMLButtonElement;
-  const statusBox = document.getElementById("job-status-box") as HTMLElement;
-  const statusText = document.getElementById("job-status-text") as HTMLElement;
-  const artifactLinks = document.getElementById("job-artifact-links") as HTMLElement;
-  const editFollowupBox = document.getElementById("edit-followup-box") as HTMLElement;
-  const editFollowupLabel = document.getElementById("edit-followup-label") as HTMLElement;
-  const loadParentJobBtn = document.getElementById("btn-load-parent-job") as HTMLButtonElement;
-  const editInstructionInput = document.getElementById("input-edit-instruction") as HTMLTextAreaElement;
-  const submitEditBtn = document.getElementById("btn-submit-edit") as HTMLButtonElement;
-  const jobsListEl = document.getElementById("jobs-list") as HTMLUListElement;
+  const submitScultaBtn = document.getElementById("btn-submit-sculta") as HTMLButtonElement;
+  const scultaStatusBox = document.getElementById("sculta-status-box") as HTMLElement;
+  const scultaStatusText = document.getElementById("sculta-status-text") as HTMLElement;
+  const chatThreadEl = document.getElementById("agent-chat-thread") as HTMLElement;
+  const chatWelcomeEl = document.getElementById("chat-welcome") as HTMLElement;
+  const refPopover = document.getElementById("ref-popover") as HTMLElement;
+  const toggleRefPopoverBtn = document.getElementById("btn-toggle-ref-popover") as HTMLButtonElement;
+  const closeRefPopoverBtn = document.getElementById("btn-close-ref-popover") as HTMLButtonElement;
   const refQueryInput = document.getElementById("input-ref-query") as HTMLInputElement;
   const refSearchBtn = document.getElementById("btn-ref-search") as HTMLButtonElement;
   const clearRefBtn = document.getElementById("btn-clear-ref") as HTMLButtonElement;
   const autoRefChk = document.getElementById("chk-auto-ref") as HTMLInputElement;
   const remixModeSelect = document.getElementById("select-remix-mode") as HTMLSelectElement;
-  const refSelectedPill = document.getElementById("ref-selected-pill") as HTMLElement;
   const refResultsGrid = document.getElementById("ref-results-grid") as HTMLElement;
 
-  // Live Modeling Process Panel elements
-  const livePanel = document.getElementById("live-process-panel") as HTMLElement;
-  const liveDot = document.getElementById("live-dot") as HTMLElement;
-  const liveStageTitle = document.getElementById("live-stage-title") as HTMLElement;
-  const liveTimerEl = document.getElementById("live-timer") as HTMLElement;
-  const liveViewToggleBtn = document.getElementById("btn-live-view-toggle") as HTMLButtonElement;
-  const liveMinimizeBtn = document.getElementById("btn-live-minimize") as HTMLButtonElement;
-  const liveCloseBtn = document.getElementById("btn-live-close") as HTMLButtonElement;
-  const livePartsRow = document.getElementById("live-parts-row") as HTMLElement;
-  const liveCodeEl = document.getElementById("live-code") as HTMLElement;
-  const liveLogEl = document.getElementById("live-log") as HTMLUListElement;
-  const liveThoughtEl = document.getElementById("live-thought") as HTMLElement;
-  const liveSnapshotsEl = document.getElementById("live-snapshots") as HTMLElement;
+  const composerModePill = document.getElementById("composer-mode-pill") as HTMLButtonElement;
+  const composerAssetPill = document.getElementById("composer-asset-pill") as HTMLElement;
+  const composerAssetText = document.getElementById("composer-asset-text") as HTMLElement;
+  const detachContextBtn = document.getElementById("btn-detach-context") as HTMLButtonElement;
+  const composerPartPill = document.getElementById("composer-part-pill") as HTMLElement;
+  const composerPartText = document.getElementById("composer-part-text") as HTMLElement;
+  const clearPartPillBtn = document.getElementById("btn-clear-part-pill") as HTMLButtonElement;
+  const composerRefPill = document.getElementById("composer-ref-pill") as HTMLElement;
+  const composerRefText = document.getElementById("composer-ref-text") as HTMLElement;
+  const clearRefPillBtn = document.getElementById("btn-clear-ref-pill") as HTMLButtonElement;
 
   let activeTab: "prompt" | "sculta" = "prompt";
   let activeEventSource: EventSource | null = null;
   let activeLoadedJob: SaasJobDto | null = null;
+  let activeHitlJob: SaasJobDto | null = null;
   let saasApiAvailable = false;
   let selectedReference: CcReferenceDto | null = null;
-  let liveViewMode: "code" | "log" = "code";
+  let attachedPartName: string | null = null;
+  let composerForceNewMode = false;
   let liveTimerHandle: number | null = null;
   let liveStartedAtMs = 0;
   let lastLoadedPreviewVersion = 0;
   let loadedRefGlbForJob: string | null = null;
-  const addedSnapshotUrls = new Set<string>();
+  const jobTurnMap = new Map<string, AgentTurnView>();
+  const chatHistory: Array<{ role: "user" | "assistant"; text: string }> = [];
+
+  const scrollChatToBottom = () => {
+    chatThreadEl.scrollTop = chatThreadEl.scrollHeight;
+  };
+
+  const autoGrowComposer = () => {
+    promptInput.style.height = "auto";
+    promptInput.style.height = `${Math.min(112, Math.max(38, promptInput.scrollHeight))}px`;
+  };
 
   const formatDuration = (ms: number): string => {
     const totalSec = Math.max(0, Math.floor(ms / 1000));
@@ -921,104 +929,126 @@ async function initStudio() {
     }
   };
 
-  const setLiveStep = (stepKey: "route" | "code" | "compile" | "qa" | "done") => {
-    const order = ["route", "code", "compile", "qa", "done"];
-    const targetIdx = order.indexOf(stepKey);
-    livePanel.querySelectorAll<HTMLElement>(".step-pill").forEach((el) => {
-      const idx = order.indexOf(el.dataset.step || "");
-      el.classList.toggle("done", idx >= 0 && (idx < targetIdx || stepKey === "done"));
-      el.classList.toggle("active", idx === targetIdx && stepKey !== "done");
-    });
-  };
+  const syncComposerContextUi = () => {
+    const canEdit = Boolean(
+      activeLoadedJob && activeLoadedJob.status === "succeeded" && activeLoadedJob.artifacts["source.sculta"],
+    );
+    const inEditMode = canEdit && !composerForceNewMode;
 
-  const renderLiveParts = (parts?: string[]) => {
-    if (!parts || parts.length === 0) return;
-    livePartsRow.classList.remove("hidden");
-    livePartsRow.innerHTML = "";
-    for (const p of parts.slice(0, 16)) {
-      const span = document.createElement("span");
-      span.className = "part-chip";
-      span.textContent = p;
-      livePartsRow.appendChild(span);
+    if (canEdit && activeLoadedJob) {
+      composerAssetPill.classList.remove("hidden");
+      composerAssetText.textContent = `🔗 ${activeLoadedJob.name} v${activeLoadedJob.version ?? 1}`;
+    } else {
+      composerAssetPill.classList.add("hidden");
     }
+
+    composerModePill.classList.toggle("edit-mode", inEditMode);
+    if (activeHitlJob?.status === "waiting_for_input" && activeHitlJob.checkpoint?.kind === "visual_qa") {
+      composerModePill.textContent = `👁 精修待验收 v${activeHitlJob.version ?? 1}`;
+      promptInput.placeholder = "输入精修意见直接迭代，或点上方「满意，直接交付」...";
+    } else if (inEditMode && activeLoadedJob) {
+      composerModePill.textContent = `↻ 修改当前 v${activeLoadedJob.version ?? 1}`;
+      promptInput.placeholder = `继续对话：修改 ${activeLoadedJob.name}（如「围巾改深蓝」），或提问...`;
+    } else {
+      composerModePill.textContent = "✨ 全新创作";
+      promptInput.placeholder = "描述 3D 角色、发送局部修改或直接提问（Enter 发送 · Shift+Enter 换行）...";
+    }
+
+    if (attachedPartName) {
+      composerPartPill.classList.remove("hidden");
+      composerPartText.textContent = `🎯 @${attachedPartName}`;
+    } else {
+      composerPartPill.classList.add("hidden");
+    }
+
+    if (selectedReference) {
+      composerRefPill.classList.remove("hidden");
+      composerRefText.textContent = `📦 ${selectedReference.title} (${selectedReference.license})`;
+      clearRefBtn.classList.remove("hidden");
+    } else {
+      composerRefPill.classList.add("hidden");
+      clearRefBtn.classList.add("hidden");
+    }
+    toggleRefPopoverBtn.classList.toggle(
+      "active",
+      Boolean(selectedReference) || !refPopover.classList.contains("hidden"),
+    );
   };
 
-  const appendLiveLog = (stage: string, message: string) => {
-    const li = document.createElement("li");
-    li.innerHTML = `<span class="log-stage">[${stage}]</span>${message.replace(/</g, "&lt;")}`;
-    liveLogEl.appendChild(li);
-    const wrap = liveLogEl.parentElement;
-    if (wrap) wrap.scrollTop = wrap.scrollHeight;
+  const attachComposerPart = (partName: string | null) => {
+    attachedPartName = partName;
+    syncComposerContextUi();
   };
 
-  const addLiveSnapshot = (url: string, label: string) => {
-    const cleanUrl = withApiKeyQuery(url);
-    if (addedSnapshotUrls.has(cleanUrl)) return;
-    addedSnapshotUrls.add(cleanUrl);
-    liveSnapshotsEl.classList.remove("hidden");
-    const card = document.createElement("a");
-    card.className = "snap-card";
-    card.href = cleanUrl;
-    card.target = "_blank";
-    card.rel = "noopener noreferrer";
-    card.innerHTML = `<img src="${cleanUrl}" alt="${label}" /><span>${label}</span>`;
-    liveSnapshotsEl.appendChild(card);
+  const showNoticeMessage = (text: string) => {
+    if (activeTab === "sculta") {
+      scultaStatusBox.classList.remove("hidden");
+      scultaStatusText.textContent = text;
+      return;
+    }
+    chatWelcomeEl.classList.add("hidden");
+    const turn = createAssistantTurnView(text);
+    chatThreadEl.appendChild(turn.el);
+    scrollChatToBottom();
   };
 
-  let hasReceivedLiveCode = false;
+  composerModePill.addEventListener("click", () => {
+    if (!activeLoadedJob || activeLoadedJob.status !== "succeeded") return;
+    composerForceNewMode = !composerForceNewMode;
+    syncComposerContextUi();
+  });
 
-  const setLiveViewMode = (mode: "code" | "log") => {
-    liveViewMode = mode;
-    liveCodeEl.classList.toggle("hidden", liveViewMode !== "code");
-    liveLogEl.classList.toggle("hidden", liveViewMode !== "log");
-    liveViewToggleBtn.textContent = liveViewMode === "code" ? "切换日志" : "切换代码";
-  };
+  detachContextBtn.addEventListener("click", () => {
+    composerForceNewMode = true;
+    syncComposerContextUi();
+    promptInput.focus();
+  });
 
-  const syncLivePanelDrawerOffset = () => {
-    livePanel.classList.toggle("drawer-open", drawer.classList.contains("open"));
-  };
+  clearPartPillBtn.addEventListener("click", () => {
+    attachComposerPart(null);
+  });
 
-  const resetLivePanel = (jobTitle: string, mode: "prompt" | "sculta" = "prompt") => {
+  clearRefPillBtn.addEventListener("click", () => {
+    selectedReference = null;
+    updateSelectedReferenceUi();
+  });
+
+  const resetConversationThread = () => {
+    activeEventSource?.close();
+    activeEventSource = null;
     stopLiveTimer();
-    liveStartedAtMs = Date.now();
-    lastLoadedPreviewVersion = 0;
-    loadedRefGlbForJob = null;
-    hasReceivedLiveCode = false;
-    addedSnapshotUrls.clear();
-    syncLivePanelDrawerOffset();
-    livePanel.classList.remove("hidden", "minimized");
-    liveDot.className = "live-dot";
-    liveStageTitle.textContent = `正在建模：${jobTitle}`;
-    liveTimerEl.textContent = "00:00";
-    livePartsRow.classList.add("hidden");
-    livePartsRow.innerHTML = "";
-    liveCodeEl.textContent = "# Agent 正在规划体态骨架与参数化建模脚本...";
-    liveLogEl.innerHTML = "";
-    liveThoughtEl.classList.add("hidden");
-    liveThoughtEl.textContent = "";
-    liveSnapshotsEl.classList.add("hidden");
-    liveSnapshotsEl.innerHTML = "";
-    setLiveViewMode(mode === "sculta" ? "log" : "code");
-    setLiveStep("route");
-    liveTurntableActive = true;
-
-    liveTimerHandle = window.setInterval(() => {
-      liveTimerEl.textContent = formatDuration(Date.now() - liveStartedAtMs);
-    }, 500);
+    liveTurntableActive = false;
+    activeHitlJob = null;
+    activeLoadedJob = null;
+    composerForceNewMode = false;
+    attachedPartName = null;
+    jobTurnMap.clear();
+    chatHistory.length = 0;
+    chatThreadEl.innerHTML = "";
+    chatWelcomeEl.classList.remove("hidden");
+    chatThreadEl.appendChild(chatWelcomeEl);
+    setSaasTab("prompt");
+    syncComposerContextUi();
+    promptInput.value = "";
+    autoGrowComposer();
+    promptInput.focus();
   };
 
-  liveViewToggleBtn.addEventListener("click", () => {
-    setLiveViewMode(liveViewMode === "code" ? "log" : "code");
+  newChatBtn.addEventListener("click", () => {
+    resetConversationThread();
   });
 
-  liveMinimizeBtn.addEventListener("click", () => {
-    const min = livePanel.classList.toggle("minimized");
-    liveMinimizeBtn.textContent = min ? "+" : "–";
+  const setRefPopoverOpen = (open: boolean) => {
+    refPopover.classList.toggle("hidden", !open);
+    syncComposerContextUi();
+  };
+
+  toggleRefPopoverBtn.addEventListener("click", () => {
+    setRefPopoverOpen(refPopover.classList.contains("hidden"));
   });
 
-  liveCloseBtn.addEventListener("click", () => {
-    livePanel.classList.add("hidden");
-    liveTurntableActive = false;
+  closeRefPopoverBtn.addEventListener("click", () => {
+    setRefPopoverOpen(false);
   });
 
   // Pause live auto-turntable as soon as user drags the 3D viewport manually
@@ -1046,123 +1076,203 @@ async function initStudio() {
     return `${url}${sep}apiKey=${encodeURIComponent(key)}`;
   };
 
-  const renderArtifactsForJob = (job: SaasJobDto) => {
-    artifactLinks.innerHTML = "";
+  const buildArtifactsForJob = (job: SaasJobDto): { actions: AgentArtifactAction[]; note?: string } => {
+    const actions: AgentArtifactAction[] = [];
+    if (job.status === "succeeded" && job.artifacts["model.glb"] && activeLoadedJob?.id !== job.id) {
+      actions.push({
+        label: `👁 预览 v${job.version ?? 1}`,
+        onClick: () => {
+          void loadJobIntoViewport(job, false);
+        },
+      });
+    }
     const entries: Array<[string, string]> = [
-      ["model.glb", "下载 GLB"],
-      ["preview.png", "四视图 PNG"],
-      ["blueprint.svg", "蓝图 SVG"],
-      ["source.sculta", "Sculta 源码"],
-      ["video.mp4", "1080p MP4"],
+      ["model.glb", "GLB"],
+      ["preview.png", "四视图"],
+      ["blueprint.svg", "蓝图"],
+      ["source.sculta", "源码"],
+      ["video.mp4", "1080p 视频"],
       ["cover-16x9.png", "16:9 封面"],
     ];
-
     for (const [key, label] of entries) {
       const rawUrl = job.artifacts[key];
-      if (!rawUrl) continue;
-      const a = document.createElement("a");
-      a.href = withApiKeyQuery(rawUrl);
-      a.target = "_blank";
-      a.rel = "noopener noreferrer";
-      a.textContent = label;
-      artifactLinks.appendChild(a);
+      if (rawUrl) {
+        actions.push({ label, href: withApiKeyQuery(rawUrl) });
+      }
     }
 
     if (job.status === "succeeded" && job.artifacts["ref.glb"] && job.artifacts["addons.glb"]) {
-      const alignBtn = document.createElement("button");
-      alignBtn.type = "button";
-      alignBtn.dataset.testid = "btn-open-kitbash-align";
-      alignBtn.textContent = "📐 配件对齐 (Kitbash)";
-      alignBtn.addEventListener("click", () => {
-        void enterKitbashAlignMode(job);
+      actions.push({
+        label: "📐 Kitbash 对齐",
+        testId: "btn-open-kitbash-align",
+        onClick: () => {
+          void enterKitbashAlignMode(job);
+        },
       });
-      artifactLinks.appendChild(alignBtn);
     }
 
     if (job.status === "succeeded" && !job.artifacts["video.mp4"]) {
-      const renderBtn = document.createElement("button");
-      renderBtn.type = "button";
-      renderBtn.textContent =
-        job.videoStatus === "rendering" || job.videoStatus === "queued"
-          ? "视频渲染中..."
-          : "渲染 1080p 视频";
-      renderBtn.disabled = job.videoStatus === "rendering" || job.videoStatus === "queued";
-      renderBtn.addEventListener("click", async () => {
-        renderBtn.disabled = true;
-        renderBtn.textContent = "视频渲染已入队...";
-        await fetch(`/api/v1/jobs/${job.id}/render-video`, {
-          method: "POST",
-          headers: getApiHeaders(),
-        });
-        watchJobEvents(job.id);
+      const rendering = job.videoStatus === "rendering" || job.videoStatus === "queued";
+      actions.push({
+        label: rendering ? "视频渲染中..." : "🎬 渲染视频",
+        disabled: rendering,
+        onClick: async () => {
+          await fetch(`/api/v1/jobs/${job.id}/render-video`, {
+            method: "POST",
+            headers: getApiHeaders(),
+          });
+          watchJobEvents(job.id);
+        },
       });
-      artifactLinks.appendChild(renderBtn);
     }
 
-    // Show CC license attribution whenever this job used a public CC reference asset
-    const prevAttr = statusBox.querySelector(".attribution-note");
-    if (prevAttr) prevAttr.remove();
-    if (job.referenceAsset) {
-      const note = document.createElement("div");
-      note.className = "attribution-note";
-      const modeTag = job.effectiveRemixMode === "kitbash" ? "GLB Kitbash" : "Visual Rebuild";
-      note.textContent = `CC 参考 (${modeTag}): ${job.referenceAsset.attribution}`;
-      statusBox.appendChild(note);
-    }
+    const note = job.referenceAsset
+      ? `CC 参考 (${job.effectiveRemixMode === "kitbash" ? "GLB Kitbash" : "Visual Rebuild"}): ${job.referenceAsset.attribution}`
+      : undefined;
+    return { actions, note };
   };
 
-  const syncEditFollowupUi = (job: SaasJobDto | null) => {
-    const canEdit = Boolean(job && job.status === "succeeded" && job.artifacts["source.sculta"]);
-    editFollowupBox.classList.toggle("hidden", !canEdit);
-    if (!canEdit || !job) return;
-
-    const currentVer = job.version ?? 1;
-    const nextVer = currentVer + 1;
-    editFollowupLabel.textContent = `基于当前模型二次修改 (v${currentVer} → v${nextVer})`;
-    submitEditBtn.textContent = `提交增量修改 (生成 v${nextVer})`;
-
-    if (job.parentJobId) {
-      loadParentJobBtn.classList.remove("hidden");
-      loadParentJobBtn.textContent = `返回上一版 (v${Math.max(1, currentVer - 1)})`;
-      loadParentJobBtn.dataset.parentJobId = job.parentJobId;
-    } else {
-      loadParentJobBtn.classList.add("hidden");
-      delete loadParentJobBtn.dataset.parentJobId;
-    }
+  const renderArtifactsOnTurn = (turn: AgentTurnView, job: SaasJobDto) => {
+    const { actions, note } = buildArtifactsForJob(job);
+    turn.renderArtifacts(actions, note);
   };
 
   const loadJobIntoViewport = async (job: SaasJobDto, animateBuildUp = false) => {
     if (job.status === "waiting_for_input" && job.checkpoint) {
-      statusBox.classList.remove("hidden");
-      statusText.textContent = job.checkpoint.message;
-      renderHitlCheckpoint(job);
-      watchJobEvents(job.id);
+      activateRailPanel("create", true);
+      setSaasTab("prompt");
+      watchJobEvents(job.id, job.name, job.mode === "sculta" ? "sculta" : "prompt");
       return;
     }
     if (job.status !== "succeeded" || !job.artifacts["model.glb"]) return;
     exitKitbashAlignMode();
     activeLoadedJob = job;
+    composerForceNewMode = false;
     const modelUrl = withApiKeyQuery(job.artifacts["model.glb"]);
     const rigUrl = job.artifacts["rig.json"] ? withApiKeyQuery(job.artifacts["rig.json"]) : undefined;
     await loadAsset(modelUrl, rigUrl, { animateBuildUp });
     if (job.preset && ["plush", "clay", "cyber-metal", "blueprint"].includes(job.preset)) {
       setPreset(job.preset as MaterialPresetId);
     }
-    statusBox.classList.remove("hidden");
-    const verLabel = job.version ? ` v${job.version}` : "";
     topbarAssetName.textContent = job.name;
     topbarAssetVer.textContent = `v${job.version ?? 1}`;
-    statusText.textContent = `已加载任务 ${job.name}${verLabel} (${job.id}) — ${job.summary || "WT=ok"}`;
-    renderArtifactsForJob(job);
-    syncEditFollowupUi(job);
+    syncComposerContextUi();
+
+    const activeTurn = jobTurnMap.get(job.id);
+    if (activeTurn) {
+      renderArtifactsOnTurn(activeTurn, job);
+    }
+    // Refresh other turns' "预览 vN" pill visibility
+    for (const [jid, turn] of jobTurnMap.entries()) {
+      if (jid !== job.id && cachedJobsById.has(jid)) {
+        renderArtifactsOnTurn(turn, cachedJobsById.get(jid)!);
+      }
+    }
     document.querySelectorAll<HTMLLIElement>(".job-item").forEach((el) => {
       el.classList.toggle("active", el.dataset.jobId === job.id);
     });
   };
 
+  const cachedJobsById = new Map<string, SaasJobDto>();
+
+  const getOrCreateJobTurn = (
+    jobId: string,
+    title: string,
+    mode: "prompt" | "sculta" = "prompt",
+    initialReply = "",
+  ): AgentTurnView => {
+    const existing = jobTurnMap.get(jobId);
+    if (existing) {
+      existing.ensureRunCard(`正在建模：${title}`, mode === "sculta" ? "log" : "code");
+      return existing;
+    }
+    chatWelcomeEl.classList.add("hidden");
+    const turn = createAssistantTurnView(initialReply);
+    turn.ensureRunCard(`正在建模：${title}`, mode === "sculta" ? "log" : "code");
+    turn.setStep("route");
+    jobTurnMap.set(jobId, turn);
+    chatThreadEl.appendChild(turn.el);
+    scrollChatToBottom();
+    return turn;
+  };
+
+  const loadJobChainIntoChat = async (targetJob: SaasJobDto) => {
+    cachedJobsById.set(targetJob.id, targetJob);
+    const chain: SaasJobDto[] = [targetJob];
+    let cur = targetJob;
+    for (let depth = 0; depth < 8 && cur.parentJobId; depth++) {
+      let parent = cachedJobsById.get(cur.parentJobId);
+      if (!parent && saasApiAvailable) {
+        try {
+          const r = await fetch(`/api/v1/jobs/${cur.parentJobId}`, { headers: getApiHeaders() });
+          if (r.ok) parent = ((await r.json()) as { job?: SaasJobDto }).job;
+        } catch {
+          break;
+        }
+      }
+      if (!parent) break;
+      cachedJobsById.set(parent.id, parent);
+      chain.unshift(parent);
+      cur = parent;
+    }
+
+    // Populate conversation thread cleanly with the version chain
+    activeEventSource?.close();
+    stopLiveTimer();
+    jobTurnMap.clear();
+    chatHistory.length = 0;
+    chatThreadEl.innerHTML = "";
+    chatWelcomeEl.classList.add("hidden");
+
+    for (const item of chain) {
+      const userText =
+        item.editInstruction ||
+        item.prompt ||
+        (item.mode === "sculta" ? `编译 Sculta 资产：${item.name}` : `生成资产：${item.name}`);
+      const tags: string[] = [];
+      if (item.parentJobId) tags.push(`基于 v${Math.max(1, (item.version ?? 2) - 1)} 迭代`);
+      if (item.referenceAsset) tags.push(`CC参考: ${item.referenceAsset.title}`);
+      chatThreadEl.appendChild(createUserBubbleElement(userText, tags));
+      chatHistory.push({ role: "user", text: userText });
+
+      const rigQaBadge = item.telemetry?.rigQa
+        ? ` · Rig QA ${item.telemetry.rigQa.score}/100`
+        : "";
+      const summaryReply =
+        item.status === "succeeded"
+          ? `已完成 **${item.name} (v${item.version ?? 1})**：${item.summary || "WT=ok"}${rigQaBadge}`
+          : item.status === "failed"
+            ? `任务失败：${item.error || "Unknown error"}`
+            : `当前状态：${item.status}`;
+      const turn = createAssistantTurnView(summaryReply);
+      turn.ensureRunCard(`${item.name} · v${item.version ?? 1}`, "log");
+      if (item.events) {
+        for (const ev of item.events.slice(-12)) {
+          turn.appendLog(ev.stage, ev.message);
+        }
+      }
+      if (item.artifacts["preview.png"]) {
+        turn.addSnapshot(withApiKeyQuery(item.artifacts["preview.png"]), `v${item.version ?? 1} 四视图`);
+      }
+      turn.setStep("done");
+      turn.setRunDot(item.status === "failed" ? "error" : "done");
+      turn.setTimer(item.elapsedMs ? formatDuration(item.elapsedMs) : "完成");
+      renderArtifactsOnTurn(turn, item);
+      jobTurnMap.set(item.id, turn);
+      chatThreadEl.appendChild(turn.el);
+      chatHistory.push({ role: "assistant", text: summaryReply });
+    }
+
+    activateRailPanel("create", true);
+    setSaasTab("prompt");
+    scrollChatToBottom();
+    await loadJobIntoViewport(targetJob, false);
+  };
+
   const renderJobsIntoList = (ul: HTMLUListElement, jobList: SaasJobDto[]) => {
     ul.innerHTML = "";
     for (const job of jobList) {
+      cachedJobsById.set(job.id, job);
       const li = document.createElement("li");
       li.className = "job-item";
       li.dataset.jobId = job.id;
@@ -1180,7 +1290,12 @@ async function initStudio() {
         <span class="badge-status badge-${job.status}">${job.status}</span>
       `;
       li.addEventListener("click", () => {
-        void loadJobIntoViewport(job);
+        if (jobTurnMap.has(job.id)) {
+          activateRailPanel("create", true);
+          void loadJobIntoViewport(job);
+        } else {
+          void loadJobChainIntoChat(job);
+        }
       });
       ul.appendChild(li);
     }
@@ -1191,81 +1306,113 @@ async function initStudio() {
     try {
       const res = await fetch("/api/v1/jobs?limit=25", { headers: getApiHeaders() });
       if (!res.ok) {
-        const msg = `<li class="jobs-empty">需要有效 API Key (${res.status})</li>`;
-        jobsListEl.innerHTML = msg;
-        jobsListFullEl.innerHTML = msg;
+        jobsListFullEl.innerHTML = `<li class="jobs-empty">需要有效 API Key (${res.status})</li>`;
         return;
       }
       const data = (await res.json()) as { jobs: SaasJobDto[] };
       if (!data.jobs || data.jobs.length === 0) {
-        const empty = '<li class="jobs-empty">暂无任务记录，输入描述开始生成</li>';
-        jobsListEl.innerHTML = empty;
-        jobsListFullEl.innerHTML = empty;
+        jobsListFullEl.innerHTML = '<li class="jobs-empty">暂无任务记录，在对话台输入描述开始创作</li>';
         return;
       }
-      renderJobsIntoList(jobsListEl, data.jobs.slice(0, 6));
       renderJobsIntoList(jobsListFullEl, data.jobs);
     } catch {
-      const errHtml = '<li class="jobs-empty">无法连接 SaaS API</li>';
-      jobsListEl.innerHTML = errHtml;
-      jobsListFullEl.innerHTML = errHtml;
+      jobsListFullEl.innerHTML = '<li class="jobs-empty">无法连接 SaaS API</li>';
     }
   };
 
-  const watchJobEvents = (jobId: string, jobTitle?: string, jobMode?: "prompt" | "sculta") => {
+  const watchJobEvents = (
+    jobId: string,
+    jobTitle?: string,
+    jobMode?: "prompt" | "sculta",
+    existingTurn?: AgentTurnView,
+  ) => {
     activeEventSource?.close();
-    if (jobTitle) resetLivePanel(jobTitle, jobMode ?? "prompt");
+    stopLiveTimer();
+    liveStartedAtMs = Date.now();
+    lastLoadedPreviewVersion = 0;
+    loadedRefGlbForJob = null;
+
+    const turn =
+      existingTurn ||
+      getOrCreateJobTurn(jobId, jobTitle || jobId, jobMode ?? "prompt", "");
+    jobTurnMap.set(jobId, turn);
+    turn.setRunDot("running");
+    turn.setStep("route");
+    liveTurntableActive = true;
+
+    liveTimerHandle = window.setInterval(() => {
+      turn.setTimer(formatDuration(Date.now() - liveStartedAtMs));
+    }, 500);
 
     const es = new EventSource(withApiKeyQuery(`/api/v1/jobs/${jobId}/events`));
     activeEventSource = es;
 
     const processMilestone = (ev: JobEventDto, job: SaasJobDto) => {
-      appendLiveLog(ev.stage, ev.message);
-      liveStageTitle.textContent = ev.message.slice(0, 48);
+      turn.appendLog(ev.stage, ev.message);
+      turn.setRunTitle(ev.message.slice(0, 44));
 
       if (ev.stage === "agent_init" || ev.stage === "reference_search") {
-        setLiveStep("route");
+        turn.setStep("route");
+        turn.upsertToolPill("route", "体态与参考路由", "active");
       } else if (ev.stage === "edit_base_ready") {
-        setLiveStep("route");
+        turn.setStep("route");
+        turn.upsertToolPill("edit_base", "读取上一版源码", "done");
         const parentVer = Number(ev.data?.parentVersion || 1);
         const parentPreviewUrl = typeof ev.data?.parentPreviewUrl === "string" ? ev.data.parentPreviewUrl : "";
         const refGlbUrl = typeof ev.data?.refGlbUrl === "string" ? ev.data.refGlbUrl : "";
         const parts = Array.isArray(ev.data?.parts) ? (ev.data.parts as string[]) : undefined;
-        renderLiveParts(parts);
-        if (parentPreviewUrl) addLiveSnapshot(parentPreviewUrl, `原版 v${parentVer}`);
+        turn.setParts(parts);
+        if (parentPreviewUrl) turn.addSnapshot(withApiKeyQuery(parentPreviewUrl), `原版 v${parentVer}`);
         if (refGlbUrl && loadedRefGlbForJob !== job.id) {
           loadedRefGlbForJob = job.id;
           void loadAsset(withApiKeyQuery(refGlbUrl), undefined, { animateBuildUp: false });
         }
       } else if (ev.stage === "reference_ready") {
-        setLiveStep("route");
+        turn.setStep("route");
+        turn.upsertToolPill("route", "CC 参考就绪", "done");
         const thumbUrl = typeof ev.data?.thumbUrl === "string" ? ev.data.thumbUrl : "";
         const refGlbUrl = typeof ev.data?.refGlbUrl === "string" ? ev.data.refGlbUrl : "";
-        if (thumbUrl) addLiveSnapshot(thumbUrl, "CC 参考图");
-        // In Kitbash mode, immediately place the CC base model on the 3D stage while accessories are sculpted!
+        if (thumbUrl) turn.addSnapshot(withApiKeyQuery(thumbUrl), "CC 参考图");
         if (refGlbUrl && loadedRefGlbForJob !== job.id) {
           loadedRefGlbForJob = job.id;
           void loadAsset(withApiKeyQuery(refGlbUrl), undefined, { animateBuildUp: true });
         }
       } else if (ev.stage === "agent_tool") {
         const tn = String(ev.data?.toolName || "");
-        if (tn === "write" || tn === "edit" || tn === "sculta_spec") setLiveStep("code");
-        else if (tn === "sculta_build_and_qa") setLiveStep("compile");
-        else if (tn === "read") setLiveStep("qa");
+        if (tn === "write" || tn === "edit" || tn === "sculta_spec") {
+          turn.setStep("code");
+          turn.upsertToolPill("code", "编写 Sculta 脚本", "active");
+        } else if (tn === "sculta_build_and_qa") {
+          turn.setStep("compile");
+          turn.upsertToolPill("code", "Sculta 脚本完成", "done");
+          turn.upsertToolPill("compile", "水密编译与绑骨校验", "active");
+        } else if (tn === "read") {
+          turn.setStep("qa");
+          turn.upsertToolPill("qa", "四视图视觉验收", "active");
+        }
       } else if (ev.stage === "compiling" || ev.stage === "compile_retry") {
-        setLiveStep("compile");
+        turn.setStep("compile");
+        turn.upsertToolPill("compile", "Sculta 水密编译", "active");
       } else if (ev.stage === "preview_ready") {
-        setLiveStep("qa");
+        turn.setStep("qa");
+        turn.upsertToolPill("compile", "水密编译通过", "done");
+        const rigScore = typeof ev.data?.rigQaScore === "number" ? ev.data.rigQaScore : null;
+        if (rigScore !== null) {
+          turn.upsertToolPill(
+            "rig_qa",
+            `Rig QA ${rigScore}/100`,
+            ev.data?.rigQaOk ? "done" : "active",
+          );
+        }
         const iter = Number(ev.data?.iteration || 1);
         const parts = Array.isArray(ev.data?.parts) ? (ev.data.parts as string[]) : undefined;
-        renderLiveParts(parts);
+        turn.setParts(parts);
         const previewUrl = typeof ev.data?.previewUrl === "string" ? ev.data.previewUrl : "";
         const modelUrl = typeof ev.data?.modelUrl === "string" ? ev.data.modelUrl : "";
         const rigUrl = typeof ev.data?.rigUrl === "string" ? ev.data.rigUrl : "";
         if (previewUrl) {
-          addLiveSnapshot(previewUrl, `v${iter} 四视图`);
+          turn.addSnapshot(withApiKeyQuery(previewUrl), `v${iter} 四视图`);
         }
-        // LIVE 3D HOT-LOAD: immediately materialize the current iteration onto the 3D turntable!
         if (modelUrl && iter > lastLoadedPreviewVersion) {
           lastLoadedPreviewVersion = iter;
           void loadAsset(
@@ -1275,9 +1422,11 @@ async function initStudio() {
           );
         }
       } else if (ev.stage === "visual_refinement") {
-        setLiveStep("code");
+        turn.setStep("code");
+        turn.upsertToolPill("qa", "进入多轮视觉精修", "active");
       } else if (ev.stage === "kitbash_merge") {
-        setLiveStep("done");
+        turn.setStep("done");
+        turn.upsertToolPill("kitbash", "Kitbash GLB 合并", "done");
       }
     };
 
@@ -1285,11 +1434,10 @@ async function initStudio() {
       try {
         const payload = JSON.parse(raw) as { job: SaasJobDto; event?: JobEventDto };
         const job = payload.job;
-        statusBox.classList.remove("hidden");
-        statusText.textContent = payload.event?.message || `状态: ${job.status}`;
-        renderArtifactsForJob(job);
+        cachedJobsById.set(job.id, job);
 
         if (isSnapshot && Array.isArray(job.events)) {
+          turn.clearLogs();
           for (const pastEv of job.events.slice(-10)) {
             processMilestone(pastEv, job);
           }
@@ -1297,37 +1445,60 @@ async function initStudio() {
           processMilestone(payload.event, job);
         }
 
+        renderArtifactsOnTurn(turn, job);
+        scrollChatToBottom();
+
         if (job.status === "waiting_for_input" && job.checkpoint) {
           stopLiveTimer();
           liveTurntableActive = false;
-          liveDot.className = "live-dot";
-          liveStageTitle.textContent = job.checkpoint.title;
-          renderHitlCheckpoint(job);
+          turn.setRunDot("running");
+          turn.setRunTitle(job.checkpoint.title);
+          renderHitlCheckpointInTurn(job, turn);
+          syncComposerContextUi();
           void refreshJobs();
           return;
         }
 
         if (job.status === "running" || job.status === "queued") {
           if (activeHitlJob?.id === job.id) {
-            hideHitlCheckpoint();
+            turn.clearHitlSlot();
+            activeHitlJob = null;
+            syncComposerContextUi();
           }
         }
 
         if (job.status === "succeeded") {
           clearLiveDraftStage();
-          hideHitlCheckpoint();
+          turn.clearHitlSlot();
+          if (activeHitlJob?.id === job.id) activeHitlJob = null;
           stopLiveTimer();
-          setLiveStep("done");
-          liveDot.className = "live-dot done";
-          liveStageTitle.textContent = `建模完成 · ${job.name}`;
+          turn.setStep("done");
+          turn.setRunDot("done");
+          turn.setRunTitle(`建模完成 · ${job.name} (v${job.version ?? 1})`);
           liveTurntableActive = false;
-          if (!hasReceivedLiveCode) {
-            setLiveViewMode("log");
+          if (!turn.getHasReceivedCode()) {
+            turn.setViewMode("log");
           }
-          if (job.artifacts["preview.png"] && addedSnapshotUrls.size === 0) {
-            addLiveSnapshot(job.artifacts["preview.png"], "最终四视图");
+          if (job.artifacts["preview.png"]) {
+            turn.addSnapshot(withApiKeyQuery(job.artifacts["preview.png"]), `v${job.version ?? 1} 四视图`);
           }
-          // Always load final model (especially important after kitbash_merge!)
+          const rigScoreText = job.telemetry?.rigQa
+            ? ` · 🩺 Rig QA **${job.telemetry.rigQa.score}/100**`
+            : "";
+          const doneMsg = `已完成 **${job.name} (v${job.version ?? 1})**：\`${job.summary || "WT=ok"}\`${rigScoreText}。你可以继续输入修改意见（或点击 3D 画布部件 @精准微调）。`;
+          turn.setReply(doneMsg);
+          chatHistory.push({ role: "assistant", text: doneMsg });
+          turn.renderSuggestions(
+            [
+              { label: "🎩 头顶加贝雷帽", prompt: "在头顶加一顶复古贝雷帽并绑定到 head 关节" },
+              { label: "🎨 调整配色", prompt: "将主色调优化为更温暖有层次的莫兰迪色系" },
+              { label: "🩺 检查部件与绑骨", prompt: "分析一下当前模型有哪些部件和绑骨状态？" },
+            ],
+            (p) => {
+              void sendConversationalMessage(p);
+            },
+          );
+
           const shouldAnimate = job.effectiveRemixMode === "kitbash" || lastLoadedPreviewVersion === 0;
           void loadJobIntoViewport(job, shouldAnimate);
           void refreshJobs();
@@ -1336,12 +1507,19 @@ async function initStudio() {
           }
         } else if (job.status === "failed") {
           clearLiveDraftStage();
-          hideHitlCheckpoint();
+          turn.clearHitlSlot();
+          if (activeHitlJob?.id === job.id) activeHitlJob = null;
           stopLiveTimer();
-          liveDot.className = "live-dot error";
-          liveStageTitle.textContent = `建模失败：${job.error || "Unknown error"}`;
+          turn.setRunDot("error");
+          turn.setRunTitle(`建模失败：${job.error || "Unknown error"}`);
           liveTurntableActive = false;
-          statusText.textContent = `失败: ${job.error || "Unknown error"}`;
+          const failMsg = `建模未完成：${job.error || "Unknown error"}`;
+          turn.setReply(failMsg);
+          if (activeTab === "sculta") {
+            scultaStatusBox.classList.remove("hidden");
+            scultaStatusText.textContent = failMsg;
+          }
+          syncComposerContextUi();
           void refreshJobs();
           es.close();
         }
@@ -1356,18 +1534,15 @@ async function initStudio() {
       try {
         const chunk = JSON.parse((ev as MessageEvent).data) as JobStreamDto;
         if (chunk.kind === "code" && chunk.content) {
-          hasReceivedLiveCode = true;
-          setLiveStep("code");
-          liveCodeEl.textContent = chunk.content;
-          const wrap = liveCodeEl.parentElement;
-          if (wrap) wrap.scrollTop = wrap.scrollHeight;
-          renderLiveParts(chunk.parts);
+          turn.setStep("code");
+          turn.upsertToolPill("code", "实时编写 Sculta 脚本", "active");
+          turn.setCode(chunk.content);
+          turn.setParts(chunk.parts);
           if (chunk.fullCode && lastLoadedPreviewVersion === 0) {
             applyLiveDraftCode(chunk.fullCode, loadedRefGlbForJob === jobId);
           }
         } else if (chunk.kind === "thought" && chunk.content) {
-          liveThoughtEl.classList.remove("hidden");
-          liveThoughtEl.textContent = chunk.content.slice(-220);
+          turn.setThought(chunk.content);
         }
       } catch {
         // Ignore malformed stream chunk
@@ -1391,19 +1566,16 @@ async function initStudio() {
       saasApiAvailable = true;
       const llmTag =
         info.llmConfigured && info.llm?.modelId
-          ? `Pi AI (${info.llm.provider}/${info.llm.modelId})`
+          ? `Pi AI · ${info.llm.modelId}`
           : info.llmConfigured
             ? "Pi AI Ready"
-            : "Sculta Direct Mode";
-      serverBadgeEl.textContent =
-        `API Online · ${info.authRequired ? "API Key Auth" : "Open Demo"} · ${llmTag}`;
-      if (!info.llmConfigured) {
-        setSaasTab("sculta");
-      }
+            : "Sculta Direct";
+      serverBadgeEl.textContent = `${info.authRequired ? "API Key" : "Open Demo"} · ${llmTag}`;
+      serverBadgeEl.style.color = "";
       await refreshJobs();
     } catch {
       saasApiAvailable = false;
-      serverBadgeEl.textContent = "静态预览模式（启动 SaaS 服务端以启用在线生成）";
+      serverBadgeEl.textContent = "静态预览模式（启动 SaaS 服务端以启用在线对话与生成）";
       serverBadgeEl.style.color = "#f2cc8f";
     }
   };
@@ -1453,24 +1625,11 @@ async function initStudio() {
     }
   });
 
-  refreshJobsBtn.addEventListener("click", () => {
-    void refreshJobs();
-  });
-
   const updateSelectedReferenceUi = () => {
-    if (!selectedReference) {
-      refSelectedPill.classList.add("hidden");
-      clearRefBtn.classList.add("hidden");
-      refSelectedPill.textContent = "";
-    } else {
-      refSelectedPill.classList.remove("hidden");
-      clearRefBtn.classList.remove("hidden");
-      const kbTag = selectedReference.supportsKitbash ? "支持 GLB 直引" : "仅视觉参考重建";
-      refSelectedPill.textContent = `已选参考: ${selectedReference.title} · ${selectedReference.license} (${selectedReference.provider}, ${kbTag})`;
-    }
     refResultsGrid.querySelectorAll<HTMLElement>(".ref-card").forEach((el) => {
       el.classList.toggle("selected", el.dataset.refId === selectedReference?.id);
     });
+    syncComposerContextUi();
   };
 
   clearRefBtn.addEventListener("click", () => {
@@ -1482,8 +1641,7 @@ async function initStudio() {
     if (!saasApiAvailable) await detectSaasBackend();
     const q = (refQueryInput.value.trim() || promptInput.value.trim()).slice(0, 80);
     if (!q) {
-      statusBox.classList.remove("hidden");
-      statusText.textContent = "请先输入检索关键词或 3D 需求描述。";
+      showNoticeMessage("请先输入检索关键词或 3D 需求描述后再搜索 CC0/CC-BY 参考模型。");
       return;
     }
     refSearchBtn.disabled = true;
@@ -1494,15 +1652,15 @@ async function initStudio() {
       });
       const data = (await res.json()) as { results?: CcReferenceDto[]; error?: string };
       if (!res.ok) {
-        statusBox.classList.remove("hidden");
-        statusText.textContent = `参考检索失败: ${data.error || res.statusText}`;
+        showNoticeMessage(`参考检索失败: ${data.error || res.statusText}`);
         return;
       }
       const list = data.results || [];
       refResultsGrid.innerHTML = "";
       refResultsGrid.classList.remove("hidden");
       if (list.length === 0) {
-        refResultsGrid.innerHTML = '<div class="jobs-empty" style="grid-column:span 2">未找到符合 CC0/CC-BY 协议的模型，换个英文或动物/物体关键词试试</div>';
+        refResultsGrid.innerHTML =
+          '<div class="jobs-empty" style="grid-column:span 2">未找到符合 CC0/CC-BY 协议的模型，换个英文或动物/物体关键词试试</div>';
         return;
       }
       for (const item of list) {
@@ -1528,131 +1686,267 @@ async function initStudio() {
       }
       updateSelectedReferenceUi();
     } catch (err) {
-      statusBox.classList.remove("hidden");
-      statusText.textContent = `参考检索网络错误: ${String(err)}`;
+      showNoticeMessage(`参考检索网络错误: ${String(err)}`);
     } finally {
       refSearchBtn.disabled = false;
       refSearchBtn.textContent = "检索";
     }
   });
 
-  submitJobBtn.addEventListener("click", async () => {
-    if (!saasApiAvailable) {
-      statusBox.classList.remove("hidden");
-      statusText.textContent = "请先运行 SaaS 服务端（npm run start 或 docker compose up）。";
+  const buildRigChatContext = () => {
+    if (!lastWebglRigReport && !autoRig) return undefined;
+    return {
+      score: lastWebglRigReport?.score,
+      ok: lastWebglRigReport?.ok,
+      failedChecks: lastWebglRigReport?.checks
+        .filter((c) => c.status !== "pass")
+        .map((c) => `${c.label}: ${c.detail}`),
+      partCount: sceneParts.length,
+      jointCount: autoRig?.jointCount,
+      archetype: autoRig?.archetype,
+    };
+  };
+
+  let isSendingChat = false;
+
+  const sendConversationalMessage = async (overrideText?: string) => {
+    if (isSendingChat) return;
+    const rawText = (overrideText ?? promptInput.value).trim();
+    if (!rawText) {
+      promptInput.focus();
       return;
     }
 
-    const payload: Record<string, unknown> = {
-      name: jobNameInput.value.trim() || (activeTab === "prompt" ? promptInput.value.trim().slice(0, 32) : "custom-sculta"),
-      preset: currentPreset,
-    };
-
-    if (activeTab === "sculta") {
-      if (!scultaInput.value.trim()) {
-        statusBox.classList.remove("hidden");
-        statusText.textContent = "请先输入 Sculta-Pipe 源码或点击“载入示例模板”。";
-        return;
-      }
-      payload.scultaSource = scultaInput.value;
-    } else {
-      if (!promptInput.value.trim()) {
-        statusBox.classList.remove("hidden");
-        statusText.textContent = "请输入 3D 建模需求描述。";
-        return;
-      }
-      payload.prompt = promptInput.value.trim();
-      payload.interactive = hitlModeChk.checked;
-      payload.remixMode = remixModeSelect.value === "kitbash" ? "kitbash" : "rebuild";
-      if (selectedReference) {
-        payload.referenceAsset = selectedReference;
-      } else if (autoRefChk.checked) {
-        payload.autoSearchReference = true;
-      }
+    if (!saasApiAvailable) {
+      chatWelcomeEl.classList.add("hidden");
+      chatThreadEl.appendChild(createUserBubbleElement(rawText));
+      showNoticeMessage("当前处于静态预览模式，请先运行 `npm run start` 启动 SaaS 服务端以启用对话式 AI 建模。");
+      promptInput.value = "";
+      autoGrowComposer();
+      return;
     }
 
-    submitJobBtn.disabled = true;
-    statusBox.classList.remove("hidden");
-    statusText.textContent = "正在提交任务...";
+    const partAttachment = attachedPartName;
+    const refAttachment = selectedReference;
+    const userTags: string[] = [];
+    if (partAttachment) userTags.push(`@${partAttachment}`);
+    if (refAttachment) userTags.push(`参考: ${refAttachment.title}`);
 
+    chatWelcomeEl.classList.add("hidden");
+    setRefPopoverOpen(false);
+    chatThreadEl.appendChild(createUserBubbleElement(rawText, userTags));
+    if (!overrideText) {
+      promptInput.value = "";
+      autoGrowComposer();
+    }
+    attachComposerPart(null);
+    scrollChatToBottom();
+
+    // If Gate 2 (Visual QA) is paused waiting for human review, route text directly as refine_visual feedback!
+    if (activeHitlJob?.status === "waiting_for_input" && activeHitlJob.checkpoint?.kind === "visual_qa") {
+      const fb = partAttachment && !rawText.includes(partAttachment)
+        ? `针对部件 ${partAttachment}：${rawText}`
+        : rawText;
+      await submitHitlResume({ action: "refine_visual", feedback: fb }, jobTurnMap.get(activeHitlJob.id));
+      return;
+    }
+
+    const canEditBound = Boolean(
+      !composerForceNewMode &&
+        activeLoadedJob &&
+        activeLoadedJob.status === "succeeded" &&
+        activeLoadedJob.artifacts["source.sculta"],
+    );
+
+    const turn = createAssistantTurnView("思考并分析意图中...");
+    chatThreadEl.appendChild(turn.el);
+    scrollChatToBottom();
+
+    isSendingChat = true;
+    submitJobBtn.disabled = true;
+
+    try {
+      const chatRes = await fetch("/api/v1/agent/chat", {
+        method: "POST",
+        headers: getApiHeaders(),
+        body: JSON.stringify({
+          message: rawText,
+          history: chatHistory.slice(-8),
+          activeJobId: canEditBound && activeLoadedJob ? activeLoadedJob.id : undefined,
+          selectedPart: partAttachment || undefined,
+          rigContext: buildRigChatContext(),
+          hasReferenceAttached: Boolean(refAttachment),
+          forceAction: composerForceNewMode ? "generate" : "auto",
+        }),
+      });
+      const routeData = (await chatRes.json()) as {
+        action?: "reply" | "generate" | "edit" | "search_refs";
+        reply?: string;
+        refinedPrompt?: string;
+        suggestedName?: string;
+        references?: CcReferenceDto[];
+        suggestedPrompts?: Array<{ label: string; prompt: string }>;
+        error?: string;
+      };
+      if (!chatRes.ok || !routeData.action) {
+        turn.setReply(`请求出错：${routeData.error || chatRes.statusText}`);
+        return;
+      }
+
+      chatHistory.push({ role: "user", text: rawText });
+      if (routeData.reply) {
+        turn.setReply(routeData.reply);
+        if (routeData.action === "reply" || routeData.action === "search_refs") {
+          chatHistory.push({ role: "assistant", text: routeData.reply });
+        }
+      }
+
+      if (routeData.action === "reply") {
+        if (routeData.suggestedPrompts?.length) {
+          turn.renderSuggestions(routeData.suggestedPrompts, (p) => {
+            void sendConversationalMessage(p);
+          });
+        }
+        scrollChatToBottom();
+        return;
+      }
+
+      if (routeData.action === "search_refs") {
+        if (routeData.references?.length) {
+          turn.renderReferences(
+            routeData.references as CcReferenceDto[],
+            () => selectedReference?.id ?? null,
+            (picked) => {
+              selectedReference = selectedReference?.id === picked.id ? null : picked;
+              updateSelectedReferenceUi();
+            },
+          );
+        }
+        if (routeData.suggestedPrompts?.length) {
+          turn.renderSuggestions(routeData.suggestedPrompts, (p) => {
+            void sendConversationalMessage(p);
+          });
+        }
+        scrollChatToBottom();
+        return;
+      }
+
+      if (routeData.action === "edit" && activeLoadedJob) {
+        const editRes = await fetch(`/api/v1/jobs/${activeLoadedJob.id}/edit`, {
+          method: "POST",
+          headers: getApiHeaders(),
+          body: JSON.stringify({
+            instruction: routeData.refinedPrompt || rawText,
+            interactive: hitlModeChk.checked,
+            preset: currentPreset,
+          }),
+        });
+        const editData = (await editRes.json()) as { job?: SaasJobDto; error?: string };
+        if (!editRes.ok || !editData.job) {
+          turn.setReply(`提交增量修改失败: ${editData.error || editRes.statusText}`);
+          return;
+        }
+        watchJobEvents(editData.job.id, editData.job.name, "prompt", turn);
+        void refreshJobs();
+        return;
+      }
+
+      // Generate new 3D asset
+      const genPayload: Record<string, unknown> = {
+        name: jobNameInput.value.trim() || routeData.suggestedName || rawText.slice(0, 32),
+        prompt: routeData.refinedPrompt || rawText,
+        preset: currentPreset,
+        interactive: hitlModeChk.checked,
+        remixMode: remixModeSelect.value === "kitbash" ? "kitbash" : "rebuild",
+      };
+      if (refAttachment) {
+        genPayload.referenceAsset = refAttachment;
+      } else if (autoRefChk.checked) {
+        genPayload.autoSearchReference = true;
+      }
+
+      const genRes = await fetch("/api/v1/jobs/generate", {
+        method: "POST",
+        headers: getApiHeaders(),
+        body: JSON.stringify(genPayload),
+      });
+      const genData = (await genRes.json()) as { job?: SaasJobDto; error?: string };
+      if (!genRes.ok || !genData.job) {
+        turn.setReply(`提交生成任务失败: ${genData.error || genRes.statusText}`);
+        return;
+      }
+      composerForceNewMode = false;
+      syncComposerContextUi();
+      watchJobEvents(genData.job.id, genData.job.name, "prompt", turn);
+      void refreshJobs();
+    } catch (err) {
+      turn.setReply(`网络错误: ${String(err)}`);
+    } finally {
+      isSendingChat = false;
+      submitJobBtn.disabled = false;
+      scrollChatToBottom();
+    }
+  };
+
+  submitJobBtn.addEventListener("click", () => {
+    void sendConversationalMessage();
+  });
+
+  promptInput.addEventListener("input", autoGrowComposer);
+  promptInput.addEventListener("keydown", (ev) => {
+    if (ev.key === "Enter" && !ev.shiftKey && !ev.isComposing) {
+      ev.preventDefault();
+      void sendConversationalMessage();
+    }
+  });
+
+  document.querySelectorAll<HTMLButtonElement>("[data-starter]").forEach((btn) => {
+    btn.addEventListener("click", () => {
+      const starterPrompt = btn.dataset.starter;
+      if (starterPrompt) void sendConversationalMessage(starterPrompt);
+    });
+  });
+
+  submitScultaBtn.addEventListener("click", async () => {
+    if (!saasApiAvailable) {
+      showNoticeMessage("请先启动 SaaS 服务端（npm run start 或 docker compose up）。");
+      return;
+    }
+    const code = scultaInput.value.trim();
+    if (!code) {
+      showNoticeMessage("请先输入 Sculta-Pipe 源码或点击“载入示例模板”。");
+      return;
+    }
+    submitScultaBtn.disabled = true;
+    scultaStatusBox.classList.remove("hidden");
+    scultaStatusText.textContent = "正在提交 Sculta 编译任务...";
     try {
       const res = await fetch("/api/v1/jobs/generate", {
         method: "POST",
         headers: getApiHeaders(),
-        body: JSON.stringify(payload),
-      });
-      const data = (await res.json()) as { job?: SaasJobDto; error?: string };
-      if (!res.ok || !data.job) {
-        statusText.textContent = `提交失败: ${data.error || res.statusText}`;
-        return;
-      }
-      statusText.textContent = `任务已入队: ${data.job.id}`;
-      watchJobEvents(data.job.id, data.job.name, data.job.mode === "sculta" ? "sculta" : "prompt");
-    } catch (err) {
-      statusText.textContent = `网络错误: ${String(err)}`;
-    } finally {
-      submitJobBtn.disabled = false;
-    }
-  });
-
-  loadParentJobBtn.addEventListener("click", async () => {
-    const parentId = loadParentJobBtn.dataset.parentJobId;
-    if (!parentId || !saasApiAvailable) return;
-    try {
-      const res = await fetch(`/api/v1/jobs/${parentId}`, { headers: getApiHeaders() });
-      if (!res.ok) return;
-      const data = (await res.json()) as { job?: SaasJobDto };
-      if (data.job) {
-        await loadJobIntoViewport(data.job, false);
-      }
-    } catch {
-      // Ignore network error
-    }
-  });
-
-  submitEditBtn.addEventListener("click", async () => {
-    if (!saasApiAvailable || !activeLoadedJob) return;
-    const instruction = editInstructionInput.value.trim();
-    if (!instruction) {
-      statusBox.classList.remove("hidden");
-      statusText.textContent = "请输入增量修改指令（如：把围巾改成深蓝色、头顶加一顶帽子）。";
-      editInstructionInput.focus();
-      return;
-    }
-
-    submitEditBtn.disabled = true;
-    statusBox.classList.remove("hidden");
-    statusText.textContent = `正在基于 ${activeLoadedJob.name} 提交二次修改...`;
-
-    try {
-      const res = await fetch(`/api/v1/jobs/${activeLoadedJob.id}/edit`, {
-        method: "POST",
-        headers: getApiHeaders(),
         body: JSON.stringify({
-          instruction,
-          interactive: hitlModeChk.checked,
+          name: jobNameInput.value.trim() || "custom-sculta",
           preset: currentPreset,
+          scultaSource: code,
         }),
       });
       const data = (await res.json()) as { job?: SaasJobDto; error?: string };
       if (!res.ok || !data.job) {
-        statusText.textContent = `二次修改提交失败: ${data.error || res.statusText}`;
+        scultaStatusText.textContent = `提交失败: ${data.error || res.statusText}`;
         return;
       }
-      editInstructionInput.value = "";
-      statusText.textContent = `二次修改任务已入队: ${data.job.name} (${data.job.id})`;
-      watchJobEvents(data.job.id, data.job.name, "prompt");
-      void refreshJobs();
+      scultaStatusText.textContent = `已入队 ${data.job.id}，编译完成后将自动加载到 3D 画布`;
+      watchJobEvents(data.job.id, data.job.name, "sculta");
     } catch (err) {
-      statusText.textContent = `网络错误: ${String(err)}`;
+      scultaStatusText.textContent = `网络错误: ${String(err)}`;
     } finally {
-      submitEditBtn.disabled = false;
+      submitScultaBtn.disabled = false;
     }
   });
 
   // ---- DCC Workbench Activity Rail, Outliner, Raycaster Picking, Gizmo & Hotkeys ----
   const RAIL_TITLES: Record<string, string> = {
-    create: "AI 3D 创作台",
+    create: "Nuwa 3D Agent",
     outliner: "场景大纲 Outliner",
     history: "资产与版本历史",
     settings: "SaaS API 与快捷键",
@@ -1668,7 +1962,8 @@ async function initStudio() {
     }
     activeRailPanel = panelName;
     drawer.classList.add("open");
-    leftPanelTitle.textContent = RAIL_TITLES[panelName] || "AI 3D 创作台";
+    leftPanelTitle.textContent = RAIL_TITLES[panelName] || "Nuwa 3D Agent";
+    newChatBtn.classList.toggle("hidden", panelName !== "create");
     document.querySelectorAll<HTMLButtonElement>("[data-rail-panel]").forEach((b) => {
       b.classList.toggle("active", b.dataset.railPanel === panelName);
     });
@@ -1703,28 +1998,12 @@ async function initStudio() {
   const routeSelectedPartToAiEdit = () => {
     const entry = selectedMesh ? sceneParts.find((p) => p.mesh === selectedMesh) : null;
     if (!entry) return;
-    const prefix = `针对部件 ${entry.name}：`;
-    // If HITL Visual QA gate is currently open, inject directly into the Visual QA feedback box!
-    if (!hitlGateCard.classList.contains("hidden") && !hitlVisualView.classList.contains("hidden")) {
-      if (!hitlVisualFeedback.value.includes(entry.name)) {
-        hitlVisualFeedback.value = `${prefix}${hitlVisualFeedback.value}`.trim();
-      }
-      hitlVisualFeedback.focus();
-      return;
-    }
+    attachComposerPart(entry.name);
     activateRailPanel("create", true);
-    if (!editFollowupBox.classList.contains("hidden")) {
-      if (!editInstructionInput.value.includes(entry.name)) {
-        editInstructionInput.value = `${prefix}${editInstructionInput.value}`.trim();
-      }
-      editInstructionInput.focus();
-    } else {
-      setSaasTab("prompt");
-      if (!promptInput.value.includes(entry.name)) {
-        promptInput.value = `${prefix}${promptInput.value}`.trim();
-      }
-      promptInput.focus();
-    }
+    setSaasTab("prompt");
+    composerForceNewMode = false;
+    syncComposerContextUi();
+    promptInput.focus();
   };
 
   // ---- HITL Checkpoint 4: Live Inspector Rig Rebind + Server Persistence ----
@@ -1797,7 +2076,7 @@ async function initStudio() {
     exitKitbashAlignMode();
     kitbashAlignJob = job;
     isKitbashAlignActive = true;
-    statusText.textContent = "正在进入 Kitbash 配件对齐模式...";
+    telemetryEl.textContent = "正在进入 Kitbash 配件对齐模式...";
 
     try {
       const [refGltf, addonsGltf] = await Promise.all([
@@ -1852,9 +2131,9 @@ async function initStudio() {
 
       setTransformMode("translate");
       kitbashAlignBar.classList.remove("hidden");
-      statusText.textContent = "拖拽三轴手柄对齐配件（W 移动 / E 旋转 / R 缩放），满意后点击「✓ 应用合并 GLB」";
+      telemetryEl.textContent = "拖拽三轴手柄对齐配件（W 移动 / E 旋转 / R 缩放），满意后点击「✓ 应用合并 GLB」";
     } catch (err) {
-      statusText.textContent = `无法进入对齐模式: ${String(err)}`;
+      showNoticeMessage(`无法进入对齐模式: ${String(err)}`);
       exitKitbashAlignMode();
     }
   };
@@ -1908,7 +2187,7 @@ async function initStudio() {
       });
       const data = (await res.json()) as { ok?: boolean; modelUrl?: string; job?: SaasJobDto; error?: string };
       if (!res.ok || !data.job) {
-        statusText.textContent = `对齐合并失败: ${data.error || res.statusText}`;
+        showNoticeMessage(`对齐合并失败: ${data.error || res.statusText}`);
         return;
       }
       exitKitbashAlignMode();
@@ -1916,112 +2195,18 @@ async function initStudio() {
       const url = withApiKeyQuery(data.modelUrl || data.job.artifacts["model.glb"]);
       const rigUrl = data.job.artifacts["rig.json"] ? withApiKeyQuery(data.job.artifacts["rig.json"]) : undefined;
       await loadAsset(url, rigUrl, { animateBuildUp: false });
-      statusText.textContent = `✓ 已按人工对齐坐标重新合并 ${data.job.name} 的 GLB`;
+      showNoticeMessage(`✓ 已按人工对齐坐标重新合并 **${data.job.name}** 的 GLB。`);
       void refreshJobs();
     } catch (err) {
-      statusText.textContent = `网络错误: ${String(err)}`;
+      showNoticeMessage(`网络错误: ${String(err)}`);
     } finally {
       alignApplyBtn.disabled = false;
       alignApplyBtn.textContent = "✓ 应用合并 GLB";
     }
   });
 
-  // ---- HITL Checkpoints 1 & 2: Plan/Reference Confirmation & v1 Visual QA Gate ----
-  let activeHitlJob: SaasJobDto | null = null;
-  let hitlSelectedArchetype: ModelArchetype = "biped";
-  let hitlSelectedCandidate: CcReferenceDto | null = null;
-
-  const hideHitlCheckpoint = () => {
-    activeHitlJob = null;
-    hitlGateCard.classList.add("hidden");
-    hitlPlanView.classList.add("hidden");
-    hitlVisualView.classList.add("hidden");
-  };
-
-  const renderHitlCheckpoint = (job: SaasJobDto) => {
-    if (!job.checkpoint) return;
-    activeHitlJob = job;
-    // Temporarily hide live-process-panel while HITL gate occupies the bottom viewport slot (zero overlap!)
-    livePanel.classList.add("hidden");
-    hitlGateCard.classList.remove("hidden");
-    hitlGateTitle.textContent = job.checkpoint.title;
-
-    if (job.checkpoint.kind === "plan_confirm" && job.checkpoint.plan) {
-      const plan = job.checkpoint.plan;
-      hitlPlanView.classList.remove("hidden");
-      hitlVisualView.classList.add("hidden");
-      hitlSelectedArchetype = plan.archetype;
-      hitlPlanPrompt.value = plan.prompt;
-      hitlPlanRemixMode.value = plan.remixMode || "rebuild";
-
-      document.querySelectorAll<HTMLButtonElement>("[data-hitl-arch]").forEach((b) => {
-        b.classList.toggle("active", b.dataset.hitlArch === hitlSelectedArchetype);
-      });
-
-      hitlSelectedCandidate =
-        plan.candidates.find((c) => c.id === plan.selectedReferenceId) ?? null;
-
-      const renderCandGrid = () => {
-        hitlPlanCandidates.innerHTML = "";
-        const noneCard = document.createElement("button");
-        noneCard.type = "button";
-        noneCard.className = `hitl-cand-card${hitlSelectedCandidate === null ? " selected" : ""}`;
-        noneCard.innerHTML = `<div class="hitl-cand-none">✨ 纯 AI 原创</div><div class="hitl-cand-meta">不使用外部参考</div>`;
-        noneCard.addEventListener("click", () => {
-          hitlSelectedCandidate = null;
-          renderCandGrid();
-        });
-        hitlPlanCandidates.appendChild(noneCard);
-
-        for (const cand of plan.candidates.slice(0, 5)) {
-          const card = document.createElement("button");
-          card.type = "button";
-          card.className = `hitl-cand-card${hitlSelectedCandidate?.id === cand.id ? " selected" : ""}`;
-          card.innerHTML = `
-            <img src="${cand.thumbnailUrl}" alt="${cand.title}" />
-            <div class="hitl-cand-meta">${cand.license} · ${cand.title}</div>
-          `;
-          card.addEventListener("click", () => {
-            hitlSelectedCandidate = cand;
-            if (cand.supportsKitbash) hitlPlanRemixMode.value = "kitbash";
-            renderCandGrid();
-          });
-          hitlPlanCandidates.appendChild(card);
-        }
-      };
-      renderCandGrid();
-    } else if (job.checkpoint.kind === "visual_qa" && job.checkpoint.visualQa) {
-      const vq = job.checkpoint.visualQa;
-      hitlPlanView.classList.add("hidden");
-      hitlVisualView.classList.remove("hidden");
-      const thumbUrl = withApiKeyQuery(vq.previewUrl);
-      hitlVisualThumb.src = thumbUrl;
-      hitlVisualThumbLink.href = thumbUrl;
-      hitlVisualStats.textContent = `WT=ok · ${vq.checkedParts} 部件 · ${vq.jointCount} 关节`;
-      hitlVisualFeedback.value = "";
-      // Ensure v1 3D model is interactively loaded on the stage for human inspection!
-      if (vq.modelUrl) {
-        void loadAsset(
-          withApiKeyQuery(vq.modelUrl),
-          vq.rigUrl ? withApiKeyQuery(vq.rigUrl) : undefined,
-          { animateBuildUp: false },
-        );
-      }
-    }
-  };
-
-  document.querySelectorAll<HTMLButtonElement>("[data-hitl-arch]").forEach((btn) => {
-    btn.addEventListener("click", () => {
-      const a = btn.dataset.hitlArch as ModelArchetype;
-      if (!a) return;
-      hitlSelectedArchetype = a;
-      document.querySelectorAll<HTMLButtonElement>("[data-hitl-arch]").forEach((b) => {
-        b.classList.toggle("active", b.dataset.hitlArch === a);
-      });
-    });
-  });
-
-  const submitHitlResume = async (payload: Record<string, unknown>) => {
+  // ---- Inline Conversational HITL Checkpoints (Plan Confirm & Visual QA Gate) ----
+  const submitHitlResume = async (payload: Record<string, unknown>, turn?: AgentTurnView) => {
     if (!activeHitlJob) return;
     const jobId = activeHitlJob.id;
     const jobName = activeHitlJob.name;
@@ -2033,50 +2218,197 @@ async function initStudio() {
       });
       const data = (await res.json()) as { job?: SaasJobDto; error?: string };
       if (!res.ok || !data.job) {
-        statusText.textContent = `恢复任务失败: ${data.error || res.statusText}`;
+        showNoticeMessage(`恢复任务失败: ${data.error || res.statusText}`);
         return;
       }
-      hideHitlCheckpoint();
+      turn?.clearHitlSlot();
+      activeHitlJob = null;
+      syncComposerContextUi();
       if (data.job.status === "succeeded") {
         void loadJobIntoViewport(data.job, false);
         void refreshJobs();
       } else if (data.job.status === "queued" || data.job.status === "running") {
-        watchJobEvents(jobId, jobName, "prompt");
+        watchJobEvents(jobId, jobName, "prompt", turn);
       } else {
         void refreshJobs();
       }
     } catch (err) {
-      statusText.textContent = `网络错误: ${String(err)}`;
+      showNoticeMessage(`网络错误: ${String(err)}`);
     }
   };
 
-  hitlConfirmPlanBtn.addEventListener("click", () => {
-    void submitHitlResume({
-      action: "confirm_plan",
-      archetype: hitlSelectedArchetype,
-      promptOverride: hitlPlanPrompt.value.trim(),
-      referenceAsset: hitlSelectedCandidate,
-      remixMode: hitlPlanRemixMode.value === "kitbash" ? "kitbash" : "rebuild",
+  const renderHitlCheckpointInTurn = (job: SaasJobDto, turn: AgentTurnView) => {
+    if (!job.checkpoint) return;
+    activeHitlJob = job;
+    const slot = turn.getHitlSlot();
+    slot.innerHTML = "";
+    slot.classList.remove("hidden");
+
+    const head = document.createElement("div");
+    head.className = "hitl-header";
+    head.innerHTML = `
+      <div class="hitl-title-row">
+        <span class="hitl-badge">HITL 确认</span>
+        <strong>${job.checkpoint.title}</strong>
+      </div>
+      <button class="btn-icon-xs" type="button" title="取消当前任务">✕</button>
+    `;
+    head.querySelector("button")?.addEventListener("click", () => {
+      void submitHitlResume({ action: "cancel" }, turn);
     });
-  });
+    slot.appendChild(head);
 
-  hitlApproveVisualBtn.addEventListener("click", () => {
-    void submitHitlResume({ action: "approve_visual" });
-  });
+    if (job.checkpoint.kind === "plan_confirm" && job.checkpoint.plan) {
+      const plan = job.checkpoint.plan;
+      let selectedArch: ModelArchetype = plan.archetype;
+      let selectedCand = plan.candidates.find((c) => c.id === plan.selectedReferenceId) ?? null;
 
-  hitlRefineVisualBtn.addEventListener("click", () => {
-    const fb = hitlVisualFeedback.value.trim();
-    if (!fb) {
-      hitlVisualFeedback.focus();
-      statusText.textContent = "请输入需要精修的具体意见，或点击「满意，直接交付」。";
-      return;
+      turn.setReply(job.checkpoint.message || "我已准备好初步建模方案，请确认体态原型与参考资产后开始雕塑：");
+
+      const archLabel = document.createElement("label");
+      archLabel.textContent = "1. 体态原型（Archetype）";
+      archLabel.style.fontSize = "11px";
+      archLabel.style.color = "var(--text-muted)";
+      slot.appendChild(archLabel);
+
+      const archRow = document.createElement("div");
+      archRow.className = "hitl-archetype-row";
+      const arches: Array<[ModelArchetype, string]> = [
+        ["biped", "双足 Biped"],
+        ["quadruped", "四足 Quadruped"],
+        ["avian", "飞禽 Avian"],
+        ["aquatic", "水生 Aquatic"],
+      ];
+      for (const [val, lbl] of arches) {
+        const b = document.createElement("button");
+        b.type = "button";
+        b.className = `seg-btn${val === selectedArch ? " active" : ""}`;
+        b.textContent = lbl;
+        b.addEventListener("click", () => {
+          selectedArch = val;
+          archRow.querySelectorAll("button").forEach((btn, idx) => {
+            btn.classList.toggle("active", arches[idx][0] === selectedArch);
+          });
+        });
+        archRow.appendChild(b);
+      }
+      slot.appendChild(archRow);
+
+      const promptBox = document.createElement("textarea");
+      promptBox.rows = 2;
+      promptBox.value = plan.prompt;
+      slot.appendChild(promptBox);
+
+      const remixSel = document.createElement("select");
+      remixSel.className = "hitl-select";
+      remixSel.innerHTML = `<option value="rebuild">视觉参考重建（完整绑骨）</option><option value="kitbash">GLB 直引二创</option>`;
+      remixSel.value = plan.remixMode || "rebuild";
+      slot.appendChild(remixSel);
+
+      const candGrid = document.createElement("div");
+      candGrid.className = "hitl-candidates";
+      const renderCands = () => {
+        candGrid.innerHTML = "";
+        const noneCard = document.createElement("button");
+        noneCard.type = "button";
+        noneCard.className = `hitl-cand-card${selectedCand === null ? " selected" : ""}`;
+        noneCard.innerHTML = `<div class="hitl-cand-none">✨ 纯 AI 原创</div><div class="hitl-cand-meta">不引用外部</div>`;
+        noneCard.addEventListener("click", () => {
+          selectedCand = null;
+          renderCands();
+        });
+        candGrid.appendChild(noneCard);
+        for (const cand of plan.candidates.slice(0, 3)) {
+          const c = document.createElement("button");
+          c.type = "button";
+          c.className = `hitl-cand-card${selectedCand?.id === cand.id ? " selected" : ""}`;
+          c.innerHTML = `<img src="${cand.thumbnailUrl}" alt="${cand.title}" /><div class="hitl-cand-meta">${cand.license} · ${cand.title}</div>`;
+          c.addEventListener("click", () => {
+            selectedCand = cand;
+            if (cand.supportsKitbash) remixSel.value = "kitbash";
+            renderCands();
+          });
+          candGrid.appendChild(c);
+        }
+      };
+      renderCands();
+      slot.appendChild(candGrid);
+
+      const actions = document.createElement("div");
+      actions.className = "hitl-actions";
+      const confirmBtn = document.createElement("button");
+      confirmBtn.type = "button";
+      confirmBtn.className = "btn btn-primary";
+      confirmBtn.dataset.testid = "btn-hitl-confirm-plan";
+      confirmBtn.textContent = "✓ 确认方案，开始 3D 雕塑";
+      confirmBtn.addEventListener("click", () => {
+        void submitHitlResume(
+          {
+            action: "confirm_plan",
+            archetype: selectedArch,
+            promptOverride: promptBox.value.trim(),
+            referenceAsset: selectedCand,
+            remixMode: remixSel.value === "kitbash" ? "kitbash" : "rebuild",
+          },
+          turn,
+        );
+      });
+      actions.appendChild(confirmBtn);
+      slot.appendChild(actions);
+    } else if (job.checkpoint.kind === "visual_qa" && job.checkpoint.visualQa) {
+      const vq = job.checkpoint.visualQa;
+      turn.setReply(
+        `初版模型已完成（\`WT=ok · ${vq.checkedParts} 部件 · ${vq.jointCount} 关节\`）。请直接在右侧 3D 视口旋转检查，满意请点击直接交付，或在底部输入框发送精修意见！`,
+      );
+      if (vq.previewUrl) {
+        turn.addSnapshot(withApiKeyQuery(vq.previewUrl), `v${vq.iteration} 四视图`);
+      }
+      if (vq.modelUrl) {
+        void loadAsset(
+          withApiKeyQuery(vq.modelUrl),
+          vq.rigUrl ? withApiKeyQuery(vq.rigUrl) : undefined,
+          { animateBuildUp: false },
+        );
+      }
+
+      const fbInput = document.createElement("textarea");
+      fbInput.rows = 2;
+      fbInput.dataset.testid = "hitl-visual-feedback";
+      fbInput.placeholder = "可选：输入局部精修意见（或直接在底部对话框输入并回车）...";
+      slot.appendChild(fbInput);
+
+      const actions = document.createElement("div");
+      actions.className = "hitl-actions";
+      const approveBtn = document.createElement("button");
+      approveBtn.type = "button";
+      approveBtn.className = "btn btn-primary";
+      approveBtn.dataset.testid = "btn-hitl-approve-visual";
+      approveBtn.textContent = "✓ 满意，直接交付";
+      approveBtn.addEventListener("click", () => {
+        void submitHitlResume({ action: "approve_visual" }, turn);
+      });
+
+      const refineBtn = document.createElement("button");
+      refineBtn.type = "button";
+      refineBtn.className = "btn btn-edit-submit";
+      refineBtn.dataset.testid = "btn-hitl-refine-visual";
+      refineBtn.textContent = "↻ 精修迭代";
+      refineBtn.addEventListener("click", () => {
+        const fb = fbInput.value.trim();
+        if (!fb) {
+          fbInput.focus();
+          return;
+        }
+        void submitHitlResume({ action: "refine_visual", feedback: fb }, turn);
+      });
+
+      actions.appendChild(approveBtn);
+      actions.appendChild(refineBtn);
+      slot.appendChild(actions);
     }
-    void submitHitlResume({ action: "refine_visual", feedback: fb });
-  });
 
-  hitlCancelBtn.addEventListener("click", () => {
-    void submitHitlResume({ action: "cancel" });
-  });
+    scrollChatToBottom();
+  };
 
   selAiEditBtn.addEventListener("click", routeSelectedPartToAiEdit);
   partAiEditBtn.addEventListener("click", routeSelectedPartToAiEdit);

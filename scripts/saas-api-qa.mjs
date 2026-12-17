@@ -378,6 +378,54 @@ async function main() {
     assert.equal(cancelRes.status, 200, "Valid resume cancel must return 200");
     assert.equal((await cancelRes.json()).job.status, "failed");
 
+    // 11.5 Verify Conversational Agent Chat Router (`/api/v1/agent/chat`)
+    const unauthChatRes = await fetch(`${baseUrl}/api/v1/agent/chat`, {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({ message: "你好" }),
+    });
+    assert.equal(unauthChatRes.status, 401, "Chat endpoint must enforce API key");
+
+    const crossChatRes = await fetch(`${baseUrl}/api/v1/agent/chat`, {
+      method: "POST",
+      headers: { "Content-Type": "application/json", "X-API-Key": "sk_test_tenant_b" },
+      body: JSON.stringify({ message: "当前模型有哪些部件？", activeJobId: jobId }),
+    });
+    assert.equal(crossChatRes.status, 404, "Cross-tenant activeJobId in chat must return 404");
+
+    const greetRes = await fetch(`${baseUrl}/api/v1/agent/chat`, {
+      method: "POST",
+      headers: { "Content-Type": "application/json", "X-API-Key": "sk_test_tenant_a" },
+      body: JSON.stringify({ message: "当前模型有哪些部件和关节？", activeJobId: jobId }),
+    });
+    assert.equal(greetRes.status, 200);
+    const greetData = await greetRes.json();
+    assert.equal(greetData.action, "reply");
+    assert.match(greetData.reply, /saas-qa-bear/);
+    assert.ok(Array.isArray(greetData.suggestedPrompts) && greetData.suggestedPrompts.length > 0);
+
+    const newGenRouteRes = await fetch(`${baseUrl}/api/v1/agent/chat`, {
+      method: "POST",
+      headers: { "Content-Type": "application/json", "X-API-Key": "sk_test_tenant_a" },
+      body: JSON.stringify({ message: "一只Q版小柴犬公仔，戴着暖橙色围巾，自然四足站立" }),
+    });
+    assert.equal(newGenRouteRes.status, 200);
+    assert.equal((await newGenRouteRes.json()).action, "generate");
+
+    const editRouteRes = await fetch(`${baseUrl}/api/v1/agent/chat`, {
+      method: "POST",
+      headers: { "Content-Type": "application/json", "X-API-Key": "sk_test_tenant_a" },
+      body: JSON.stringify({
+        message: "把帽子改成深蓝色",
+        activeJobId: jobId,
+        selectedPart: "beret_hat",
+      }),
+    });
+    assert.equal(editRouteRes.status, 200);
+    const editRouteData = await editRouteRes.json();
+    assert.equal(editRouteData.action, "edit");
+    assert.match(editRouteData.refinedPrompt || "", /beret_hat/);
+
     // 12. Verify incremental secondary edit (`POST /api/v1/jobs/:jobId/edit`) lineage, validation & tenant isolation
     const emptyEditRes = await fetch(`${baseUrl}/api/v1/jobs/${jobId}/edit`, {
       method: "POST",
@@ -443,6 +491,7 @@ async function main() {
             "hitl_rig_rebind_persisted_ok",
             "hitl_plan_gate_nonblocking_queue_release_ok",
             "rig_qa_validator_gate_and_rig_json_ok",
+            "agent_chat_conversational_routing_ok",
           ],
         },
         null,

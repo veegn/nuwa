@@ -117,67 +117,104 @@
         <!-- LEFT DOCKED PANEL (Collapsible, never overlaps 3D canvas!) -->
         <aside class="saas-drawer open" id="saas-drawer" data-testid="saas-drawer" aria-label="SaaS 3D Generator">
           <div class="drawer-header">
-            <div>
-              <h2 id="left-panel-title">AI 3D 创作台</h2>
+            <div class="drawer-title-stack">
+              <h2 id="left-panel-title">Nuwa 3D Agent</h2>
               <p class="drawer-sub" id="saas-server-badge">静态预览模式</p>
             </div>
-            <button class="btn-icon" id="btn-close-drawer" title="收起左侧面板" aria-label="Close drawer">✕</button>
+            <div class="drawer-header-actions">
+              <button
+                class="btn btn-mini"
+                id="btn-new-chat"
+                data-testid="btn-new-chat"
+                type="button"
+                title="开启全新对话并创作新模型"
+              >
+                + 新对话
+              </button>
+              <button class="btn-icon" id="btn-close-drawer" title="收起左侧面板" aria-label="Close drawer">✕</button>
+            </div>
           </div>
 
-          <!-- PANEL VIEW 1: CREATE & INCREMENTAL EDIT -->
-          <div class="rail-pane" data-pane="create">
-            <!-- Active Asset Status + Incremental Secondary Edit (shown when a job is active/loaded) -->
-            <div class="job-status-box hidden" id="job-status-box" data-testid="job-status-box">
-              <div class="status-line" id="job-status-text">Ready</div>
-              <div class="artifact-links" id="job-artifact-links"></div>
-
-              <div class="edit-followup-box hidden" id="edit-followup-box" data-testid="edit-followup-box">
-                <div class="label-row">
-                  <label for="input-edit-instruction" id="edit-followup-label">基于当前模型二次修改</label>
-                  <button class="btn-link hidden" id="btn-load-parent-job" type="button">返回上一版</button>
-                </div>
-                <textarea
-                  id="input-edit-instruction"
-                  data-testid="input-edit-instruction"
-                  rows="2"
-                  placeholder="例如：把围巾改成深蓝色、头顶加一顶贝雷帽、尾巴再拉长 30%..."
-                ></textarea>
-                <button
-                  class="btn btn-edit-submit btn-wide"
-                  id="btn-submit-edit"
-                  data-testid="submit-edit-job"
-                  type="button"
-                >
-                  提交增量二次修改
-                </button>
-              </div>
-            </div>
-
+          <!-- PANEL VIEW 1: CONVERSATIONAL AI AGENT WORKSPACE -->
+          <div class="rail-pane rail-pane-chat" data-pane="create">
             <div class="mode-tabs" role="tablist">
-              <button class="tab-btn active" data-saas-tab="prompt" data-testid="tab-prompt">AI 自然语言 (Pi)</button>
-              <button class="tab-btn" data-saas-tab="sculta" data-testid="tab-sculta">Sculta 代码直编</button>
+              <button class="tab-btn active" data-saas-tab="prompt" data-testid="tab-prompt">💬 AI 对话</button>
+              <button class="tab-btn" data-saas-tab="sculta" data-testid="tab-sculta">&lt;/&gt; Sculta 代码</button>
             </div>
 
-            <div class="drawer-field">
-              <label for="input-job-name">资产名称（可选）</label>
-              <input id="input-job-name" type="text" placeholder="留空自动命名，如 shiba-mascot" />
-            </div>
+            <!-- CONVERSATION MODE VIEW -->
+            <div class="chat-workspace" id="prompt-pane">
+              <div class="agent-chat-thread" id="agent-chat-thread" data-testid="agent-chat-thread">
+                <!-- Empty / Welcome Starter Card (hidden once conversation starts) -->
+                <div class="chat-welcome" id="chat-welcome" data-testid="chat-welcome">
+                  <div class="welcome-emblem">✦</div>
+                  <h3>描述你想创作的 3D 角色</h3>
+                  <p>
+                    支持自然语言生成、多轮细节修改、画布点击 <code>@部件</code> 精准微调、CC0 公开模型二创与动作绑骨自检。
+                  </p>
+                  <div class="starter-grid" id="starter-grid">
+                    <button
+                      class="starter-chip"
+                      type="button"
+                      data-starter="一只Q版小柴犬公仔，戴着暖橙色围巾，自然四足站立"
+                    >
+                      <span>🦊</span>
+                      <div>
+                        <strong>Q版四足小柴犬</strong>
+                        <small>暖橙围巾 · 自然四足骨架</small>
+                      </div>
+                    </button>
+                    <button
+                      class="starter-chip"
+                      type="button"
+                      data-starter="一只穿着鼠尾草绿毛衣、头戴暖橙色贝雷帽的学院风毛绒小熊手办"
+                    >
+                      <span>🐻</span>
+                      <div>
+                        <strong>学院风小熊手办</strong>
+                        <small>15 关节完整绑定 · 绒面材质</small>
+                      </div>
+                    </button>
+                    <button
+                      class="starter-chip"
+                      type="button"
+                      data-starter="一只展翅停栖在黑曜石底座上的火焰金色凤凰雕塑"
+                    >
+                      <span>🦅</span>
+                      <div>
+                        <strong>展翅金色凤凰</strong>
+                        <small>Avian 飞禽展开翼骨</small>
+                      </div>
+                    </button>
+                    <button
+                      class="starter-chip"
+                      type="button"
+                      data-starter="帮我搜一下狐狸的 CC0 参考模型"
+                    >
+                      <span>🔍</span>
+                      <div>
+                        <strong>搜索 CC0 参考二创</strong>
+                        <small>对话内检索公开 3D 素材</small>
+                      </div>
+                    </button>
+                  </div>
+                </div>
+              </div>
 
-            <div class="drawer-field" id="prompt-pane">
-              <label for="input-prompt">3D 建模需求描述</label>
-              <textarea
-                id="input-prompt"
-                rows="3"
-                placeholder="例如：一只Q版小柴犬公仔，戴着暖橙色围巾，自然四足站立"
-              ></textarea>
-
-              <div class="ref-box">
-                <div class="label-row">
-                  <label for="input-ref-query">在线 CC0 / CC-BY 参考模型（二创）</label>
-                  <button class="btn-link hidden" id="btn-clear-ref" type="button">清除参考</button>
+              <!-- Collapsible Inline CC0 / CC-BY Reference Popover (above composer) -->
+              <div class="ref-popover hidden" id="ref-popover" data-testid="ref-popover">
+                <div class="ref-popover-head">
+                  <span>在线 CC0 / CC-BY 参考与命名</span>
+                  <div class="ref-popover-head-actions">
+                    <button class="btn-link hidden" id="btn-clear-ref" type="button">清除已选</button>
+                    <button class="btn-icon-xs" id="btn-close-ref-popover" type="button" title="收起参考检索">✕</button>
+                  </div>
+                </div>
+                <div class="ref-name-row">
+                  <input id="input-job-name" type="text" placeholder="资产名称（可选，如 shiba-mascot）" />
                 </div>
                 <div class="ref-search-row">
-                  <input id="input-ref-query" type="text" placeholder="输入关键词检索（如 fox / 狐狸 / chair）" />
+                  <input id="input-ref-query" type="text" placeholder="搜索参考模型（如 fox / 狐狸 / chair）" />
                   <button class="btn btn-compact" id="btn-ref-search" data-testid="search-cc-refs" type="button">
                     检索
                   </button>
@@ -192,36 +229,88 @@
                     <option value="kitbash">GLB 直引二创（加配件）</option>
                   </select>
                 </div>
-                <div class="ref-selected-pill hidden" id="ref-selected-pill"></div>
                 <div class="ref-results-grid hidden" id="ref-results-grid" data-testid="ref-results-grid"></div>
               </div>
+
+              <!-- Sticky Bottom Agent Composer -->
+              <div class="agent-composer" id="agent-composer" data-testid="agent-composer">
+                <div class="composer-context-bar" id="composer-context-bar">
+                  <button
+                    class="ctx-pill ctx-mode-pill"
+                    id="composer-mode-pill"
+                    type="button"
+                    title="点击切换「全新创作」或「基于当前模型继续修改」"
+                  >
+                    ✨ 全新创作
+                  </button>
+                  <span class="ctx-pill ctx-asset-pill hidden" id="composer-asset-pill">
+                    <span id="composer-asset-text">🔗 基于模型 v1</span>
+                    <button class="ctx-pill-x" id="btn-detach-context" type="button" title="脱离当前模型并开启新创作">✕</button>
+                  </span>
+                  <span class="ctx-pill ctx-part-pill hidden" id="composer-part-pill">
+                    <span id="composer-part-text">@part</span>
+                    <button class="ctx-pill-x" id="btn-clear-part-pill" type="button" title="取消部件绑定">✕</button>
+                  </span>
+                  <span class="ctx-pill ctx-ref-pill hidden" id="composer-ref-pill">
+                    <span id="composer-ref-text">CC0 参考</span>
+                    <button class="ctx-pill-x" id="btn-clear-ref-pill" type="button" title="清除参考">✕</button>
+                  </span>
+                </div>
+
+                <textarea
+                  id="input-prompt"
+                  data-testid="chat-input"
+                  rows="2"
+                  placeholder="描述 3D 角色、发送局部修改或直接提问（Enter 发送 · Shift+Enter 换行）..."
+                ></textarea>
+
+                <div class="composer-toolbar">
+                  <div class="composer-tools-left">
+                    <button
+                      class="composer-tool-btn"
+                      id="btn-toggle-ref-popover"
+                      data-testid="btn-toggle-ref-popover"
+                      type="button"
+                      title="检索 CC0/CC-BY 参考模型与自定义名称"
+                    >
+                      🔍 参考
+                    </button>
+                    <label
+                      class="composer-hitl-pill"
+                      title="开启后将在「方案确认」与「初版 v1 验收」两个节点在对话中暂停等待确认"
+                    >
+                      <input id="chk-hitl-mode" data-testid="chk-hitl-mode" type="checkbox" checked />
+                      <span>🎭 协作</span>
+                    </label>
+                  </div>
+                  <button
+                    class="btn btn-primary btn-send-chat"
+                    id="btn-submit-job"
+                    data-testid="submit-saas-job"
+                    type="button"
+                    title="发送 (Enter)"
+                  >
+                    <span>↑ 发送</span>
+                  </button>
+                </div>
+              </div>
             </div>
 
-            <div class="drawer-field hidden" id="sculta-pane">
-              <div class="label-row">
-                <label for="input-sculta">Sculta-Pipe 源码</label>
-                <button class="btn-link" id="btn-load-template" type="button">载入示例模板</button>
+            <!-- POWER-USER SCULTA DIRECT CODE MODE -->
+            <div class="sculta-workspace hidden" id="sculta-pane">
+              <div class="drawer-field">
+                <div class="label-row">
+                  <label for="input-sculta">Sculta-Pipe 源码</label>
+                  <button class="btn-link" id="btn-load-template" type="button">载入示例模板</button>
+                </div>
+                <textarea id="input-sculta" rows="13" spellcheck="false" placeholder="# Sculta-Pipe script..."></textarea>
               </div>
-              <textarea id="input-sculta" rows="8" spellcheck="false" placeholder="# Sculta-Pipe script..."></textarea>
-            </div>
-
-            <label class="hitl-toggle-row" title="开启后将在「方案/参考确认」与「初版 v1 验收」两个节点暂停等待人工确认">
-              <input id="chk-hitl-mode" data-testid="chk-hitl-mode" type="checkbox" checked />
-              <span>导演协作模式（方案确认 + 初版人工验收）</span>
-            </label>
-
-            <button class="btn btn-primary btn-wide" id="btn-submit-job" data-testid="submit-saas-job">
-              提交生成任务
-            </button>
-
-            <div class="jobs-section compact-jobs-section">
-              <div class="label-row">
-                <h3>最近任务</h3>
-                <button class="btn-link" id="btn-refresh-jobs" type="button">刷新</button>
+              <div class="job-status-box hidden" id="sculta-status-box">
+                <div class="status-line" id="sculta-status-text">Ready</div>
               </div>
-              <ul class="jobs-list" id="jobs-list" data-testid="jobs-list">
-                <li class="jobs-empty">暂无任务记录</li>
-              </ul>
+              <button class="btn btn-primary btn-wide" id="btn-submit-sculta" data-testid="submit-sculta-job" type="button">
+                编译 Sculta 并预览 3D
+              </button>
             </div>
           </div>
 
@@ -303,83 +392,6 @@
             <button class="btn-icon-xs" id="btn-align-exit" type="button" title="退出对齐模式">✕</button>
           </div>
 
-          <!-- HITL Human-in-the-Loop Interactive Checkpoint Card (Gate 1 Plan Confirm / Gate 2 Visual QA) -->
-          <section
-            class="hitl-gate-card hidden"
-            id="hitl-gate-card"
-            data-testid="hitl-gate-card"
-            aria-label="Human-in-the-Loop Checkpoint"
-          >
-            <div class="hitl-header">
-              <div class="hitl-title-row">
-                <span class="hitl-badge">HITL 人工介入</span>
-                <strong id="hitl-gate-title">等待人工确认</strong>
-              </div>
-              <button class="btn-icon-xs" id="btn-hitl-cancel" title="取消当前任务" type="button">✕</button>
-            </div>
-
-            <!-- GATE 1: Pre-Sculpt Plan & CC Reference Confirmation -->
-            <div class="hitl-body hidden" id="hitl-plan-view" data-testid="hitl-plan-view">
-              <div class="hitl-field">
-                <label>1. 确认体态原型（Archetype）</label>
-                <div class="hitl-archetype-row" id="hitl-archetype-row">
-                  <button class="seg-btn" data-hitl-arch="biped" type="button">双足 Biped</button>
-                  <button class="seg-btn" data-hitl-arch="quadruped" type="button">四足 Quadruped</button>
-                  <button class="seg-btn" data-hitl-arch="avian" type="button">飞禽 Avian</button>
-                  <button class="seg-btn" data-hitl-arch="aquatic" type="button">水生 Aquatic</button>
-                </div>
-              </div>
-              <div class="hitl-field">
-                <label for="hitl-plan-prompt">2. 微调建模指令</label>
-                <textarea id="hitl-plan-prompt" rows="2"></textarea>
-              </div>
-              <div class="hitl-field">
-                <div class="label-row">
-                  <label>3. 选择 CC0/CC-BY 参考（或纯 AI 原创）</label>
-                  <select id="hitl-plan-remix-mode" class="hitl-select">
-                    <option value="rebuild">视觉参考重建</option>
-                    <option value="kitbash">GLB 直引二创</option>
-                  </select>
-                </div>
-                <div class="hitl-candidates" id="hitl-plan-candidates"></div>
-              </div>
-              <div class="hitl-actions">
-                <button class="btn btn-primary" id="btn-hitl-confirm-plan" data-testid="btn-hitl-confirm-plan" type="button">
-                  ✓ 确认方案，开始 3D 雕塑
-                </button>
-              </div>
-            </div>
-
-            <!-- GATE 2: v1 Human Visual QA Gate -->
-            <div class="hitl-body hidden" id="hitl-visual-view" data-testid="hitl-visual-view">
-              <div class="hitl-visual-top">
-                <a id="hitl-visual-thumb-link" target="_blank" rel="noopener noreferrer">
-                  <img id="hitl-visual-thumb" alt="v1 四视图" />
-                </a>
-                <div class="hitl-visual-meta">
-                  <div id="hitl-visual-stats">WT=ok</div>
-                  <p class="hitl-visual-tip">
-                    可在 3D 视口自由旋转、开关骨骼/线框，或直接点击任意部件后点 <strong>@AI修改</strong> 快速填入修改意见。
-                  </p>
-                </div>
-              </div>
-              <textarea
-                id="hitl-visual-feedback"
-                data-testid="hitl-visual-feedback"
-                rows="2"
-                placeholder="若需继续调整，请输入精准意见（如：耳朵再大 25%、围巾换深蓝色）..."
-              ></textarea>
-              <div class="hitl-actions">
-                <button class="btn btn-primary" id="btn-hitl-approve-visual" data-testid="btn-hitl-approve-visual" type="button">
-                  ✓ 满意，直接交付
-                </button>
-                <button class="btn btn-edit-submit" id="btn-hitl-refine-visual" data-testid="btn-hitl-refine-visual" type="button">
-                  ↻ 注入反馈继续精修
-                </button>
-              </div>
-            </div>
-          </section>
-
           <!-- Top-Right Interactive 3D Orientation Axis Gizmo (Blender style) -->
           <div class="axis-gizmo" id="axis-gizmo" aria-label="3D View Orientation Gizmo">
             <svg viewBox="-46 -46 92 92" class="gizmo-svg">
@@ -391,47 +403,6 @@
             <button class="gizmo-dot gizmo-y" id="gizmo-dot-y" data-gizmo-view="top" type="button" title="俯视顶视图 (7)">Y</button>
             <button class="gizmo-dot gizmo-z" id="gizmo-dot-z" data-gizmo-view="front" type="button" title="正面视角 (1)">Z</button>
           </div>
-
-          <!-- Live Modeling Process Visualization Overlay (anchored inside viewport, zero sidebar collision!) -->
-          <section
-            class="live-process-panel hidden"
-            id="live-process-panel"
-            data-testid="live-process-panel"
-            aria-label="Live Modeling Process"
-          >
-            <div class="live-header">
-              <div class="live-title-row">
-                <span class="live-dot" id="live-dot"></span>
-                <strong id="live-stage-title">实时建模过程</strong>
-                <span class="live-timer" id="live-timer">00:00</span>
-              </div>
-              <div class="live-header-actions">
-                <button class="btn-link" id="btn-live-view-toggle" type="button">切换日志</button>
-                <button class="btn-icon" id="btn-live-minimize" title="折叠/展开" aria-label="Toggle live panel">–</button>
-                <button class="btn-icon" id="btn-live-close" title="关闭" aria-label="Close live panel">✕</button>
-              </div>
-            </div>
-
-            <div class="live-body" id="live-body">
-              <div class="live-stepper" id="live-stepper">
-                <span class="step-pill" data-step="route">1. 路由/参考</span>
-                <span class="step-pill" data-step="code">2. 编写脚本</span>
-                <span class="step-pill" data-step="compile">3. 水密编译</span>
-                <span class="step-pill" data-step="qa">4. 四视图自检</span>
-                <span class="step-pill" data-step="done">5. 绑骨交付</span>
-              </div>
-
-              <div class="live-parts-row hidden" id="live-parts-row"></div>
-
-              <div class="live-console-wrap">
-                <pre class="live-code" id="live-code" data-testid="live-code"># 等待 Agent 开始编写 Sculta-Pipe 建模脚本...</pre>
-                <ul class="live-log hidden" id="live-log" data-testid="live-log"></ul>
-              </div>
-
-              <div class="live-thought hidden" id="live-thought"></div>
-              <div class="live-snapshots hidden" id="live-snapshots" data-testid="live-snapshots"></div>
-            </div>
-          </section>
 
           <!-- Bottom-Center Floating Action & Animation Dock (Blender/Mixamo/Tripo style) -->
           <div class="viewport-dock" aria-label="Animation Playback Dock">

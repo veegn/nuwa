@@ -6,6 +6,7 @@ import { loadConfig, type SaasConfig } from "./config.js";
 import { authenticateRequest, RateLimiter, validateWebhookUrl } from "./auth.js";
 import { getArtifactContentType, SaasJobManager, type JobMode } from "./services/jobManager.js";
 import { getLlmStatus } from "./services/piAgentRunner.js";
+import { runAgentChatTurn, type AgentChatTurnInput, type AgentRigContext } from "./services/agentChatService.js";
 import {
   classifyAllowedCcLicense,
   searchCcReferences,
@@ -225,6 +226,73 @@ export function createSaasServer(config: SaasConfig = loadConfig()) {
       }
       sendJson(res, 200, { id: tplId, source });
       return;
+    }
+
+    // 2.8 Conversational 3D Agent Router / Multi-turn Chat Endpoint
+    if (req.method === "POST" && pathname === "/api/v1/agent/chat") {
+      const auth = authenticateRequest(req, url, config);
+      if (!auth) {
+        sendJson(res, 401, {
+          error: "Unauthorized. Provide a valid API key via `x-api-key` or `Authorization: Bearer <key>`.",
+        });
+        return;
+      }
+      const limit = rateLimiter.check(auth.tenantId);
+      res.setHeader("X-RateLimit-Limit", String(config.rateLimitRpm));
+      res.setHeader("X-RateLimit-Remaining", String(limit.remaining));
+      if (!limit.allowed) {
+        res.setHeader("Retry-After", String(limit.retryAfterSec));
+        sendJson(res, 429, { error: `Rate limit exceeded. Retry after ${limit.retryAfterSec}s.` });
+        return;
+      }
+      try {
+        const body = await readJsonBody(req, config.maxRequestBodyBytes);
+        const message = typeof body.message === "string" ? body.message.trim() : "";
+        if (!message) {
+          sendJson(res, 400, { error: "Message is required." });
+          return;
+        }
+        const activeJobId = typeof body.activeJobId === "string" ? body.activeJobId.trim() : "";
+        const activeJob = activeJobId ? jobs.getJob(auth.tenantId, activeJobId) : null;
+        if (activeJobId && !activeJob) {
+          sendJson(res, 404, { error: "Active job not found for this tenant." });
+          return;
+        }
+        const history: AgentChatTurnInput[] = Array.isArray(body.history)
+          ? body.history
+              .filter(
+                (h): h is AgentChatTurnInput =>
+                  Boolean(h && typeof h === "object" && (h.role === "user" || h.role === "assistant") && typeof h.text === "string"),
+              )
+              .slice(-10)
+          : [];
+        const selectedPart = typeof body.selectedPart === "string" ? body.selectedPart.trim() : undefined;
+        const rigContext =
+          body.rigContext && typeof body.rigContext === "object"
+            ? (body.rigContext as AgentRigContext)
+            : undefined;
+        const forceAction =
+          body.forceAction === "chat" ||
+          body.forceAction === "generate" ||
+          body.forceAction === "edit"
+            ? body.forceAction
+            : "auto";
+        const result = await runAgentChatTurn({
+          config,
+          message,
+          history,
+          activeJob,
+          selectedPart,
+          rigContext,
+          hasReferenceAttached: Boolean(body.hasReferenceAttached),
+          forceAction,
+        });
+        sendJson(res, 200, result);
+        return;
+      } catch (err) {
+        sendJson(res, 400, { error: err instanceof Error ? err.message : String(err) });
+        return;
+      }
     }
 
     // 3. Protected multi-tenant `/api/v1/jobs/*` endpoints
