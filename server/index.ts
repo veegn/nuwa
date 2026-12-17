@@ -277,11 +277,13 @@ export function createSaasServer(config: SaasConfig = loadConfig()) {
           body.forceAction === "edit"
             ? body.forceAction
             : "auto";
+        const rigPath = activeJob ? jobs.resolveArtifactPath(auth.tenantId, activeJob.id, "rig.json") : null;
         const result = await runAgentChatTurn({
           config,
           message,
           history,
           activeJob,
+          rigPath,
           selectedPart,
           rigContext,
           hasReferenceAttached: Boolean(body.hasReferenceAttached),

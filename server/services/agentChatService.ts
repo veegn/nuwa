@@ -55,12 +55,11 @@ function extractSearchQuery(message: string): string {
   return cleaned || message.trim();
 }
 
-function readJobPartSummary(dataDir: string, job: JobRecord | null): {
+function readJobPartSummary(rigPath: string | null): {
   partNames: string[];
   rigSummary?: string;
 } {
-  if (!job) return { partNames: [] };
-  const rigPath = path.join(dataDir, "jobs", job.id, "rig.json");
+  if (!rigPath) return { partNames: [] };
   try {
     if (!fs.existsSync(rigPath)) return { partNames: [] };
     const raw = JSON.parse(fs.readFileSync(rigPath, "utf8")) as {
@@ -190,14 +189,15 @@ export async function runAgentChatTurn(options: {
   message: string;
   history?: AgentChatTurnInput[];
   activeJob: JobRecord | null;
+  rigPath?: string | null;
   selectedPart?: string;
   rigContext?: AgentRigContext;
   hasReferenceAttached?: boolean;
   forceAction?: "auto" | "chat" | "generate" | "edit";
 }): Promise<AgentChatResponse> {
   const rawMessage = options.message.trim();
-  const { config, activeJob, selectedPart, rigContext, hasReferenceAttached, forceAction = "auto" } = options;
-  const partSummary = readJobPartSummary(config.dataDir, activeJob);
+  const { config, activeJob, rigPath = null, selectedPart, rigContext, hasReferenceAttached, forceAction = "auto" } = options;
+  const partSummary = readJobPartSummary(rigPath);
 
   const buildActionPrompt = (): string => {
     if (selectedPart && !rawMessage.includes(selectedPart)) {

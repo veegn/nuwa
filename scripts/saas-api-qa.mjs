@@ -402,6 +402,8 @@ async function main() {
     const greetData = await greetRes.json();
     assert.equal(greetData.action, "reply");
     assert.match(greetData.reply, /saas-qa-bear/);
+    assert.match(greetData.reply, /Rig QA 100\/100/, "Chat Q&A must include Rig QA score from rig.json");
+    assert.match(greetData.reply, /hips_part|torso_part|head_main/, "Chat Q&A must read actual part bindings from rig.json");
     assert.ok(Array.isArray(greetData.suggestedPrompts) && greetData.suggestedPrompts.length > 0);
 
     const newGenRouteRes = await fetch(`${baseUrl}/api/v1/agent/chat`, {
