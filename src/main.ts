@@ -12,7 +12,7 @@ import {
 import { applyMaterialPreset, type MaterialPresetId } from "./materials/presets";
 import { createTheatreCameraRig, type TheatreCameraRig } from "./camera/theatreRig";
 
-type CameraViewMode = "front" | "iso" | "side" | "theatre";
+type CameraViewMode = "front" | "iso" | "side" | "top" | "theatre";
 
 interface CcReferenceDto {
   id: string;
@@ -100,12 +100,19 @@ const CAMERA_VIEWS: Record<
   front: { pos: [0, 0.92, 2.55], target: [0, 0.68, 0] },
   iso: { pos: [1.85, 1.48, 2.35], target: [0, 0.76, 0] },
   side: { pos: [2.45, 0.92, 0.05], target: [0, 0.68, 0] },
+  top: { pos: [0, 3.15, 0.08], target: [0, 0.55, 0] },
 };
 
 async function initStudio() {
   const canvas = document.getElementById("studio-canvas") as HTMLCanvasElement;
+  const viewportStage = document.getElementById("viewport-stage") as HTMLElement;
   const telemetryEl = document.getElementById("telemetry") as HTMLDivElement;
-  const appEl = document.getElementById("app") as HTMLDivElement;
+
+  const getStageSize = () => ({
+    width: Math.max(1, viewportStage?.clientWidth || window.innerWidth),
+    height: Math.max(1, viewportStage?.clientHeight || window.innerHeight),
+  });
+  const initSize = getStageSize();
 
   const renderer = new THREE.WebGLRenderer({
     canvas,
@@ -114,7 +121,7 @@ async function initStudio() {
     preserveDrawingBuffer: true,
   });
   renderer.setPixelRatio(Math.min(window.devicePixelRatio, 2));
-  renderer.setSize(window.innerWidth, window.innerHeight);
+  renderer.setSize(initSize.width, initSize.height, false);
   renderer.shadowMap.enabled = true;
   renderer.shadowMap.type = THREE.PCFSoftShadowMap;
   renderer.toneMapping = THREE.ACESFilmicToneMapping;
@@ -122,7 +129,7 @@ async function initStudio() {
 
   const scene = new THREE.Scene();
 
-  const camera = new THREE.PerspectiveCamera(36, window.innerWidth / window.innerHeight, 0.05, 50);
+  const camera = new THREE.PerspectiveCamera(36, initSize.width / initSize.height, 0.05, 50);
   camera.position.set(...CAMERA_VIEWS.front.pos);
 
   const controls = new OrbitControls(camera, canvas);
@@ -180,6 +187,16 @@ async function initStudio() {
   studioRing.position.y = 0.001;
   scene.add(studioRing);
 
+  // Subtle DCC ground reference grid (toggleable via Topbar or 'G' hotkey)
+  const studioGrid = new THREE.GridHelper(4.8, 24, 0x6f7488, 0xa8a39a);
+  studioGrid.position.y = 0.0005;
+  const gridMats = Array.isArray(studioGrid.material) ? studioGrid.material : [studioGrid.material];
+  for (const gm of gridMats) {
+    gm.transparent = true;
+    gm.opacity = 0.24;
+  }
+  scene.add(studioGrid);
+
   // Parse URL params for deep-linking / automated QA
   const params = new URLSearchParams(window.location.search);
   const initialModelUrl = params.get("model") || "/model-sculta.glb";
@@ -211,6 +228,106 @@ async function initStudio() {
   let buildUpStartSec = 0;
   let buildUpActive = false;
   let liveTurntableActive = false;
+  let manualTurntableActive = false;
+  let wireframeEnabled = false;
+  let gridVisible = true;
+  let darkStageEnabled = false;
+  let animationPaused = false;
+  let pausedAtElapsedSec = 0;
+
+  // Interactive 3D Part Selection & Outliner state
+  interface PartEntry {
+    name: string;
+    mesh: THREE.Mesh;
+    jointName: string;
+    triangles: number;
+  }
+  let sceneParts: PartEntry[] = [];
+  let selectedMesh: THREE.Mesh | null = null;
+  let savedEmissive: { mesh: THREE.Mesh; color: THREE.Color; intensity: number } | null = null;
+
+  const setMeshWireframe = (rootObj: THREE.Object3D | null, enabled: boolean) => {
+    if (!rootObj) return;
+    rootObj.traverse((obj) => {
+      if (!(obj instanceof THREE.Mesh) || obj.userData.__isRigHelper) return;
+      const mats = Array.isArray(obj.material) ? obj.material : [obj.material];
+      for (const m of mats) {
+        if ("wireframe" in m) {
+          (m as THREE.MeshStandardMaterial).wireframe = enabled;
+        }
+      }
+    });
+  };
+
+  const clearSelectionHighlight = () => {
+    if (savedEmissive) {
+      const m = Array.isArray(savedEmissive.mesh.material)
+        ? savedEmissive.mesh.material[0]
+        : savedEmissive.mesh.material;
+      if (m && "emissive" in m) {
+        (m as THREE.MeshStandardMaterial).emissive.copy(savedEmissive.color);
+        (m as THREE.MeshStandardMaterial).emissiveIntensity = savedEmissive.intensity;
+      }
+      savedEmissive = null;
+    }
+  };
+
+  const applySelectionHighlight = (mesh: THREE.Mesh | null) => {
+    clearSelectionHighlight();
+    if (!mesh) return;
+    const mat = Array.isArray(mesh.material) ? mesh.material[0] : mesh.material;
+    if (mat && "emissive" in mat) {
+      const std = mat as THREE.MeshStandardMaterial;
+      savedEmissive = {
+        mesh,
+        color: std.emissive.clone(),
+        intensity: std.emissiveIntensity ?? 1,
+      };
+      std.emissive.setHex(0xe07a5f);
+      std.emissiveIntensity = 0.42;
+    }
+  };
+
+  const inferJointForObject = (obj: THREE.Object3D): string => {
+    let cur: THREE.Object3D | null = obj.parent;
+    while (cur) {
+      if (cur.name && cur.name.startsWith("joint_")) {
+        return cur.name.replace(/^joint_/, "");
+      }
+      cur = cur.parent;
+    }
+    return "root";
+  };
+
+  const computeMeshTriangles = (mesh: THREE.Mesh): number => {
+    const geom = mesh.geometry;
+    if (!geom) return 0;
+    if (geom.index) return Math.round(geom.index.count / 3);
+    const pos = geom.getAttribute("position");
+    return pos ? Math.round(pos.count / 3) : 0;
+  };
+
+  const focusCameraOnObject = (targetObj: THREE.Object3D | null) => {
+    if (!targetObj) {
+      setCameraView("front");
+      return;
+    }
+    const box = new THREE.Box3().setFromObject(targetObj);
+    if (box.isEmpty()) return;
+    const center = new THREE.Vector3();
+    const size = new THREE.Vector3();
+    box.getCenter(center);
+    box.getSize(size);
+    const maxDim = Math.max(size.x, size.y, size.z, 0.25);
+    const dist = Math.max(0.95, maxDim * 2.35);
+    const dir = camera.position.clone().sub(controls.target);
+    if (dir.lengthSq() < 0.0001) dir.set(0.3, 0.35, 1);
+    dir.normalize();
+    currentCamMode = "front";
+    controls.target.copy(center);
+    camera.position.copy(center).addScaledVector(dir, dist);
+    controls.update();
+  };
 
   const easeOutBack = (x: number): number => {
     const c1 = 1.70158;
@@ -265,16 +382,23 @@ async function initStudio() {
 
   const setPreset = (preset: MaterialPresetId) => {
     currentPreset = preset;
-    if (autoRig) applyMaterialPreset(autoRig.root, preset);
+    clearSelectionHighlight();
+    if (autoRig) {
+      applyMaterialPreset(autoRig.root, preset);
+      if (wireframeEnabled) setMeshWireframe(autoRig.root, true);
+    }
+    if (selectedMesh) applySelectionHighlight(selectedMesh);
     setActiveButton("[data-preset]", "preset", preset);
-    const bg =
-      preset === "blueprint"
-        ? "radial-gradient(circle at 50% 35%, #102542 0%, #081326 100%)"
-        : preset === "cyber-metal"
-          ? "radial-gradient(circle at 50% 35%, #1f2738 0%, #0e131e 100%)"
-          : "radial-gradient(circle at 50% 35%, #f4efe6 0%, #e2dacd 100%)";
-    document.body.style.background = bg;
-    if (appEl) appEl.style.background = bg;
+    if (preset === "blueprint") {
+      viewportStage.style.background = "radial-gradient(circle at 50% 35%, #102542 0%, #081326 100%)";
+      viewportStage.classList.add("dark-stage");
+    } else if (preset === "cyber-metal") {
+      viewportStage.style.background = "radial-gradient(circle at 50% 35%, #1f2738 0%, #0e131e 100%)";
+      viewportStage.classList.add("dark-stage");
+    } else {
+      viewportStage.style.background = "";
+      viewportStage.classList.toggle("dark-stage", darkStageEnabled);
+    }
   };
 
   const setAction = (action: ActionName, freezeAt?: number) => {
@@ -339,6 +463,134 @@ async function initStudio() {
 
   const clock = new THREE.Clock();
 
+  // DCC Workbench Elements (Outliner, Inspector, Topbar, Gizmo, Selection)
+  const topbarAssetName = document.getElementById("topbar-asset-name") as HTMLElement;
+  const topbarAssetVer = document.getElementById("topbar-asset-ver") as HTMLElement;
+  const leftPanelTitle = document.getElementById("left-panel-title") as HTMLElement;
+  const outlinerFilterInput = document.getElementById("input-outliner-filter") as HTMLInputElement;
+  const showAllPartsBtn = document.getElementById("btn-show-all-parts") as HTMLButtonElement;
+  const outlinerSummaryEl = document.getElementById("outliner-summary") as HTMLElement;
+  const outlinerTreeEl = document.getElementById("outliner-tree") as HTMLUListElement;
+  const jobsListFullEl = document.getElementById("jobs-list-full") as HTMLUListElement;
+  const refreshJobsHistoryBtn = document.getElementById("btn-refresh-jobs-history") as HTMLButtonElement;
+  const viewportSelPill = document.getElementById("viewport-selection-pill") as HTMLElement;
+  const viewportSelName = document.getElementById("viewport-sel-name") as HTMLElement;
+  const selAiEditBtn = document.getElementById("btn-sel-ai-edit") as HTMLButtonElement;
+  const selClearBtn = document.getElementById("btn-sel-clear") as HTMLButtonElement;
+  const inspectorSelBadge = document.getElementById("inspector-sel-badge") as HTMLElement;
+  const inspectorEmptyHint = document.getElementById("inspector-empty-hint") as HTMLElement;
+  const inspectorPartCard = document.getElementById("inspector-part-card") as HTMLElement;
+  const propPartName = document.getElementById("prop-part-name") as HTMLElement;
+  const propPartJoint = document.getElementById("prop-part-joint") as HTMLElement;
+  const propPartTris = document.getElementById("prop-part-tris") as HTMLElement;
+  const partFocusBtn = document.getElementById("btn-part-focus") as HTMLButtonElement;
+  const partVisibilityBtn = document.getElementById("btn-part-visibility") as HTMLButtonElement;
+  const partAiEditBtn = document.getElementById("btn-part-ai-edit") as HTMLButtonElement;
+  const shadeSolidBtn = document.getElementById("btn-shade-solid") as HTMLButtonElement;
+  const shadeWireBtn = document.getElementById("btn-shade-wire") as HTMLButtonElement;
+  const toggleGridBtn = document.getElementById("btn-toggle-grid") as HTMLButtonElement;
+  const toggleTurntableBtn = document.getElementById("btn-toggle-turntable") as HTMLButtonElement;
+  const toggleStageThemeBtn = document.getElementById("btn-toggle-stage-theme") as HTMLButtonElement;
+  const focusModelBtn = document.getElementById("btn-focus-model") as HTMLButtonElement;
+  const playPauseBtn = document.getElementById("btn-play-pause") as HTMLButtonElement;
+  const gizmoLineX = document.getElementById("gizmo-line-x") as SVGLineElement | null;
+  const gizmoLineY = document.getElementById("gizmo-line-y") as SVGLineElement | null;
+  const gizmoLineZ = document.getElementById("gizmo-line-z") as SVGLineElement | null;
+  const gizmoDotX = document.getElementById("gizmo-dot-x") as HTMLButtonElement | null;
+  const gizmoDotY = document.getElementById("gizmo-dot-y") as HTMLButtonElement | null;
+  const gizmoDotZ = document.getElementById("gizmo-dot-z") as HTMLButtonElement | null;
+
+  const renderOutliner = () => {
+    const query = (outlinerFilterInput?.value || "").trim().toLowerCase();
+    const filtered = query
+      ? sceneParts.filter((p) => p.name.toLowerCase().includes(query) || p.jointName.toLowerCase().includes(query))
+      : sceneParts;
+
+    outlinerSummaryEl.textContent = `${sceneParts.length} 个可编辑网格部件`;
+    outlinerTreeEl.innerHTML = "";
+    if (filtered.length === 0) {
+      outlinerTreeEl.innerHTML = '<li class="jobs-empty">无匹配部件</li>';
+      return;
+    }
+
+    for (const part of filtered) {
+      const li = document.createElement("li");
+      li.className = "outliner-row";
+      if (selectedMesh === part.mesh) li.classList.add("selected");
+      if (!part.mesh.visible) li.classList.add("hidden-part");
+      li.innerHTML = `
+        <div class="outliner-row-main">
+          <span class="outliner-mesh-icon"></span>
+          <span class="outliner-name">${part.name}</span>
+          <span class="outliner-joint">${part.jointName}</span>
+        </div>
+        <button class="outliner-eye" type="button" title="显示/隐藏">${part.mesh.visible ? "👁" : "◌"}</button>
+      `;
+      li.addEventListener("click", (ev) => {
+        if ((ev.target as HTMLElement).classList.contains("outliner-eye")) return;
+        selectPartMesh(part.mesh);
+      });
+      li.addEventListener("dblclick", () => {
+        selectPartMesh(part.mesh);
+        focusCameraOnObject(part.mesh);
+      });
+      const eyeBtn = li.querySelector(".outliner-eye") as HTMLButtonElement;
+      eyeBtn.addEventListener("click", (ev) => {
+        ev.stopPropagation();
+        part.mesh.visible = !part.mesh.visible;
+        renderOutliner();
+        syncInspectorSelectionUi();
+      });
+      outlinerTreeEl.appendChild(li);
+    }
+  };
+
+  const syncInspectorSelectionUi = () => {
+    const entry = selectedMesh ? sceneParts.find((p) => p.mesh === selectedMesh) ?? null : null;
+    if (!entry) {
+      viewportSelPill.classList.add("hidden");
+      inspectorPartCard.classList.add("hidden");
+      inspectorEmptyHint.classList.remove("hidden");
+      inspectorSelBadge.textContent = "全身";
+      return;
+    }
+    viewportSelPill.classList.remove("hidden");
+    viewportSelName.textContent = entry.name;
+    inspectorEmptyHint.classList.add("hidden");
+    inspectorPartCard.classList.remove("hidden");
+    inspectorSelBadge.textContent = entry.jointName;
+    propPartName.textContent = entry.name;
+    propPartJoint.textContent = entry.jointName;
+    propPartTris.textContent = `${entry.triangles.toLocaleString()} tris`;
+    partVisibilityBtn.textContent = entry.mesh.visible ? "隐藏部件" : "显示部件";
+  };
+
+  const selectPartMesh = (mesh: THREE.Mesh | null) => {
+    selectedMesh = mesh;
+    applySelectionHighlight(mesh);
+    syncInspectorSelectionUi();
+    renderOutliner();
+  };
+
+  const rebuildScenePartsAndOutliner = (rootObj: THREE.Object3D) => {
+    clearSelectionHighlight();
+    selectedMesh = null;
+    sceneParts = [];
+    let idx = 1;
+    rootObj.traverse((obj) => {
+      if (!(obj instanceof THREE.Mesh) || obj.userData.__isRigHelper) return;
+      const name = obj.name && obj.name.trim() ? obj.name.trim() : `part_${idx++}`;
+      sceneParts.push({
+        name,
+        mesh: obj,
+        jointName: inferJointForObject(obj),
+        triangles: computeMeshTriangles(obj),
+      });
+    });
+    syncInspectorSelectionUi();
+    renderOutliner();
+  };
+
   /**
    * Dynamically load or hot-swap a Sculta GLB + Rig JSON into the WebGL viewport.
    */
@@ -371,9 +623,11 @@ async function initStudio() {
     autoRig = buildAutoRig(gltf.scene, rigConfig);
     scene.add(autoRig.root);
     applyMaterialPreset(autoRig.root, currentPreset);
+    if (wireframeEnabled) setMeshWireframe(autoRig.root, true);
     autoRig.setSkeletonVisible(skeletonVisible);
     autoRig.applyAction(currentAction, frozenTimeSec ?? 0);
     syncActionLabels(autoRig.archetype);
+    rebuildScenePartsAndOutliner(autoRig.root);
 
     if (options?.animateBuildUp) {
       triggerBuildUpAnimation(autoRig.root, clock.getElapsedTime());
@@ -699,52 +953,65 @@ async function initStudio() {
     }
     statusBox.classList.remove("hidden");
     const verLabel = job.version ? ` v${job.version}` : "";
+    topbarAssetName.textContent = job.name;
+    topbarAssetVer.textContent = `v${job.version ?? 1}`;
     statusText.textContent = `已加载任务 ${job.name}${verLabel} (${job.id}) — ${job.summary || "WT=ok"}`;
     renderArtifactsForJob(job);
     syncEditFollowupUi(job);
-    jobsListEl.querySelectorAll<HTMLLIElement>(".job-item").forEach((el) => {
+    document.querySelectorAll<HTMLLIElement>(".job-item").forEach((el) => {
       el.classList.toggle("active", el.dataset.jobId === job.id);
     });
+  };
+
+  const renderJobsIntoList = (ul: HTMLUListElement, jobList: SaasJobDto[]) => {
+    ul.innerHTML = "";
+    for (const job of jobList) {
+      const li = document.createElement("li");
+      li.className = "job-item";
+      li.dataset.jobId = job.id;
+      if (activeLoadedJob?.id === job.id) li.classList.add("active");
+      const verPill =
+        (job.version && job.version > 1) || job.parentJobId
+          ? `<span class="job-version-pill">v${job.version ?? 2}</span>`
+          : "";
+      const modeMeta = job.parentJobId ? "↩ edit" : job.mode;
+      li.innerHTML = `
+        <div>
+          <div class="job-item-title">${job.name}${verPill}</div>
+          <div class="job-item-meta">${modeMeta} · ${job.telemetry ? `${job.telemetry.jointCount} joints` : job.id.slice(-8)}</div>
+        </div>
+        <span class="badge-status badge-${job.status}">${job.status}</span>
+      `;
+      li.addEventListener("click", () => {
+        void loadJobIntoViewport(job);
+      });
+      ul.appendChild(li);
+    }
   };
 
   const refreshJobs = async () => {
     if (!saasApiAvailable) return;
     try {
-      const res = await fetch("/api/v1/jobs?limit=15", { headers: getApiHeaders() });
+      const res = await fetch("/api/v1/jobs?limit=25", { headers: getApiHeaders() });
       if (!res.ok) {
-        jobsListEl.innerHTML = `<li class="jobs-empty">需要有效 API Key (${res.status})</li>`;
+        const msg = `<li class="jobs-empty">需要有效 API Key (${res.status})</li>`;
+        jobsListEl.innerHTML = msg;
+        jobsListFullEl.innerHTML = msg;
         return;
       }
       const data = (await res.json()) as { jobs: SaasJobDto[] };
       if (!data.jobs || data.jobs.length === 0) {
-        jobsListEl.innerHTML = '<li class="jobs-empty">暂无任务记录，点击上方按钮新建</li>';
+        const empty = '<li class="jobs-empty">暂无任务记录，输入描述开始生成</li>';
+        jobsListEl.innerHTML = empty;
+        jobsListFullEl.innerHTML = empty;
         return;
       }
-      jobsListEl.innerHTML = "";
-      for (const job of data.jobs) {
-        const li = document.createElement("li");
-        li.className = "job-item";
-        li.dataset.jobId = job.id;
-        if (activeLoadedJob?.id === job.id) li.classList.add("active");
-        const verPill =
-          (job.version && job.version > 1) || job.parentJobId
-            ? `<span class="job-version-pill">v${job.version ?? 2}</span>`
-            : "";
-        const modeMeta = job.parentJobId ? "↩ edit" : job.mode;
-        li.innerHTML = `
-          <div>
-            <div class="job-item-title">${job.name}${verPill}</div>
-            <div class="job-item-meta">${modeMeta} · ${job.telemetry ? `${job.telemetry.jointCount} joints` : job.id.slice(-8)}</div>
-          </div>
-          <span class="badge-status badge-${job.status}">${job.status}</span>
-        `;
-        li.addEventListener("click", () => {
-          void loadJobIntoViewport(job);
-        });
-        jobsListEl.appendChild(li);
-      }
+      renderJobsIntoList(jobsListEl, data.jobs.slice(0, 6));
+      renderJobsIntoList(jobsListFullEl, data.jobs);
     } catch {
-      jobsListEl.innerHTML = '<li class="jobs-empty">无法连接 SaaS API</li>';
+      const errHtml = '<li class="jobs-empty">无法连接 SaaS API</li>';
+      jobsListEl.innerHTML = errHtml;
+      jobsListFullEl.innerHTML = errHtml;
     }
   };
 
@@ -939,7 +1206,9 @@ async function initStudio() {
   toggleDrawerBtn.addEventListener("click", () => {
     const opening = !drawer.classList.contains("open");
     drawer.classList.toggle("open", opening);
-    syncLivePanelDrawerOffset();
+    document.querySelectorAll<HTMLButtonElement>("[data-rail-panel]").forEach((b) => {
+      b.classList.toggle("active", opening && b.dataset.railPanel === activeRailPanel);
+    });
     if (opening && !saasApiAvailable) {
       void detectSaasBackend();
     }
@@ -947,7 +1216,9 @@ async function initStudio() {
 
   closeDrawerBtn.addEventListener("click", () => {
     drawer.classList.remove("open");
-    syncLivePanelDrawerOffset();
+    document.querySelectorAll<HTMLButtonElement>("[data-rail-panel]").forEach((b) => {
+      b.classList.remove("active");
+    });
   });
 
   loadTemplateBtn.addEventListener("click", async () => {
@@ -1157,10 +1428,204 @@ async function initStudio() {
     }
   });
 
-  // Only auto-probe backend when drawer is opened (keeps static Vite preview 100% zero console errors!)
-  if (params.get("drawer") === "1") {
+  // ---- DCC Workbench Activity Rail, Outliner, Raycaster Picking, Gizmo & Hotkeys ----
+  const RAIL_TITLES: Record<string, string> = {
+    create: "AI 3D 创作台",
+    outliner: "场景大纲 Outliner",
+    history: "资产与版本历史",
+    settings: "SaaS API 与快捷键",
+  };
+  let activeRailPanel = "create";
+
+  const activateRailPanel = (panelName: string, forceOpen = false) => {
+    const isSame = activeRailPanel === panelName;
+    if (!forceOpen && isSame && drawer.classList.contains("open")) {
+      drawer.classList.remove("open");
+      document.querySelectorAll<HTMLButtonElement>("[data-rail-panel]").forEach((b) => b.classList.remove("active"));
+      return;
+    }
+    activeRailPanel = panelName;
     drawer.classList.add("open");
-    syncLivePanelDrawerOffset();
+    leftPanelTitle.textContent = RAIL_TITLES[panelName] || "AI 3D 创作台";
+    document.querySelectorAll<HTMLButtonElement>("[data-rail-panel]").forEach((b) => {
+      b.classList.toggle("active", b.dataset.railPanel === panelName);
+    });
+    document.querySelectorAll<HTMLElement>("[data-pane]").forEach((pane) => {
+      pane.classList.toggle("hidden", pane.dataset.pane !== panelName);
+    });
+    if ((panelName === "create" || panelName === "history" || panelName === "settings") && !saasApiAvailable) {
+      void detectSaasBackend();
+    }
+  };
+
+  document.querySelectorAll<HTMLButtonElement>("[data-rail-panel]").forEach((btn) => {
+    btn.addEventListener("click", () => {
+      activateRailPanel(btn.dataset.railPanel || "create");
+    });
+  });
+
+  refreshJobsHistoryBtn.addEventListener("click", () => {
+    void refreshJobs();
+  });
+
+  outlinerFilterInput.addEventListener("input", () => {
+    renderOutliner();
+  });
+
+  showAllPartsBtn.addEventListener("click", () => {
+    for (const part of sceneParts) part.mesh.visible = true;
+    renderOutliner();
+    syncInspectorSelectionUi();
+  });
+
+  const routeSelectedPartToAiEdit = () => {
+    const entry = selectedMesh ? sceneParts.find((p) => p.mesh === selectedMesh) : null;
+    if (!entry) return;
+    activateRailPanel("create", true);
+    const prefix = `针对部件 ${entry.name}：`;
+    if (!editFollowupBox.classList.contains("hidden")) {
+      if (!editInstructionInput.value.includes(entry.name)) {
+        editInstructionInput.value = `${prefix}${editInstructionInput.value}`.trim();
+      }
+      editInstructionInput.focus();
+    } else {
+      setSaasTab("prompt");
+      if (!promptInput.value.includes(entry.name)) {
+        promptInput.value = `${prefix}${promptInput.value}`.trim();
+      }
+      promptInput.focus();
+    }
+  };
+
+  selAiEditBtn.addEventListener("click", routeSelectedPartToAiEdit);
+  partAiEditBtn.addEventListener("click", routeSelectedPartToAiEdit);
+  selClearBtn.addEventListener("click", () => selectPartMesh(null));
+
+  partFocusBtn.addEventListener("click", () => {
+    focusCameraOnObject(selectedMesh || autoRig?.root || null);
+  });
+
+  partVisibilityBtn.addEventListener("click", () => {
+    if (!selectedMesh) return;
+    selectedMesh.visible = !selectedMesh.visible;
+    renderOutliner();
+    syncInspectorSelectionUi();
+  });
+
+  // Topbar Shading & Stage Display Toggles
+  const setWireframeMode = (enabled: boolean) => {
+    wireframeEnabled = enabled;
+    setMeshWireframe(autoRig?.root ?? null, enabled);
+    shadeSolidBtn.classList.toggle("active", !enabled);
+    shadeWireBtn.classList.toggle("active", enabled);
+  };
+
+  shadeSolidBtn.addEventListener("click", () => setWireframeMode(false));
+  shadeWireBtn.addEventListener("click", () => setWireframeMode(!wireframeEnabled));
+
+  const setGridVisible = (visible: boolean) => {
+    gridVisible = visible;
+    studioGrid.visible = visible;
+    toggleGridBtn.classList.toggle("active", visible);
+  };
+  toggleGridBtn.addEventListener("click", () => setGridVisible(!gridVisible));
+
+  const setManualTurntable = (enabled: boolean) => {
+    manualTurntableActive = enabled;
+    toggleTurntableBtn.classList.toggle("active", enabled);
+  };
+  toggleTurntableBtn.addEventListener("click", () => setManualTurntable(!manualTurntableActive));
+
+  toggleStageThemeBtn.addEventListener("click", () => {
+    darkStageEnabled = !darkStageEnabled;
+    toggleStageThemeBtn.classList.toggle("active", darkStageEnabled);
+    if (currentPreset !== "blueprint" && currentPreset !== "cyber-metal") {
+      viewportStage.style.background = "";
+      viewportStage.classList.toggle("dark-stage", darkStageEnabled);
+    }
+  });
+
+  focusModelBtn.addEventListener("click", () => {
+    focusCameraOnObject(selectedMesh || autoRig?.root || null);
+  });
+
+  const PAUSE_ICON_SVG =
+    '<svg viewBox="0 0 16 16" width="12" height="12" fill="currentColor" aria-hidden="true"><rect x="3.5" y="2.5" width="3" height="11" rx="0.8"/><rect x="9.5" y="2.5" width="3" height="11" rx="0.8"/></svg>';
+  const PLAY_ICON_SVG =
+    '<svg viewBox="0 0 16 16" width="12" height="12" fill="currentColor" aria-hidden="true"><path d="M4 2.5L13 8L4 13.5Z"/></svg>';
+
+  const setAnimationPaused = (paused: boolean) => {
+    animationPaused = paused;
+    if (paused) {
+      pausedAtElapsedSec = frozenTimeSec !== null ? frozenTimeSec : clock.getElapsedTime();
+    }
+    playPauseBtn.innerHTML = paused ? PLAY_ICON_SVG : PAUSE_ICON_SVG;
+  };
+  playPauseBtn.addEventListener("click", () => setAnimationPaused(!animationPaused));
+
+  // Interactive 3D Axis Gizmo Clicks
+  document.querySelectorAll<HTMLButtonElement>("[data-gizmo-view]").forEach((btn) => {
+    btn.addEventListener("click", () => {
+      const view = btn.dataset.gizmoView as CameraViewMode;
+      if (view) setCameraView(view);
+    });
+  });
+
+  // Interactive 3D Part Raycaster Picking on Canvas (Click vs Drag threshold < 5px)
+  const raycaster = new THREE.Raycaster();
+  const pointerNdc = new THREE.Vector2();
+  let pointerDownPos: { x: number; y: number } | null = null;
+
+  canvas.addEventListener("pointerdown", (ev) => {
+    if (ev.button === 0) {
+      pointerDownPos = { x: ev.clientX, y: ev.clientY };
+    }
+  });
+
+  canvas.addEventListener("pointerup", (ev) => {
+    if (ev.button !== 0 || !pointerDownPos || !autoRig) return;
+    const dx = ev.clientX - pointerDownPos.x;
+    const dy = ev.clientY - pointerDownPos.y;
+    pointerDownPos = null;
+    if (Math.hypot(dx, dy) > 5) return; // User dragged camera, not a click
+
+    const rect = canvas.getBoundingClientRect();
+    pointerNdc.x = ((ev.clientX - rect.left) / rect.width) * 2 - 1;
+    pointerNdc.y = -((ev.clientY - rect.top) / rect.height) * 2 + 1;
+    raycaster.setFromCamera(pointerNdc, camera);
+
+    const pickables = sceneParts.filter((p) => p.mesh.visible).map((p) => p.mesh);
+    const hits = raycaster.intersectObjects(pickables, false);
+    if (hits.length > 0 && hits[0].object instanceof THREE.Mesh) {
+      selectPartMesh(hits[0].object);
+    } else {
+      selectPartMesh(null);
+    }
+  });
+
+  // Standard 3D DCC Keyboard Shortcuts (Blender / Spline style)
+  window.addEventListener("keydown", (ev) => {
+    const tag = (ev.target as HTMLElement | null)?.tagName;
+    if (tag === "INPUT" || tag === "TEXTAREA" || tag === "SELECT") return;
+    if (ev.metaKey || ev.ctrlKey || ev.altKey) return;
+
+    if (ev.key === "1") setCameraView("front");
+    else if (ev.key === "3") setCameraView("side");
+    else if (ev.key === "7") setCameraView("top");
+    else if (ev.key === "0") setCameraView("iso");
+    else if (ev.key === "f" || ev.key === "F") focusCameraOnObject(selectedMesh || autoRig?.root || null);
+    else if (ev.key === "g" || ev.key === "G") setGridVisible(!gridVisible);
+    else if (ev.key === "z" || ev.key === "Z") setWireframeMode(!wireframeEnabled);
+    else if (ev.key === "r" || ev.key === "R") setManualTurntable(!manualTurntableActive);
+    else if (ev.key === "Escape") selectPartMesh(null);
+    else if (ev.code === "Space") {
+      ev.preventDefault();
+      setAnimationPaused(!animationPaused);
+    }
+  });
+
+  // Auto-connect SaaS backend when served from SaaS server (skip on standalone Vite :5173 unless ?drawer=1 so qa:browser has zero console errors)
+  if (window.location.port !== "5173" || params.get("drawer") === "1") {
     void detectSaasBackend();
   }
 
@@ -1184,10 +1649,43 @@ async function initStudio() {
     loadAsset,
   };
 
+  const gizmoInvQuat = new THREE.Quaternion();
+  const gizmoVecX = new THREE.Vector3();
+  const gizmoVecY = new THREE.Vector3();
+  const gizmoVecZ = new THREE.Vector3();
+
+  const updateAxisGizmo = () => {
+    if (!gizmoLineX || !gizmoLineY || !gizmoLineZ || !gizmoDotX || !gizmoDotY || !gizmoDotZ) return;
+    gizmoInvQuat.copy(camera.quaternion).invert();
+    const radius = 27;
+
+    const place = (
+      vec: THREE.Vector3,
+      dir: [number, number, number],
+      line: SVGLineElement,
+      dot: HTMLButtonElement,
+    ) => {
+      vec.set(dir[0], dir[1], dir[2]).applyQuaternion(gizmoInvQuat);
+      const sx = vec.x * radius;
+      const sy = -vec.y * radius;
+      line.setAttribute("x2", sx.toFixed(1));
+      line.setAttribute("y2", sy.toFixed(1));
+      dot.style.left = `${42 + sx}px`;
+      dot.style.top = `${42 + sy}px`;
+      dot.style.opacity = vec.z < -0.25 ? "0.48" : "1";
+      dot.style.zIndex = vec.z >= 0 ? "3" : "1";
+    };
+
+    place(gizmoVecX, [1, 0, 0], gizmoLineX, gizmoDotX);
+    place(gizmoVecY, [0, 1, 0], gizmoLineY, gizmoDotY);
+    place(gizmoVecZ, [0, 0, 1], gizmoLineZ, gizmoDotZ);
+  };
+
   const animate = () => {
     requestAnimationFrame(animate);
     const nowSec = clock.getElapsedTime();
-    const elapsed = frozenTimeSec !== null ? frozenTimeSec : nowSec;
+    const elapsed =
+      frozenTimeSec !== null ? frozenTimeSec : animationPaused ? pausedAtElapsedSec : nowSec;
     autoRig?.applyAction(currentAction, elapsed);
 
     // Update staggered bottom-to-top 3D build-up animation when active
@@ -1210,9 +1708,9 @@ async function initStudio() {
       if (allDone) buildUpActive = false;
     }
 
-    // Gentle live turntable orbit while a modeling job is actively building
-    if (liveTurntableActive && autoRig && currentCamMode !== "theatre") {
-      autoRig.root.rotation.y += 0.006;
+    // Gentle turntable orbit while generating or when manual turntable is active
+    if ((liveTurntableActive || manualTurntableActive) && autoRig && currentCamMode !== "theatre") {
+      autoRig.root.rotation.y += liveTurntableActive ? 0.006 : 0.008;
     } else if (autoRig && Math.abs(autoRig.root.rotation.y) > 0.001) {
       autoRig.root.rotation.y *= 0.88;
       if (Math.abs(autoRig.root.rotation.y) < 0.002) autoRig.root.rotation.y = 0;
@@ -1225,16 +1723,24 @@ async function initStudio() {
       controls.update();
     }
 
+    updateAxisGizmo();
     renderer.render(scene, camera);
   };
 
   animate();
 
-  window.addEventListener("resize", () => {
-    camera.aspect = window.innerWidth / window.innerHeight;
+  const handleViewportResize = () => {
+    const { width, height } = getStageSize();
+    camera.aspect = width / height;
     camera.updateProjectionMatrix();
-    renderer.setSize(window.innerWidth, window.innerHeight);
-  });
+    renderer.setSize(width, height, false);
+  };
+
+  if (typeof ResizeObserver !== "undefined") {
+    const ro = new ResizeObserver(handleViewportResize);
+    ro.observe(viewportStage);
+  }
+  window.addEventListener("resize", handleViewportResize);
 }
 
 initStudio().catch((err) => {

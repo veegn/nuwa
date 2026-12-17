@@ -8,213 +8,425 @@
       type="image/svg+xml"
       href="data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 32 32'%3E%3Ccircle cx='16' cy='16' r='14' fill='%23e07a5f'/%3E%3Ccircle cx='12' cy='14' r='2.2' fill='%23181a24'/%3E%3Ccircle cx='20' cy='14' r='2.2' fill='%23181a24'/%3E%3C/svg%3E"
     />
-    <title>Nuwa · Pi 3D Modeling &amp; AutoRig SaaS Studio</title>
+    <title>Nuwa 3D Studio · Pi 3D AI Modeling &amp; AutoRig Workbench</title>
   </head>
   <body>
-    <div id="app">
-      <canvas id="studio-canvas"></canvas>
-
-      <header class="hud-top">
-        <div class="brand-cluster">
-          <div class="brand">
+    <div id="app" class="dcc-shell">
+      <!-- TOP DCC HEADER BAR -->
+      <header class="dcc-topbar">
+        <div class="topbar-left">
+          <div class="brand-compact">
             <span class="brand-dot"></span>
-            <div>
-              <h1>NUWA 3D STUDIO</h1>
-              <p class="subtitle">Pi 3D SaaS · Watertight GLB · 15-Joint AutoRig</p>
-            </div>
+            <span class="brand-name">NUWA</span>
+            <span class="brand-tag">3D STUDIO</span>
           </div>
-          <button class="btn btn-drawer-toggle" id="btn-saas-drawer" data-testid="toggle-saas-drawer">
-            + 新建 3D 任务 / API
+          <span class="topbar-divider"></span>
+          <div class="asset-breadcrumb" id="asset-breadcrumb">
+            <span class="asset-title" id="topbar-asset-name">Plush Mascot</span>
+            <span class="asset-ver-badge" id="topbar-asset-ver">v1</span>
+          </div>
+          <button
+            class="btn-top-pill"
+            id="btn-saas-drawer"
+            data-testid="toggle-saas-drawer"
+            type="button"
+            title="展开/折叠左侧创作面板"
+          >
+            + 创作面板
           </button>
         </div>
-        <div class="telemetry" id="telemetry" data-testid="telemetry">
-          Loading model...
+
+        <div class="topbar-center" aria-label="Viewport Display Tools">
+          <div class="seg-group">
+            <button class="seg-btn active" id="btn-shade-solid" type="button" title="实体着色">实体</button>
+            <button class="seg-btn" id="btn-shade-wire" type="button" title="叠加线框 (Z)">线框</button>
+          </div>
+          <div class="seg-group">
+            <button class="seg-btn active" id="btn-toggle-grid" type="button" title="地面参考网格 (G)">网格</button>
+            <button class="seg-btn" id="btn-toggle-turntable" type="button" title="自动转台展示 (R)">转台</button>
+            <button class="seg-btn" id="btn-toggle-stage-theme" type="button" title="切换亮/暗影棚背景">暗影棚</button>
+          </div>
+          <button class="seg-btn" id="btn-focus-model" type="button" title="聚焦模型 (F)">聚焦</button>
+        </div>
+
+        <div class="topbar-right">
+          <div class="telemetry" id="telemetry" data-testid="telemetry">Loading model...</div>
         </div>
       </header>
 
-      <!-- Collapsible SaaS Generation & Multi-Tenant Jobs Drawer -->
-      <aside class="saas-drawer" id="saas-drawer" data-testid="saas-drawer" aria-label="SaaS 3D Generator">
-        <div class="drawer-header">
-          <div>
-            <h2>SaaS 3D 生成工作台</h2>
-            <p class="drawer-sub" id="saas-server-badge">Connecting API...</p>
-          </div>
-          <button class="btn-icon" id="btn-close-drawer" aria-label="Close drawer">✕</button>
-        </div>
-
-        <div class="drawer-field" id="api-key-row">
-          <label for="input-api-key">API Key（开启鉴权时必填）</label>
-          <input id="input-api-key" type="password" placeholder="sk_... (留空使用开放演示模式)" />
-        </div>
-
-        <div class="mode-tabs" role="tablist">
-          <button class="tab-btn active" data-saas-tab="prompt" data-testid="tab-prompt">AI 自然语言 (Pi)</button>
-          <button class="tab-btn" data-saas-tab="sculta" data-testid="tab-sculta">Sculta 代码直编</button>
-        </div>
-
-        <div class="drawer-field">
-          <label for="input-job-name">资产名称（可选）</label>
-          <input id="input-job-name" type="text" placeholder="留空自动命名，如 phoenix-statue" />
-        </div>
-
-        <div class="drawer-field" id="prompt-pane">
-          <label for="input-prompt">3D 建模需求描述</label>
-          <textarea
-            id="input-prompt"
-            rows="3"
-            placeholder="例如：参考一只小狐狸，给它加上探险家护目镜和围巾，自然四足体态"
-          ></textarea>
-
-          <div class="ref-box">
-            <div class="label-row">
-              <label for="input-ref-query">在线 CC0 / CC-BY 参考模型（二创）</label>
-              <button class="btn-link hidden" id="btn-clear-ref" type="button">清除参考</button>
-            </div>
-            <div class="ref-search-row">
-              <input
-                id="input-ref-query"
-                type="text"
-                placeholder="输入关键词检索（如 fox / 狐狸 / chair）"
+      <!-- MAIN DCC WORKBENCH BODY -->
+      <div class="dcc-body">
+        <!-- LEFT ACTIVITY RAIL (48px, Blender/Spline/Tripo style) -->
+        <nav class="dcc-rail" aria-label="Workspace Panels">
+          <button
+            class="rail-btn active"
+            data-rail-panel="create"
+            data-testid="rail-create"
+            type="button"
+            title="AI 生成与二次编辑"
+          >
+            <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8">
+              <path d="M12 3l2.2 5.8L20 11l-5.8 2.2L12 19l-2.2-5.8L4 11l5.8-2.2L12 3z" />
+            </svg>
+            <span>生成</span>
+          </button>
+          <button
+            class="rail-btn"
+            data-rail-panel="outliner"
+            data-testid="rail-outliner"
+            type="button"
+            title="场景大纲 Outliner（查看/选中/显隐 3D 部件）"
+          >
+            <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8">
+              <path d="M4 6h16M4 12h10M4 18h14" />
+              <circle cx="19" cy="12" r="2" />
+            </svg>
+            <span>大纲</span>
+          </button>
+          <button
+            class="rail-btn"
+            data-rail-panel="history"
+            data-testid="rail-history"
+            type="button"
+            title="历史资产与版本链"
+          >
+            <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8">
+              <circle cx="12" cy="12" r="8" />
+              <path d="M12 8v4l3 2" />
+            </svg>
+            <span>资产</span>
+          </button>
+          <div class="rail-spacer"></div>
+          <button
+            class="rail-btn"
+            data-rail-panel="settings"
+            data-testid="rail-settings"
+            type="button"
+            title="SaaS API 与鉴权设置"
+          >
+            <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8">
+              <circle cx="12" cy="12" r="3" />
+              <path
+                d="M19.4 15a1.65 1.65 0 0 0 .33 1.82l.06.06a2 2 0 1 1-2.83 2.83l-.06-.06a1.65 1.65 0 0 0-1.82-.33 1.65 1.65 0 0 0-1 1.51V21a2 2 0 1 1-4 0v-.09a1.65 1.65 0 0 0-1-1.51 1.65 1.65 0 0 0-1.82.33l-.06.06a2 2 0 1 1-2.83-2.83l.06-.06a1.65 1.65 0 0 0 .33-1.82 1.65 1.65 0 0 0-1.51-1H3a2 2 0 1 1 0-4h.09a1.65 1.65 0 0 0 1.51-1 1.65 1.65 0 0 0-.33-1.82l-.06-.06a2 2 0 1 1 2.83-2.83l.06.06a1.65 1.65 0 0 0 1.82.33h.01a1.65 1.65 0 0 0 1-1.51V3a2 2 0 1 1 4 0v.09a1.65 1.65 0 0 0 1 1.51 1.65 1.65 0 0 0 1.82-.33l.06-.06a2 2 0 1 1 2.83 2.83l-.06.06a1.65 1.65 0 0 0-.33 1.82v.01a1.65 1.65 0 0 0 1.51 1H21a2 2 0 1 1 0 4h-.09a1.65 1.65 0 0 0-1.51 1z"
               />
-              <button class="btn btn-compact" id="btn-ref-search" data-testid="search-cc-refs" type="button">
-                检索
+            </svg>
+            <span>API</span>
+          </button>
+        </nav>
+
+        <!-- LEFT DOCKED PANEL (Collapsible, never overlaps 3D canvas!) -->
+        <aside class="saas-drawer open" id="saas-drawer" data-testid="saas-drawer" aria-label="SaaS 3D Generator">
+          <div class="drawer-header">
+            <div>
+              <h2 id="left-panel-title">AI 3D 创作台</h2>
+              <p class="drawer-sub" id="saas-server-badge">静态预览模式</p>
+            </div>
+            <button class="btn-icon" id="btn-close-drawer" title="收起左侧面板" aria-label="Close drawer">✕</button>
+          </div>
+
+          <!-- PANEL VIEW 1: CREATE & INCREMENTAL EDIT -->
+          <div class="rail-pane" data-pane="create">
+            <!-- Active Asset Status + Incremental Secondary Edit (shown when a job is active/loaded) -->
+            <div class="job-status-box hidden" id="job-status-box" data-testid="job-status-box">
+              <div class="status-line" id="job-status-text">Ready</div>
+              <div class="artifact-links" id="job-artifact-links"></div>
+
+              <div class="edit-followup-box hidden" id="edit-followup-box" data-testid="edit-followup-box">
+                <div class="label-row">
+                  <label for="input-edit-instruction" id="edit-followup-label">基于当前模型二次修改</label>
+                  <button class="btn-link hidden" id="btn-load-parent-job" type="button">返回上一版</button>
+                </div>
+                <textarea
+                  id="input-edit-instruction"
+                  data-testid="input-edit-instruction"
+                  rows="2"
+                  placeholder="例如：把围巾改成深蓝色、头顶加一顶贝雷帽、尾巴再拉长 30%..."
+                ></textarea>
+                <button
+                  class="btn btn-edit-submit btn-wide"
+                  id="btn-submit-edit"
+                  data-testid="submit-edit-job"
+                  type="button"
+                >
+                  提交增量二次修改
+                </button>
+              </div>
+            </div>
+
+            <div class="mode-tabs" role="tablist">
+              <button class="tab-btn active" data-saas-tab="prompt" data-testid="tab-prompt">AI 自然语言 (Pi)</button>
+              <button class="tab-btn" data-saas-tab="sculta" data-testid="tab-sculta">Sculta 代码直编</button>
+            </div>
+
+            <div class="drawer-field">
+              <label for="input-job-name">资产名称（可选）</label>
+              <input id="input-job-name" type="text" placeholder="留空自动命名，如 shiba-mascot" />
+            </div>
+
+            <div class="drawer-field" id="prompt-pane">
+              <label for="input-prompt">3D 建模需求描述</label>
+              <textarea
+                id="input-prompt"
+                rows="3"
+                placeholder="例如：一只Q版小柴犬公仔，戴着暖橙色围巾，自然四足站立"
+              ></textarea>
+
+              <div class="ref-box">
+                <div class="label-row">
+                  <label for="input-ref-query">在线 CC0 / CC-BY 参考模型（二创）</label>
+                  <button class="btn-link hidden" id="btn-clear-ref" type="button">清除参考</button>
+                </div>
+                <div class="ref-search-row">
+                  <input id="input-ref-query" type="text" placeholder="输入关键词检索（如 fox / 狐狸 / chair）" />
+                  <button class="btn btn-compact" id="btn-ref-search" data-testid="search-cc-refs" type="button">
+                    检索
+                  </button>
+                </div>
+                <div class="ref-options-row">
+                  <label class="checkbox-label">
+                    <input id="chk-auto-ref" type="checkbox" />
+                    <span>自动检索参考</span>
+                  </label>
+                  <select id="select-remix-mode" aria-label="二创模式">
+                    <option value="rebuild">视觉参考重建（完整绑骨）</option>
+                    <option value="kitbash">GLB 直引二创（加配件）</option>
+                  </select>
+                </div>
+                <div class="ref-selected-pill hidden" id="ref-selected-pill"></div>
+                <div class="ref-results-grid hidden" id="ref-results-grid" data-testid="ref-results-grid"></div>
+              </div>
+            </div>
+
+            <div class="drawer-field hidden" id="sculta-pane">
+              <div class="label-row">
+                <label for="input-sculta">Sculta-Pipe 源码</label>
+                <button class="btn-link" id="btn-load-template" type="button">载入示例模板</button>
+              </div>
+              <textarea id="input-sculta" rows="8" spellcheck="false" placeholder="# Sculta-Pipe script..."></textarea>
+            </div>
+
+            <button class="btn btn-primary btn-wide" id="btn-submit-job" data-testid="submit-saas-job">
+              提交生成任务
+            </button>
+
+            <div class="jobs-section compact-jobs-section">
+              <div class="label-row">
+                <h3>最近任务</h3>
+                <button class="btn-link" id="btn-refresh-jobs" type="button">刷新</button>
+              </div>
+              <ul class="jobs-list" id="jobs-list" data-testid="jobs-list">
+                <li class="jobs-empty">暂无任务记录</li>
+              </ul>
+            </div>
+          </div>
+
+          <!-- PANEL VIEW 2: SCENE OUTLINER (3D Parts Hierarchy) -->
+          <div class="rail-pane hidden" data-pane="outliner">
+            <div class="outliner-toolbar">
+              <input id="input-outliner-filter" type="text" placeholder="搜索 3D 部件名称..." />
+              <button class="btn btn-compact" id="btn-show-all-parts" type="button" title="全部显示">全显</button>
+            </div>
+            <div class="outliner-summary" id="outliner-summary">0 个可编辑网格部件</div>
+            <ul class="outliner-tree" id="outliner-tree" data-testid="outliner-tree">
+              <li class="jobs-empty">加载模型后显示场景层级</li>
+            </ul>
+          </div>
+
+          <!-- PANEL VIEW 3: ASSETS & VERSION HISTORY -->
+          <div class="rail-pane hidden" data-pane="history">
+            <div class="label-row">
+              <h3>全部资产与版本链</h3>
+              <button class="btn-link" id="btn-refresh-jobs-history" type="button">刷新列表</button>
+            </div>
+            <ul class="jobs-list jobs-list-tall" id="jobs-list-full">
+              <li class="jobs-empty">暂无任务记录</li>
+            </ul>
+          </div>
+
+          <!-- PANEL VIEW 4: API & WORKSPACE SETTINGS -->
+          <div class="rail-pane hidden" data-pane="settings">
+            <div class="drawer-field" id="api-key-row">
+              <label for="input-api-key">API Key（开启鉴权时必填）</label>
+              <input id="input-api-key" type="password" placeholder="sk_... (留空使用开放演示模式)" />
+            </div>
+            <div class="settings-card">
+              <h3>快捷键速查</h3>
+              <ul class="shortcut-list">
+                <li><span>左键拖拽</span><kbd>旋转视角</kbd></li>
+                <li><span>右键 / 中键</span><kbd>平移视角</kbd></li>
+                <li><span>滚轮</span><kbd>缩放视图</kbd></li>
+                <li><span>单击模型部件</span><kbd>选中高亮</kbd></li>
+                <li><span>1 / 3 / 7</span><kbd>正 / 侧 / 顶视图</kbd></li>
+                <li><span>F</span><kbd>聚焦选中或全身</kbd></li>
+                <li><span>Space</span><kbd>暂停 / 播放动作</kbd></li>
+                <li><span>G / Z / R</span><kbd>网格 / 线框 / 转台</kbd></li>
+              </ul>
+            </div>
+          </div>
+        </aside>
+
+        <!-- CENTER 3D VIEWPORT STAGE -->
+        <main class="viewport-stage" id="viewport-stage">
+          <canvas id="studio-canvas"></canvas>
+
+          <!-- Top-Left Viewport Selection Pill (appears when user clicks a 3D mesh!) -->
+          <div class="viewport-selection-pill hidden" id="viewport-selection-pill" data-testid="viewport-selection-pill">
+            <span class="sel-dot"></span>
+            <span id="viewport-sel-name">part</span>
+            <button class="btn-link" id="btn-sel-ai-edit" type="button">@AI修改</button>
+            <button class="btn-icon-xs" id="btn-sel-clear" type="button" title="取消选中">✕</button>
+          </div>
+
+          <!-- Top-Right Interactive 3D Orientation Axis Gizmo (Blender style) -->
+          <div class="axis-gizmo" id="axis-gizmo" aria-label="3D View Orientation Gizmo">
+            <svg viewBox="-46 -46 92 92" class="gizmo-svg">
+              <line id="gizmo-line-x" x1="0" y1="0" x2="28" y2="0" stroke="#e07a5f" stroke-width="2" />
+              <line id="gizmo-line-y" x1="0" y1="0" x2="0" y2="-28" stroke="#81b29a" stroke-width="2" />
+              <line id="gizmo-line-z" x1="0" y1="0" x2="0" y2="28" stroke="#6aa6f8" stroke-width="2" />
+            </svg>
+            <button class="gizmo-dot gizmo-x" id="gizmo-dot-x" data-gizmo-view="side" type="button" title="右侧视角 (3)">X</button>
+            <button class="gizmo-dot gizmo-y" id="gizmo-dot-y" data-gizmo-view="top" type="button" title="俯视顶视图 (7)">Y</button>
+            <button class="gizmo-dot gizmo-z" id="gizmo-dot-z" data-gizmo-view="front" type="button" title="正面视角 (1)">Z</button>
+          </div>
+
+          <!-- Live Modeling Process Visualization Overlay (anchored inside viewport, zero sidebar collision!) -->
+          <section
+            class="live-process-panel hidden"
+            id="live-process-panel"
+            data-testid="live-process-panel"
+            aria-label="Live Modeling Process"
+          >
+            <div class="live-header">
+              <div class="live-title-row">
+                <span class="live-dot" id="live-dot"></span>
+                <strong id="live-stage-title">实时建模过程</strong>
+                <span class="live-timer" id="live-timer">00:00</span>
+              </div>
+              <div class="live-header-actions">
+                <button class="btn-link" id="btn-live-view-toggle" type="button">切换日志</button>
+                <button class="btn-icon" id="btn-live-minimize" title="折叠/展开" aria-label="Toggle live panel">–</button>
+                <button class="btn-icon" id="btn-live-close" title="关闭" aria-label="Close live panel">✕</button>
+              </div>
+            </div>
+
+            <div class="live-body" id="live-body">
+              <div class="live-stepper" id="live-stepper">
+                <span class="step-pill" data-step="route">1. 路由/参考</span>
+                <span class="step-pill" data-step="code">2. 编写脚本</span>
+                <span class="step-pill" data-step="compile">3. 水密编译</span>
+                <span class="step-pill" data-step="qa">4. 四视图自检</span>
+                <span class="step-pill" data-step="done">5. 绑骨交付</span>
+              </div>
+
+              <div class="live-parts-row hidden" id="live-parts-row"></div>
+
+              <div class="live-console-wrap">
+                <pre class="live-code" id="live-code" data-testid="live-code"># 等待 Agent 开始编写 Sculta-Pipe 建模脚本...</pre>
+                <ul class="live-log hidden" id="live-log" data-testid="live-log"></ul>
+              </div>
+
+              <div class="live-thought hidden" id="live-thought"></div>
+              <div class="live-snapshots hidden" id="live-snapshots" data-testid="live-snapshots"></div>
+            </div>
+          </section>
+
+          <!-- Bottom-Center Floating Action & Animation Dock (Blender/Mixamo/Tripo style) -->
+          <div class="viewport-dock" aria-label="Animation Playback Dock">
+            <button class="dock-play-btn" id="btn-play-pause" type="button" title="暂停/播放动作 (Space)">
+              <svg viewBox="0 0 16 16" width="12" height="12" fill="currentColor" aria-hidden="true">
+                <rect x="3.5" y="2.5" width="3" height="11" rx="0.8" />
+                <rect x="9.5" y="2.5" width="3" height="11" rx="0.8" />
+              </svg>
+            </button>
+            <span class="dock-sep"></span>
+            <button class="btn dock-btn active" data-action="idle" data-testid="action-idle">Idle 待机</button>
+            <button class="btn dock-btn" data-action="wave" data-testid="action-wave">Wave 挥手</button>
+            <button class="btn dock-btn" data-action="jump" data-testid="action-jump">Jump 跳跃</button>
+            <button class="btn dock-btn" data-action="bow" data-testid="action-bow">Bow 鞠躬</button>
+            <button class="btn dock-btn" data-action="apose" data-testid="action-apose">A-Pose</button>
+          </div>
+
+          <div class="viewport-hint">
+            左键旋转 · 右键平移 · 滚轮缩放 · 点击选中部件 · 1/3/7 视角 · F 聚焦
+          </div>
+        </main>
+
+        <!-- RIGHT DOCKED INSPECTOR PANEL (268px, Spline/Blender Properties style) -->
+        <aside class="hud-panel" aria-label="Studio Inspector">
+          <!-- Selected Part / Object Properties -->
+          <section class="inspector-section" id="inspector-selection">
+            <div class="inspector-head">
+              <h2>选中部件 INSPECTOR</h2>
+              <span class="inspector-badge" id="inspector-sel-badge">全身</span>
+            </div>
+            <div class="inspector-empty-hint" id="inspector-empty-hint">
+              点击 3D 画布中任意部件，可高亮检查拓扑、聚焦视图或直接用 AI 精准修改该部位。
+            </div>
+            <div class="inspector-part-card hidden" id="inspector-part-card">
+              <div class="prop-row">
+                <span>部件名称</span>
+                <strong id="prop-part-name">-</strong>
+              </div>
+              <div class="prop-row">
+                <span>绑定关节</span>
+                <strong id="prop-part-joint">-</strong>
+              </div>
+              <div class="prop-row">
+                <span>几何面数</span>
+                <strong id="prop-part-tris">-</strong>
+              </div>
+              <div class="prop-actions">
+                <button class="btn btn-compact" id="btn-part-focus" type="button">聚焦 (F)</button>
+                <button class="btn btn-compact" id="btn-part-visibility" type="button">隐藏部件</button>
+              </div>
+              <button class="btn btn-edit-submit btn-wide" id="btn-part-ai-edit" type="button">
+                ✨ 用 AI 修改此部件
               </button>
             </div>
-            <div class="ref-options-row">
-              <label class="checkbox-label">
-                <input id="chk-auto-ref" type="checkbox" />
-                <span>自动检索参考</span>
-              </label>
-              <select id="select-remix-mode" aria-label="二创模式">
-                <option value="rebuild">视觉参考重建（完整绑骨）</option>
-                <option value="kitbash">GLB 直引二创（加配件）</option>
-              </select>
+          </section>
+
+          <!-- Material Swatch Presets -->
+          <section class="inspector-section">
+            <div class="inspector-head">
+              <h2>材质预设 MATERIAL</h2>
             </div>
-            <div class="ref-selected-pill hidden" id="ref-selected-pill"></div>
-            <div class="ref-results-grid hidden" id="ref-results-grid" data-testid="ref-results-grid"></div>
-          </div>
-        </div>
-
-        <div class="drawer-field hidden" id="sculta-pane">
-          <div class="label-row">
-            <label for="input-sculta">Sculta-Pipe 源码</label>
-            <button class="btn-link" id="btn-load-template" type="button">载入示例模板</button>
-          </div>
-          <textarea id="input-sculta" rows="7" spellcheck="false" placeholder="# Sculta-Pipe script..."></textarea>
-        </div>
-
-        <button class="btn btn-primary btn-wide" id="btn-submit-job" data-testid="submit-saas-job">
-          提交生成任务
-        </button>
-
-        <div class="job-status-box hidden" id="job-status-box" data-testid="job-status-box">
-          <div class="status-line" id="job-status-text">Ready</div>
-          <div class="artifact-links" id="job-artifact-links"></div>
-
-          <div class="edit-followup-box hidden" id="edit-followup-box" data-testid="edit-followup-box">
-            <div class="label-row">
-              <label for="input-edit-instruction" id="edit-followup-label">基于当前模型二次修改</label>
-              <button class="btn-link hidden" id="btn-load-parent-job" type="button">返回上一版</button>
+            <div class="swatch-grid">
+              <button class="btn swatch-btn active" data-preset="plush" data-testid="preset-plush">
+                <span class="swatch-orb swatch-plush"></span>
+                <span>Plush 绒面</span>
+              </button>
+              <button class="btn swatch-btn" data-preset="clay" data-testid="preset-clay">
+                <span class="swatch-orb swatch-clay"></span>
+                <span>Clay 软陶</span>
+              </button>
+              <button class="btn swatch-btn" data-preset="cyber-metal" data-testid="preset-cyber-metal">
+                <span class="swatch-orb swatch-cyber"></span>
+                <span>Cyber 金属</span>
+              </button>
+              <button class="btn swatch-btn" data-preset="blueprint" data-testid="preset-blueprint">
+                <span class="swatch-orb swatch-blueprint"></span>
+                <span>Blueprint 蓝图</span>
+              </button>
             </div>
-            <textarea
-              id="input-edit-instruction"
-              data-testid="input-edit-instruction"
-              rows="2"
-              placeholder="例如：把围巾改成深蓝色、头顶加一顶贝雷帽、尾巴再拉长 30%..."
-            ></textarea>
-            <button class="btn btn-edit-submit btn-wide" id="btn-submit-edit" data-testid="submit-edit-job" type="button">
-              提交增量二次修改
+          </section>
+
+          <!-- Camera Presets & AutoRig X-Ray -->
+          <section class="inspector-section">
+            <div class="inspector-head">
+              <h2>镜头与骨骼 CAMERA &amp; RIG</h2>
+            </div>
+            <div class="btn-grid">
+              <button class="btn active" data-cam="front" data-testid="cam-front">Front 正面</button>
+              <button class="btn" data-cam="iso" data-testid="cam-iso">ISO 等轴</button>
+              <button class="btn" data-cam="side" data-testid="cam-side">Side 侧面</button>
+              <button class="btn" data-cam="theatre" data-testid="cam-theatre">Theatre 运镜</button>
+            </div>
+            <button class="btn btn-wide" id="btn-skeleton" data-testid="toggle-skeleton">
+              Skeleton X-Ray: OFF
             </button>
-          </div>
-        </div>
-
-        <div class="jobs-section">
-          <div class="label-row">
-            <h3>最近任务</h3>
-            <button class="btn-link" id="btn-refresh-jobs" type="button">刷新</button>
-          </div>
-          <ul class="jobs-list" id="jobs-list" data-testid="jobs-list">
-            <li class="jobs-empty">暂无任务记录</li>
-          </ul>
-        </div>
-      </aside>
-
-      <!-- Live Modeling Process Visualization Overlay (visible during active/recent generation) -->
-      <section
-        class="live-process-panel hidden"
-        id="live-process-panel"
-        data-testid="live-process-panel"
-        aria-label="Live Modeling Process"
-      >
-        <div class="live-header">
-          <div class="live-title-row">
-            <span class="live-dot" id="live-dot"></span>
-            <strong id="live-stage-title">实时建模过程</strong>
-            <span class="live-timer" id="live-timer">00:00</span>
-          </div>
-          <div class="live-header-actions">
-            <button class="btn-link" id="btn-live-view-toggle" type="button">切换日志</button>
-            <button class="btn-icon" id="btn-live-minimize" title="折叠/展开" aria-label="Toggle live panel">–</button>
-            <button class="btn-icon" id="btn-live-close" title="关闭" aria-label="Close live panel">✕</button>
-          </div>
-        </div>
-
-        <div class="live-body" id="live-body">
-          <div class="live-stepper" id="live-stepper">
-            <span class="step-pill" data-step="route">1. 路由/参考</span>
-            <span class="step-pill" data-step="code">2. 编写脚本</span>
-            <span class="step-pill" data-step="compile">3. 水密编译</span>
-            <span class="step-pill" data-step="qa">4. 四视图自检</span>
-            <span class="step-pill" data-step="done">5. 绑骨交付</span>
-          </div>
-
-          <div class="live-parts-row hidden" id="live-parts-row"></div>
-
-          <div class="live-console-wrap">
-            <pre class="live-code" id="live-code" data-testid="live-code"># 等待 Agent 开始编写 Sculta-Pipe 建模脚本...</pre>
-            <ul class="live-log hidden" id="live-log" data-testid="live-log"></ul>
-          </div>
-
-          <div class="live-thought hidden" id="live-thought"></div>
-          <div class="live-snapshots hidden" id="live-snapshots" data-testid="live-snapshots"></div>
-        </div>
-      </section>
-
-      <aside class="hud-panel" aria-label="Studio Controls">
-        <section class="control-group">
-          <h2>Action 动作测试</h2>
-          <div class="btn-grid">
-            <button class="btn active" data-action="idle" data-testid="action-idle">Idle 待机</button>
-            <button class="btn" data-action="wave" data-testid="action-wave">Wave 挥手</button>
-            <button class="btn" data-action="jump" data-testid="action-jump">Jump 跳跃</button>
-            <button class="btn" data-action="bow" data-testid="action-bow">Bow 鞠躬</button>
-            <button class="btn" data-action="apose" data-testid="action-apose">A-Pose 基准</button>
-          </div>
-        </section>
-
-        <section class="control-group">
-          <h2>Material 材质预设</h2>
-          <div class="btn-grid">
-            <button class="btn active" data-preset="plush" data-testid="preset-plush">Plush 绒面</button>
-            <button class="btn" data-preset="clay" data-testid="preset-clay">Clay 软陶</button>
-            <button class="btn" data-preset="cyber-metal" data-testid="preset-cyber-metal">Cyber 金属</button>
-            <button class="btn" data-preset="blueprint" data-testid="preset-blueprint">Blueprint 蓝图</button>
-          </div>
-        </section>
-
-        <section class="control-group">
-          <h2>Camera &amp; Rig 视角与骨骼</h2>
-          <div class="btn-grid">
-            <button class="btn active" data-cam="front" data-testid="cam-front">Front 正面</button>
-            <button class="btn" data-cam="iso" data-testid="cam-iso">ISO 等轴</button>
-            <button class="btn" data-cam="side" data-testid="cam-side">Side 侧面</button>
-            <button class="btn" data-cam="theatre" data-testid="cam-theatre">Theatre 运镜</button>
-          </div>
-          <button class="btn btn-wide" id="btn-skeleton" data-testid="toggle-skeleton">
-            Skeleton X-Ray: OFF
-          </button>
-        </section>
-      </aside>
+          </section>
+        </aside>
+      </div>
     </div>
     <script type="module" src="/src/main.ts"></script>
   </body>
