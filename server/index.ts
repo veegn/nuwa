@@ -6,6 +6,12 @@ import { loadConfig, type SaasConfig } from "./config.js";
 import { authenticateRequest, RateLimiter, validateWebhookUrl } from "./auth.js";
 import { getArtifactContentType, SaasJobManager, type JobMode } from "./services/jobManager.js";
 import { getLlmStatus } from "./services/piAgentRunner.js";
+import {
+  classifyAllowedCcLicense,
+  searchCcReferences,
+  type CcReferenceAsset,
+  type RemixMode,
+} from "./services/referenceSearch.js";
 
 const STATIC_MIME_TYPES: Record<string, string> = {
   ".html": "text/html; charset=utf-8",
@@ -165,6 +171,47 @@ export function createSaasServer(config: SaasConfig = loadConfig()) {
         presets: ["plush", "clay", "cyber-metal", "blueprint"],
         actions: ["idle", "wave", "jump", "bow", "apose"],
         templates: jobs.listTemplates(),
+        referenceProviders: {
+          sketchfab: true,
+          sketchfabKitbashDownload: Boolean(config.sketchfabApiToken),
+          polyhaven: true,
+          polypizza: Boolean(config.polyPizzaApiKey),
+          allowedLicenses: ["CC0", "CC-BY"],
+        },
+      });
+      return;
+    }
+
+    // 2.5 Online CC0 / CC-BY 3D Reference Search endpoint
+    if (req.method === "GET" && pathname === "/api/v1/references/search") {
+      const auth = authenticateRequest(req, url, config);
+      if (!auth) {
+        sendJson(res, 401, { error: "Unauthorized. Provide a valid API key." });
+        return;
+      }
+      const q = (url.searchParams.get("q") || "").trim();
+      if (!q) {
+        sendJson(res, 400, { error: "Missing query parameter `q`" });
+        return;
+      }
+      const providerParam = (url.searchParams.get("provider") || "all").toLowerCase();
+      const provider =
+        providerParam === "sketchfab" || providerParam === "polyhaven" || providerParam === "polypizza"
+          ? providerParam
+          : "all";
+      const limit = Math.min(20, Math.max(1, Number(url.searchParams.get("limit") || 8)));
+
+      const result = await searchCcReferences(q, {
+        provider,
+        limit,
+        polyPizzaApiKey: config.polyPizzaApiKey,
+        sketchfabApiToken: config.sketchfabApiToken,
+      });
+      sendJson(res, 200, {
+        query: q,
+        queryEn: result.queryEn,
+        allowedLicenses: ["CC0", "CC-BY"],
+        results: result.results,
       });
       return;
     }
@@ -238,6 +285,62 @@ export function createSaasServer(config: SaasConfig = loadConfig()) {
           const name = typeof body.name === "string" ? body.name.trim() : undefined;
           const preset = typeof body.preset === "string" ? body.preset.trim() : "plush";
           const webhookUrl = typeof body.webhookUrl === "string" ? body.webhookUrl.trim() : undefined;
+          const autoSearchReference = body.autoSearchReference === true;
+          const remixMode: RemixMode = body.remixMode === "kitbash" ? "kitbash" : "rebuild";
+
+          let referenceAsset: CcReferenceAsset | undefined;
+          if (body.referenceAsset && typeof body.referenceAsset === "object") {
+            const raw = body.referenceAsset as Record<string, unknown>;
+            const license = classifyAllowedCcLicense(
+              typeof raw.licenseLabel === "string"
+                ? raw.licenseLabel
+                : typeof raw.license === "string"
+                  ? raw.license
+                  : undefined,
+            );
+            if (!license) {
+              sendJson(res, 400, {
+                error: "Reference asset license not permitted. Only CC0 and CC-BY assets are allowed.",
+              });
+              return;
+            }
+            const dlUrl = typeof raw.downloadGlbUrl === "string" ? raw.downloadGlbUrl.trim() : undefined;
+            if (dlUrl) {
+              const check = validateWebhookUrl(dlUrl);
+              if (!check.valid) {
+                sendJson(res, 400, { error: `Invalid reference downloadGlbUrl: ${check.error}` });
+                return;
+              }
+            }
+            const title = typeof raw.title === "string" ? raw.title.slice(0, 120) : "CC Reference Model";
+            const author = typeof raw.author === "string" ? raw.author.slice(0, 80) : "Creator";
+            const sourceUrl = typeof raw.sourceUrl === "string" ? raw.sourceUrl : dlUrl || "";
+            const licenseLabel = typeof raw.licenseLabel === "string" ? raw.licenseLabel : license;
+            referenceAsset = {
+              id: typeof raw.id === "string" ? raw.id : "custom:ref",
+              provider:
+                raw.provider === "sketchfab" ||
+                raw.provider === "polyhaven" ||
+                raw.provider === "polypizza" ||
+                raw.provider === "custom-url"
+                  ? raw.provider
+                  : "custom-url",
+              title,
+              author,
+              license,
+              licenseLabel,
+              attribution:
+                typeof raw.attribution === "string" && raw.attribution.trim()
+                  ? raw.attribution
+                  : `"${title}" by ${author} (${licenseLabel}) — ${sourceUrl}`,
+              sourceUrl,
+              thumbnailUrl: typeof raw.thumbnailUrl === "string" ? raw.thumbnailUrl : "",
+              downloadGlbUrl: dlUrl,
+              faceCount: typeof raw.faceCount === "number" ? raw.faceCount : undefined,
+              tags: Array.isArray(raw.tags) ? raw.tags.map(String).slice(0, 8) : [],
+              supportsKitbash: Boolean(dlUrl || raw.provider === "polyhaven" || raw.supportsKitbash),
+            };
+          }
 
           if (webhookUrl) {
             const check = validateWebhookUrl(webhookUrl);
@@ -273,6 +376,9 @@ export function createSaasServer(config: SaasConfig = loadConfig()) {
             scultaSource,
             templateId,
             prompt,
+            referenceAsset,
+            autoSearchReference,
+            remixMode,
             preset,
             webhookUrl,
           });

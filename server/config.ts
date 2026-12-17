@@ -45,6 +45,9 @@ export interface SaasConfig {
   llm: LlmConfig;
   scultaBin: string;
   browserExecutable: string | undefined;
+  polyPizzaApiKey: string | undefined;
+  sketchfabApiToken: string | undefined;
+  maxReferenceGlbBytes: number;
 }
 
 /**
@@ -170,5 +173,11 @@ export function loadConfig(cwd = process.cwd(), options?: { skipDotEnv?: boolean
     },
     scultaBin: process.env.SCULTA_BIN || "sculta-3d",
     browserExecutable: process.env.REMOTION_BROWSER_EXECUTABLE || process.env.CHROME_PATH || undefined,
+    polyPizzaApiKey: (process.env.POLY_PIZZA_API_KEY || "").trim() || undefined,
+    sketchfabApiToken: (process.env.SKETCHFAB_API_TOKEN || "").trim() || undefined,
+    maxReferenceGlbBytes: Math.max(
+      512 * 1024,
+      Number(process.env.MAX_REF_GLB_BYTES || 6 * 1024 * 1024),
+    ),
   };
 }

@@ -16,6 +16,14 @@ import {
 } from "./scultaCompiler.js";
 import { readArchetypeTemplateSource, routeArchetypeFromPrompt } from "./archetypeRouter.js";
 import { resolveLlmRuntime, type ResolvedLlmSummary } from "./llmConfig.js";
+import {
+  prepareReferenceInJobDir,
+  searchCcReferences,
+  type CcReferenceAsset,
+  type PreparedReferenceFiles,
+  type RemixMode,
+} from "./referenceSearch.js";
+import { inspectGlbBounds, mergeBaseAndAddonsGlb, type GlbBoundsReport } from "./glbKitbasher.js";
 import type { SaasConfig } from "../config.js";
 
 export interface PiAgentRunOptions {
@@ -23,6 +31,9 @@ export interface PiAgentRunOptions {
   jobName: string;
   prompt: string;
   baseScultaSource?: string;
+  referenceAsset?: CcReferenceAsset;
+  autoSearchReference?: boolean;
+  remixMode?: RemixMode;
   config: SaasConfig;
   onProgress: (stage: string, message: string, data?: Record<string, unknown>) => void;
 }
@@ -30,6 +41,11 @@ export interface PiAgentRunOptions {
 export interface PiAgentRunResult {
   ok: boolean;
   compileResult: ScultaCompileResult | null;
+  referenceUsed?: {
+    asset: CcReferenceAsset;
+    requestedMode: RemixMode;
+    effectiveMode: RemixMode;
+  };
   summary: string;
   error?: string;
 }
@@ -126,7 +142,17 @@ function needsVisualRefinement(
 export async function runSandboxedPiModelingAgent(
   options: PiAgentRunOptions,
 ): Promise<PiAgentRunResult> {
-  const { jobDir, jobName, prompt, baseScultaSource, config, onProgress } = options;
+  const {
+    jobDir,
+    jobName,
+    prompt,
+    baseScultaSource,
+    referenceAsset,
+    autoSearchReference,
+    remixMode = "rebuild",
+    config,
+    onProgress,
+  } = options;
 
   if (!config.enablePiAgent) {
     return {
@@ -152,6 +178,57 @@ export async function runSandboxedPiModelingAgent(
   const sourcePath = path.join(jobDir, "source.sculta");
   if (baseScultaSource) {
     fs.writeFileSync(sourcePath, baseScultaSource, "utf8");
+  }
+
+  // Optional Online CC0/CC-BY Reference Retrieval & Preparation
+  let selectedRef: CcReferenceAsset | undefined = referenceAsset;
+  if (!selectedRef && autoSearchReference) {
+    onProgress("reference_search", "Searching public CC0/CC-BY 3D catalogs for visual reference...");
+    const found = await searchCcReferences(prompt, {
+      limit: 5,
+      polyPizzaApiKey: config.polyPizzaApiKey,
+      sketchfabApiToken: config.sketchfabApiToken,
+    });
+    if (found.results.length > 0) {
+      selectedRef =
+        remixMode === "kitbash"
+          ? found.results.find((r) => r.supportsKitbash) || found.results[0]
+          : found.results[0];
+    }
+  }
+
+  let preparedRef: PreparedReferenceFiles | null = null;
+  let refBounds: GlbBoundsReport | null = null;
+  let effectiveRemixMode: RemixMode = remixMode;
+
+  if (selectedRef) {
+    onProgress(
+      "reference_prepare",
+      `Preparing CC reference "${selectedRef.title}" (${selectedRef.license}, ${selectedRef.provider})...`,
+      { title: selectedRef.title, license: selectedRef.license, provider: selectedRef.provider },
+    );
+    try {
+      preparedRef = await prepareReferenceInJobDir({
+        asset: selectedRef,
+        jobDir,
+        wantGlb: remixMode === "kitbash",
+        maxGlbBytes: config.maxReferenceGlbBytes,
+        sketchfabApiToken: config.sketchfabApiToken,
+        polyPizzaApiKey: config.polyPizzaApiKey,
+      });
+      if (remixMode === "kitbash" && preparedRef.glbPath) {
+        refBounds = inspectGlbBounds(preparedRef.glbPath);
+        effectiveRemixMode = "kitbash";
+      } else {
+        effectiveRemixMode = "rebuild";
+      }
+    } catch (err) {
+      onProgress(
+        "reference_warning",
+        `Reference download skipped (${err instanceof Error ? err.message : String(err)}); continuing with Golden Template.`,
+      );
+      preparedRef = null;
+    }
   }
 
   let latestCompile: ScultaCompileResult | null = null;
@@ -324,24 +401,66 @@ export async function runSandboxedPiModelingAgent(
   const maxRefinementRounds = 2;
 
   try {
+    const referenceBlock: string[] = [];
+    if (preparedRef) {
+      referenceBlock.push(
+        "",
+        `=== PUBLIC CC REFERENCE ASSET (${preparedRef.asset.license} · ${preparedRef.asset.provider}) ===`,
+        `Title: ${preparedRef.asset.title} | Author: ${preparedRef.asset.author} | License: ${preparedRef.asset.licenseLabel}`,
+        `Attribution: ${preparedRef.asset.attribution}`,
+      );
+      if (preparedRef.thumbFilename) {
+        referenceBlock.push(
+          `Reference Image File in workspace: \`${preparedRef.thumbFilename}\` — CALL \`read("${preparedRef.thumbFilename}")\` FIRST to study its exact silhouette, proportions, posture, and color scheme!`,
+        );
+      }
+
+      if (effectiveRemixMode === "kitbash" && refBounds) {
+        const nb = refBounds.normalizedScultaBbox;
+        referenceBlock.push(
+          "REMIX MODE: **GLB KITBASH MERGE** (`ref.glb` base geometry WILL BE PRESERVED and merged automatically with your compiled `source.sculta` add-ons!).",
+          `Normalized Base GLB Bounding Box in Sculta Z-up space (front=-Y, floor z=0): X=[${nb.minX}..${nb.maxX}] (width=${nb.width}m), Y=[${nb.minY}..${nb.maxY}] (depth=${nb.depth}m), Z=[${nb.minZ}..${nb.maxZ}] (height=${nb.height}m).`,
+          "Kitbash instructions:",
+          "- Do NOT recreate the base object itself—author ONLY the requested custom remix add-ons/accessories/pedestal/hats/wings/props/decorations in `source.sculta`, positioned cleanly around the normalized base bounding box above so they fit naturally without clipping.",
+          "- Example: place hats/crowns near z=" +
+            nb.maxZ +
+            ", wings/side gear near x=±" +
+            Number((nb.width * 0.45).toFixed(3)) +
+            ", and pedestals aligned at `align_z0(0.0)`.",
+        );
+      } else {
+        referenceBlock.push(
+          "REMIX MODE: **VISUAL-GUIDED PARAMETRIC REBUILD** — Use the reference thumbnail & proportions as visual inspiration, then build a clean, watertight, multi-part, fully rigged remix in `source.sculta` incorporating the user's modifications!",
+        );
+      }
+    }
+
     const fullPrompt = [
       "You are the Nuwa SaaS 3D Modeling Agent inside an isolated job workspace.",
       `Detected Target Archetype: **${route.archetype.toUpperCase()}** (${route.templateLabel}).`,
+      ...referenceBlock,
       "",
       "=== ARCHETYPE-SPECIFIC RULES (MUST FOLLOW) ===",
       ...route.adaptationChecklist.map((line, i) => `${i + 1}. ${line}`),
       "",
-      "=== GOLDEN TEMPLATE (100% COMPILE-VERIFIED & VISUALLY QA'D — ADAPT THIS STRUCTURE!) ===",
-      "Start from the proven proportions, helper functions, curves, grounding (z=0), and # @archetype / # @joint / # @bind structure below, and thoughtfully customize silhouette, species anatomy, details, and 4-6 color materials to fulfill the user's request authentically:",
-      "```sculta",
-      goldenTemplateSource || VERIFIED_SCULTA_MINI_EXAMPLE,
-      "```",
-      "",
+      ...(effectiveRemixMode === "kitbash" && refBounds
+        ? []
+        : [
+            "=== GOLDEN TEMPLATE (100% COMPILE-VERIFIED & VISUALLY QA'D — ADAPT THIS STRUCTURE!) ===",
+            "Start from the proven proportions, helper functions, curves, grounding (z=0), and # @archetype / # @joint / # @bind structure below, and thoughtfully customize silhouette, species anatomy, details, and 4-6 color materials to fulfill the user's request authentically:",
+            "```sculta",
+            goldenTemplateSource || VERIFIED_SCULTA_MINI_EXAMPLE,
+            "```",
+            "",
+          ]),
       "=== SCULTA-PIPE 0.4.7 SYNTAX REFERENCE ===",
       scultaSpecBundle,
       "",
       "=== FAST EXECUTION & VISUAL SELF-QA PROTOCOL ===",
-      "1. Write a clean, refined, multi-part `source.sculta` by adapting the Golden Template above (do NOT degrade to disconnected spheres or a single monochrome union; use `#` comments, never `//`; keep movable left/right limbs, wings, ears, and legs as separate named parts).",
+      ...(preparedRef?.thumbFilename
+        ? [`0. FIRST call \`read("${preparedRef.thumbFilename}")\` to inspect the CC reference model.`]
+        : []),
+      "1. Write a clean, refined, multi-part `source.sculta` (do NOT degrade to disconnected spheres or a single monochrome union; use `#` comments, never `//`; keep movable left/right limbs, wings, ears, and legs as separate named parts).",
       "2. Call `sculta_build_and_qa` and verify `WT=ok NM=0 B=0` and zero `severeWarnings`.",
       "3. Call `read` on `preview.png` to inspect Front (F), Right (R), Top (T), and ISO views. Verify: (a) matches the requested species & natural archetype posture (NEVER a standing humanoid unless biped!), (b) zero floating gaps or detached facial parts, (c) grounded cleanly at z=0, (d) crisp proportions and appealing color palette.",
       "4. If ANY visual flaw exists, edit `source.sculta`, re-run `sculta_build_and_qa`, and re-read `preview.png` before finishing.",
@@ -389,9 +508,36 @@ export async function runSandboxedPiModelingAgent(
       });
     }
 
+    // In GLB Kitbash mode, merge normalized CC0/CC-BY `ref.glb` + compiled Sculta add-ons into `model.glb`
+    if (
+      effectiveRemixMode === "kitbash" &&
+      preparedRef?.glbPath &&
+      refBounds &&
+      latestCompile?.ok &&
+      fs.existsSync(latestCompile.files.modelGlb)
+    ) {
+      onProgress("kitbash_merge", "Merging normalized CC base GLB with Sculta parametric add-ons...");
+      const addonsPath = path.join(jobDir, "addons.glb");
+      fs.copyFileSync(latestCompile.files.modelGlb, addonsPath);
+      mergeBaseAndAddonsGlb({
+        baseGlbPath: preparedRef.glbPath,
+        addonsGlbPath: addonsPath,
+        outGlbPath: latestCompile.files.modelGlb,
+        bounds: refBounds,
+        baseNodeName: "body",
+      });
+    }
+
     return {
       ok: Boolean(latestCompile?.ok),
       compileResult: latestCompile,
+      referenceUsed: preparedRef
+        ? {
+            asset: preparedRef.asset,
+            requestedMode: remixMode,
+            effectiveMode: effectiveRemixMode,
+          }
+        : undefined,
       summary: assistantSummary || "Pi 3D modeling session completed.",
       error: latestCompile?.ok ? undefined : "Pi session finished without a valid watertight Sculta build.",
     };

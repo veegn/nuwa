@@ -14,6 +14,22 @@ import { createTheatreCameraRig, type TheatreCameraRig } from "./camera/theatreR
 
 type CameraViewMode = "front" | "iso" | "side" | "theatre";
 
+interface CcReferenceDto {
+  id: string;
+  provider: "sketchfab" | "polyhaven" | "polypizza" | "custom-url";
+  title: string;
+  author: string;
+  license: "CC0" | "CC-BY";
+  licenseLabel: string;
+  attribution: string;
+  sourceUrl: string;
+  thumbnailUrl: string;
+  downloadGlbUrl?: string;
+  faceCount?: number;
+  tags: string[];
+  supportsKitbash: boolean;
+}
+
 interface SaasJobDto {
   id: string;
   name: string;
@@ -24,6 +40,8 @@ interface SaasJobDto {
   createdAt: string;
   summary?: string;
   error?: string;
+  referenceAsset?: CcReferenceDto;
+  effectiveRemixMode?: "rebuild" | "kitbash";
   telemetry?: {
     watertight: boolean;
     checkedParts: number;
@@ -339,10 +357,18 @@ async function initStudio() {
   const statusText = document.getElementById("job-status-text") as HTMLElement;
   const artifactLinks = document.getElementById("job-artifact-links") as HTMLElement;
   const jobsListEl = document.getElementById("jobs-list") as HTMLUListElement;
+  const refQueryInput = document.getElementById("input-ref-query") as HTMLInputElement;
+  const refSearchBtn = document.getElementById("btn-ref-search") as HTMLButtonElement;
+  const clearRefBtn = document.getElementById("btn-clear-ref") as HTMLButtonElement;
+  const autoRefChk = document.getElementById("chk-auto-ref") as HTMLInputElement;
+  const remixModeSelect = document.getElementById("select-remix-mode") as HTMLSelectElement;
+  const refSelectedPill = document.getElementById("ref-selected-pill") as HTMLElement;
+  const refResultsGrid = document.getElementById("ref-results-grid") as HTMLElement;
 
   let activeTab: "prompt" | "sculta" = "prompt";
   let activeEventSource: EventSource | null = null;
   let saasApiAvailable = false;
+  let selectedReference: CcReferenceDto | null = null;
 
   apiKeyInput.value = localStorage.getItem("nuwa_api_key") || "";
   apiKeyInput.addEventListener("change", () => {
@@ -404,6 +430,17 @@ async function initStudio() {
         watchJobEvents(job.id);
       });
       artifactLinks.appendChild(renderBtn);
+    }
+
+    // Show CC license attribution whenever this job used a public CC reference asset
+    const prevAttr = statusBox.querySelector(".attribution-note");
+    if (prevAttr) prevAttr.remove();
+    if (job.referenceAsset) {
+      const note = document.createElement("div");
+      note.className = "attribution-note";
+      const modeTag = job.effectiveRemixMode === "kitbash" ? "GLB Kitbash" : "Visual Rebuild";
+      note.textContent = `CC 参考 (${modeTag}): ${job.referenceAsset.attribution}`;
+      statusBox.appendChild(note);
     }
   };
 
@@ -563,6 +600,85 @@ async function initStudio() {
     void refreshJobs();
   });
 
+  const updateSelectedReferenceUi = () => {
+    if (!selectedReference) {
+      refSelectedPill.classList.add("hidden");
+      clearRefBtn.classList.add("hidden");
+      refSelectedPill.textContent = "";
+    } else {
+      refSelectedPill.classList.remove("hidden");
+      clearRefBtn.classList.remove("hidden");
+      const kbTag = selectedReference.supportsKitbash ? "支持 GLB 直引" : "仅视觉参考重建";
+      refSelectedPill.textContent = `已选参考: ${selectedReference.title} · ${selectedReference.license} (${selectedReference.provider}, ${kbTag})`;
+    }
+    refResultsGrid.querySelectorAll<HTMLElement>(".ref-card").forEach((el) => {
+      el.classList.toggle("selected", el.dataset.refId === selectedReference?.id);
+    });
+  };
+
+  clearRefBtn.addEventListener("click", () => {
+    selectedReference = null;
+    updateSelectedReferenceUi();
+  });
+
+  refSearchBtn.addEventListener("click", async () => {
+    if (!saasApiAvailable) await detectSaasBackend();
+    const q = (refQueryInput.value.trim() || promptInput.value.trim()).slice(0, 80);
+    if (!q) {
+      statusBox.classList.remove("hidden");
+      statusText.textContent = "请先输入检索关键词或 3D 需求描述。";
+      return;
+    }
+    refSearchBtn.disabled = true;
+    refSearchBtn.textContent = "检索中...";
+    try {
+      const res = await fetch(`/api/v1/references/search?q=${encodeURIComponent(q)}&limit=6`, {
+        headers: getApiHeaders(),
+      });
+      const data = (await res.json()) as { results?: CcReferenceDto[]; error?: string };
+      if (!res.ok) {
+        statusBox.classList.remove("hidden");
+        statusText.textContent = `参考检索失败: ${data.error || res.statusText}`;
+        return;
+      }
+      const list = data.results || [];
+      refResultsGrid.innerHTML = "";
+      refResultsGrid.classList.remove("hidden");
+      if (list.length === 0) {
+        refResultsGrid.innerHTML = '<div class="jobs-empty" style="grid-column:span 2">未找到符合 CC0/CC-BY 协议的模型，换个英文或动物/物体关键词试试</div>';
+        return;
+      }
+      for (const item of list) {
+        const card = document.createElement("div");
+        card.className = "ref-card";
+        card.dataset.refId = item.id;
+        card.title = item.attribution;
+        card.innerHTML = `
+          <img src="${item.thumbnailUrl}" alt="${item.title}" loading="lazy" />
+          <div class="ref-card-meta">
+            <div class="ref-card-title">${item.title}</div>
+            <div class="ref-card-sub">
+              <span class="ref-license-tag">${item.license}${item.supportsKitbash ? " · GLB" : ""}</span>
+              <span>${item.provider}</span>
+            </div>
+          </div>
+        `;
+        card.addEventListener("click", () => {
+          selectedReference = selectedReference?.id === item.id ? null : item;
+          updateSelectedReferenceUi();
+        });
+        refResultsGrid.appendChild(card);
+      }
+      updateSelectedReferenceUi();
+    } catch (err) {
+      statusBox.classList.remove("hidden");
+      statusText.textContent = `参考检索网络错误: ${String(err)}`;
+    } finally {
+      refSearchBtn.disabled = false;
+      refSearchBtn.textContent = "检索";
+    }
+  });
+
   submitJobBtn.addEventListener("click", async () => {
     if (!saasApiAvailable) {
       statusBox.classList.remove("hidden");
@@ -570,7 +686,7 @@ async function initStudio() {
       return;
     }
 
-    const payload: Record<string, string> = {
+    const payload: Record<string, unknown> = {
       name: jobNameInput.value.trim() || (activeTab === "prompt" ? promptInput.value.trim().slice(0, 32) : "custom-sculta"),
       preset: currentPreset,
     };
@@ -589,6 +705,12 @@ async function initStudio() {
         return;
       }
       payload.prompt = promptInput.value.trim();
+      payload.remixMode = remixModeSelect.value === "kitbash" ? "kitbash" : "rebuild";
+      if (selectedReference) {
+        payload.referenceAsset = selectedReference;
+      } else if (autoRefChk.checked) {
+        payload.autoSearchReference = true;
+      }
     }
 
     submitJobBtn.disabled = true;

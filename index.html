@@ -61,9 +61,38 @@
           <label for="input-prompt">3D 建模需求描述</label>
           <textarea
             id="input-prompt"
-            rows="4"
-            placeholder="例如：生成一个戴贝雷帽、穿鼠尾草绿上衣的 Q 版毛绒小熊，标准 A-Pose，15 关节可绑骨"
+            rows="3"
+            placeholder="例如：参考一只小狐狸，给它加上探险家护目镜和围巾，自然四足体态"
           ></textarea>
+
+          <div class="ref-box">
+            <div class="label-row">
+              <label for="input-ref-query">在线 CC0 / CC-BY 参考模型（二创）</label>
+              <button class="btn-link hidden" id="btn-clear-ref" type="button">清除参考</button>
+            </div>
+            <div class="ref-search-row">
+              <input
+                id="input-ref-query"
+                type="text"
+                placeholder="输入关键词检索（如 fox / 狐狸 / chair）"
+              />
+              <button class="btn btn-compact" id="btn-ref-search" data-testid="search-cc-refs" type="button">
+                检索
+              </button>
+            </div>
+            <div class="ref-options-row">
+              <label class="checkbox-label">
+                <input id="chk-auto-ref" type="checkbox" />
+                <span>自动检索参考</span>
+              </label>
+              <select id="select-remix-mode" aria-label="二创模式">
+                <option value="rebuild">视觉参考重建（完整绑骨）</option>
+                <option value="kitbash">GLB 直引二创（加配件）</option>
+              </select>
+            </div>
+            <div class="ref-selected-pill hidden" id="ref-selected-pill"></div>
+            <div class="ref-results-grid hidden" id="ref-results-grid" data-testid="ref-results-grid"></div>
+          </div>
         </div>
 
         <div class="drawer-field hidden" id="sculta-pane">

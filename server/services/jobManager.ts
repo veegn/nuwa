@@ -6,6 +6,7 @@ import type { SaasConfig } from "../config.js";
 import { compileScultaInJobDir } from "./scultaCompiler.js";
 import { runSandboxedPiModelingAgent } from "./piAgentRunner.js";
 import { renderJobVideoAndCovers } from "./videoRenderer.js";
+import type { CcReferenceAsset, RemixMode } from "./referenceSearch.js";
 
 export type JobStatus = "queued" | "running" | "succeeded" | "failed";
 export type JobMode = "sculta" | "template" | "prompt";
@@ -28,6 +29,10 @@ export interface JobRecord {
   preset: string;
   prompt?: string;
   templateId?: string;
+  referenceAsset?: CcReferenceAsset;
+  autoSearchReference?: boolean;
+  remixMode?: RemixMode;
+  effectiveRemixMode?: RemixMode;
   webhookUrl?: string;
   createdAt: string;
   updatedAt: string;
@@ -53,12 +58,20 @@ export interface CreateJobInput {
   scultaSource?: string;
   templateId?: string;
   prompt?: string;
+  referenceAsset?: CcReferenceAsset;
+  autoSearchReference?: boolean;
+  remixMode?: RemixMode;
   preset?: string;
   webhookUrl?: string;
 }
 
 const SAFE_ARTIFACT_FILES: Record<string, string> = {
   "model.glb": "model/gltf-binary",
+  "addons.glb": "model/gltf-binary",
+  "ref.glb": "model/gltf-binary",
+  "ref_thumb.jpg": "image/jpeg",
+  "ref_thumb.png": "image/png",
+  "ref_thumb.webp": "image/webp",
   "preview.png": "image/png",
   "blueprint.svg": "image/svg+xml; charset=utf-8",
   "rig.json": "application/json; charset=utf-8",
@@ -238,6 +251,9 @@ export class SaasJobManager {
       preset: input.preset || "plush",
       prompt: input.prompt,
       templateId: input.templateId,
+      referenceAsset: input.referenceAsset,
+      autoSearchReference: input.autoSearchReference,
+      remixMode: input.remixMode,
       webhookUrl: input.webhookUrl,
       createdAt: now,
       updatedAt: now,
@@ -359,12 +375,19 @@ export class SaasJobManager {
           jobName: job.name,
           prompt: job.prompt || "Build a cute stylized 3D plush companion in A-Pose",
           baseScultaSource: baseTemplate,
+          referenceAsset: job.referenceAsset,
+          autoSearchReference: job.autoSearchReference,
+          remixMode: job.remixMode,
           config: this.config,
           onProgress: (stage, message, data) => this.emitProgress(job, stage, message, data),
         });
 
         job.elapsedMs = Date.now() - startedAt;
         job.artifacts = this.buildArtifactUrls(job.id, jobDir);
+        if (result.referenceUsed) {
+          job.referenceAsset = result.referenceUsed.asset;
+          job.effectiveRemixMode = result.referenceUsed.effectiveMode;
+        }
         if (result.compileResult) {
           job.telemetry = {
             watertight: result.compileResult.ok,

@@ -19,6 +19,11 @@ import { createSaasServer } from "../dist-server/index.js";
 import { loadConfig } from "../dist-server/config.js";
 import { resolveLlmRuntime } from "../dist-server/services/llmConfig.js";
 import { routeArchetypeFromPrompt } from "../dist-server/services/archetypeRouter.js";
+import {
+  classifyAllowedCcLicense,
+  extractSearchQueryEn,
+} from "../dist-server/services/referenceSearch.js";
+import { inspectGlbBounds, mergeBaseAndAddonsGlb } from "../dist-server/services/glbKitbasher.js";
 
 async function waitForJobDone(baseUrl, jobId, apiKey, timeoutMs = 30000) {
   const deadline = Date.now() + timeoutMs;
@@ -62,6 +67,30 @@ async function main() {
     reasoning: false,
     thinkingLevel: "medium",
   };
+
+  // Verify strict CC0 / CC-BY license filter & ZH->EN query mapping
+  assert.equal(classifyAllowedCcLicense("CC0 1.0 Public Domain"), "CC0");
+  assert.equal(classifyAllowedCcLicense("CC Attribution"), "CC-BY");
+  assert.equal(classifyAllowedCcLicense("CC Attribution-NonCommercial"), null);
+  assert.equal(classifyAllowedCcLicense("CC Attribution-NoDerivs"), null);
+  assert.equal(classifyAllowedCcLicense("CC Attribution-ShareAlike"), null);
+  assert.equal(classifyAllowedCcLicense("Standard"), null);
+  assert.equal(extractSearchQueryEn("生成一只可爱的小狐狸"), "fox");
+
+  // Verify pure-Node GLB Kitbasher bounds inspection & scene merge
+  const sampleGlb = path.resolve(process.cwd(), "public/model-sculta.glb");
+  const sampleBounds = inspectGlbBounds(sampleGlb, 1.05);
+  assert.ok(sampleBounds.normalizedScultaBbox.height > 0.5);
+  const mergedGlb = path.join(tmpDataDir, "kitbash-merged.glb");
+  mergeBaseAndAddonsGlb({
+    baseGlbPath: sampleGlb,
+    addonsGlbPath: sampleGlb,
+    outGlbPath: mergedGlb,
+    bounds: sampleBounds,
+  });
+  const mergedBuf = fs.readFileSync(mergedGlb);
+  assert.equal(mergedBuf.readUInt32LE(0), 0x46546c67, "Merged file must have valid glTF magic header");
+  assert.ok(mergedBuf.length > fs.statSync(sampleGlb).size, "Merged GLB should combine base + addons");
 
   // Verify Archetype Router selects natural animal archetypes (not humanoid) unless explicitly requested
   assert.equal(routeArchetypeFromPrompt("帮我生成一个小兔子，需要会跳跃，竖耳朵动作").archetype, "quadruped");
@@ -196,6 +225,26 @@ async function main() {
     });
     assert.equal(ssrfRes.status, 400, "Loopback webhook URL must be rejected");
 
+    // 9. Verify non-commercial CC-BY-NC reference license is rejected with 400
+    const badLicRes = await fetch(`${baseUrl}/api/v1/jobs/generate`, {
+      method: "POST",
+      headers: {
+        "Content-Type": "application/json",
+        "X-API-Key": "sk_test_tenant_a",
+      },
+      body: JSON.stringify({
+        prompt: "remix a fox",
+        referenceAsset: {
+          id: "sketchfab:test",
+          provider: "sketchfab",
+          title: "NC Fox",
+          author: "Someone",
+          licenseLabel: "CC Attribution-NonCommercial",
+        },
+      }),
+    });
+    assert.equal(badLicRes.status, 400, "CC-BY-NC reference asset must be rejected");
+
     console.log(
       JSON.stringify(
         {
@@ -205,6 +254,8 @@ async function main() {
           elapsedMs: completed.elapsedMs,
           telemetry: completed.telemetry,
           checks: [
+            "cc_license_whitelist_and_zh_query_ok",
+            "glb_kitbasher_bounds_and_merge_ok",
             "archetype_router_quadruped_avian_aquatic_biped_ok",
             "llm_custom_endpoint_resolution_ok",
             "llm_official_provider_resolution_ok",
@@ -216,6 +267,7 @@ async function main() {
             "artifacts_download_ok",
             "multi_tenant_isolation_404",
             "webhook_ssrf_blocked_400",
+            "cc_by_nc_reference_blocked_400",
           ],
         },
         null,

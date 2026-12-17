@@ -131,4 +131,20 @@ curl -o model.glb "http://localhost:8080/api/v1/jobs/<jobId>/artifacts/model.glb
 # 5. 异步渲染该任务的 1080p 视频与 16:9 / 9:16 封面
 curl -X POST "http://localhost:8080/api/v1/jobs/<jobId>/render-video" \
   -H "X-API-Key: sk_live_acme_replace_me"
+
+# 6. 在线检索 CC0 / CC-BY 公开参考模型（自动过滤禁商用 NC / 禁修改 ND / 传染性 SA）
+curl "http://localhost:8080/api/v1/references/search?q=狐狸&limit=6" \
+  -H "X-API-Key: sk_live_acme_replace_me"
+
+# 7. 基于 CC 公开模型发起二创任务（支持 rebuild 视觉参考重建 / kitbash GLB 几何直引加配件）
+curl -X POST http://localhost:8080/api/v1/jobs/generate \
+  -H "Content-Type: application/json" \
+  -H "X-API-Key: sk_live_acme_replace_me" \
+  -d '{
+    "name": "fox-explorer-remix",
+    "prompt": "参考公开小狐狸模型，给它戴上探险家护目镜与红色围巾",
+    "autoSearchReference": true,
+    "remixMode": "rebuild",
+    "preset": "plush"
+  }'
 ```
