@@ -148,6 +148,25 @@ async function main() {
   assert.equal(customRuntime.summary.configured, true);
   assert.equal(customRuntime.summary.provider, "custom");
   assert.equal(customRuntime.summary.modelId, "gpt-4o-custom");
+  assert.equal(customRuntime.summary.thinkingLevel, "medium");
+
+  // Verify LLM_THINKING_LEVEL automatically enables reasoning when LLM_REASONING is omitted
+  const prevThinkEnv = process.env.LLM_THINKING_LEVEL;
+  const prevReasEnv = process.env.LLM_REASONING;
+  try {
+    process.env.LLM_THINKING_LEVEL = "high";
+    delete process.env.LLM_REASONING;
+    const autoReasCfg = loadConfig(process.cwd(), { skipDotEnv: true });
+    assert.equal(autoReasCfg.llm.thinkingLevel, "high");
+    assert.equal(autoReasCfg.llm.reasoning, true);
+    assert.equal(autoReasCfg.llm.maxTokens, 32768);
+    assert.equal(autoReasCfg.jobTimeoutMs, 300000);
+  } finally {
+    if (prevThinkEnv === undefined) delete process.env.LLM_THINKING_LEVEL;
+    else process.env.LLM_THINKING_LEVEL = prevThinkEnv;
+    if (prevReasEnv === undefined) delete process.env.LLM_REASONING;
+    else process.env.LLM_REASONING = prevReasEnv;
+  }
   assert.equal(customRuntime.summary.baseUrl, "https://gateway.example.com/v1");
   assert.equal(customRuntime.summary.protocol, "openai-completions");
   assert.equal(customRuntime.summary.supportsVision, true);

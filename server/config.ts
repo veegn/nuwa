@@ -144,6 +144,14 @@ export function loadConfig(cwd = process.cwd(), options?: { skipDotEnv?: boolean
   const rawApiKey = (process.env.LLM_API_KEY || "").trim() || undefined;
   const rawProvider = (process.env.LLM_PROVIDER || "").trim() || undefined;
 
+  const parsedThinkingLevel = parseThinkingLevel(process.env.LLM_THINKING_LEVEL);
+  const resolvedReasoning =
+    process.env.LLM_REASONING === "true"
+      ? true
+      : process.env.LLM_REASONING === "false"
+        ? false
+        : Boolean(parsedThinkingLevel && parsedThinkingLevel !== "off");
+
   return {
     port,
     host,
@@ -157,7 +165,7 @@ export function loadConfig(cwd = process.cwd(), options?: { skipDotEnv?: boolean
     authRequired: apiKeys.length > 0,
     rateLimitRpm: Math.max(1, Number(process.env.RATE_LIMIT_RPM || 30)),
     maxConcurrentJobs: Math.max(1, Number(process.env.MAX_CONCURRENT_JOBS || 2)),
-    jobTimeoutMs: Math.max(10000, Number(process.env.JOB_TIMEOUT_MS || 180000)),
+    jobTimeoutMs: Math.max(10000, Number(process.env.JOB_TIMEOUT_MS || 300000)),
     maxRequestBodyBytes: Math.max(32 * 1024, Number(process.env.MAX_BODY_BYTES || 512 * 1024)),
     enablePiAgent: process.env.ENABLE_PI_AGENT !== "false",
     llm: {
@@ -167,9 +175,9 @@ export function loadConfig(cwd = process.cwd(), options?: { skipDotEnv?: boolean
       apiKey: rawApiKey,
       model: rawModel,
       contextWindow: Math.max(4096, Number(process.env.LLM_CONTEXT_WINDOW || 128000)),
-      maxTokens: Math.max(512, Number(process.env.LLM_MAX_TOKENS || 16384)),
-      reasoning: process.env.LLM_REASONING === "true",
-      thinkingLevel: parseThinkingLevel(process.env.LLM_THINKING_LEVEL),
+      maxTokens: Math.max(512, Number(process.env.LLM_MAX_TOKENS || 32768)),
+      reasoning: resolvedReasoning,
+      thinkingLevel: parsedThinkingLevel,
     },
     scultaBin: process.env.SCULTA_BIN || "sculta-3d",
     browserExecutable: process.env.REMOTION_BROWSER_EXECUTABLE || process.env.CHROME_PATH || undefined,

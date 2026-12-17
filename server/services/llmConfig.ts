@@ -10,6 +10,8 @@ export interface ResolvedLlmSummary {
   baseUrl: string | null;
   protocol: string | null;
   supportsVision: boolean;
+  reasoning: boolean;
+  thinkingLevel: string | null;
 }
 
 export interface ResolvedLlmRuntime {
@@ -203,6 +205,8 @@ export function resolveLlmRuntime(llm: LlmConfig): ResolvedLlmRuntime {
       baseUrl: selectedModel?.baseUrl ?? llm.baseUrl ?? null,
       protocol: selectedModel?.api ?? (llm.baseUrl ? llm.apiProtocol : null),
       supportsVision: Boolean(selectedModel?.input.includes("image")),
+      reasoning: Boolean(selectedModel?.reasoning ?? llm.reasoning),
+      thinkingLevel: llm.thinkingLevel ?? null,
     },
   };
 }
