@@ -87,6 +87,17 @@ export function buildTurnaroundImagePrompt(
   options?: { archetype?: string },
 ): { subjectEn: string; prompt: string } {
   const subjectEn = extractSearchQueryEn(rawPrompt);
+  const cleanedRaw = rawPrompt
+    .trim()
+    .replace(/^(请|帮我)?(生成|画一下|绘制|创建|制作|生成一个|来一个)?/i, "")
+    .replace(/(的四视图参考图|的四视图|的三视图|四视图|三视图|参考图)$/i, "")
+    .trim();
+  const subjectDescriptor =
+    cleanedRaw && cleanedRaw.toLowerCase() !== subjectEn.toLowerCase() && /[^\x00-\x7f]/.test(cleanedRaw)
+      ? `${subjectEn} (${cleanedRaw})`
+      : cleanedRaw.length > subjectEn.length && /[a-z]/i.test(cleanedRaw)
+        ? cleanedRaw
+        : subjectEn;
   const inferredArchetype =
     options?.archetype || (isPropKeywordQuery(subjectEn) ? "object" : undefined);
   const archetypeHint =
@@ -99,7 +110,7 @@ export function buildTurnaroundImagePrompt(
           : "neutral symmetrical standing A-pose/T-pose (if character) or clear neutral stance, level feet on ground plane";
 
   const prompt = [
-    `Clean 4-view orthographic 3D modeling turnaround reference sheet of ${subjectEn}.`,
+    `Clean 4-view orthographic 3D modeling turnaround reference sheet of ${subjectDescriptor}.`,
     "Show exactly four clearly separated orthographic views in one crisp 2x2 grid or horizontal row with matching scale and ground alignment:",
     "1) Front view, 2) Left side profile view, 3) Back view, 4) Three-quarter / top structural view.",
     `Pose & anatomy: ${archetypeHint}.`,

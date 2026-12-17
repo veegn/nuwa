@@ -95,6 +95,8 @@ async function main() {
   assert.equal(foxTurnaround.subjectEn, "fox");
   assert.ok(foxTurnaround.prompt.includes("4-view orthographic"));
   assert.ok(foxTurnaround.prompt.includes("Front view"));
+  const shibaTurnaround = buildTurnaroundImagePrompt("一只穿复古飞行员夹克的小柴犬");
+  assert.ok(shibaTurnaround.prompt.includes("一只穿复古飞行员夹克的小柴犬"));
   const tinyPngB64 =
     "iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mP8/x8AAwMCAO+ip1sAAAAASUVORK5CYII=";
   const parsedStdImg = parseImageGenerationResponse({
