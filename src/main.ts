@@ -13,6 +13,7 @@ import {
 } from "./rig/autoRig";
 import { applyMaterialPreset, type MaterialPresetId } from "./materials/presets";
 import { createTheatreCameraRig, type TheatreCameraRig } from "./camera/theatreRig";
+import { LiveScultaDraftRenderer } from "./viewer/liveScultaDraft";
 
 type CameraViewMode = "front" | "iso" | "side" | "top" | "theatre";
 
@@ -44,6 +45,7 @@ interface JobStreamDto {
   kind: "code" | "thought" | "status";
   content: string;
   parts?: string[];
+  fullCode?: string;
 }
 
 interface HitlCheckpointDto {
@@ -121,6 +123,8 @@ interface NuwaQaHandle {
   setSkeletonVisible: (visible: boolean) => void;
   setCameraView: (mode: CameraViewMode) => void;
   loadAsset: (modelUrl: string, rigUrl?: string) => Promise<void>;
+  previewLiveDraftCode: (code: string) => { partCount: number; newestPart: string | null };
+  clearLiveDraft: () => void;
 }
 
 declare global {
@@ -252,6 +256,34 @@ async function initStudio() {
   const loader = new GLTFLoader();
   let autoRig: AutoRigInstance | null = null;
   let meshCount = 0;
+
+  // Live streaming 3D draft renderer (draws Sculta parts onto the 3D stage as Pi writes code!)
+  const liveDraft = new LiveScultaDraftRenderer();
+  scene.add(liveDraft.root);
+  const draftSculptBadge = document.getElementById("draft-sculpt-badge") as HTMLElement;
+  const draftSculptText = document.getElementById("draft-sculpt-text") as HTMLElement;
+  let isKitbashAlignActive = false;
+
+  const clearLiveDraftStage = () => {
+    liveDraft.clear();
+    draftSculptBadge.classList.add("hidden");
+    if (autoRig && !isKitbashAlignActive) {
+      autoRig.root.visible = true;
+    }
+  };
+
+  const applyLiveDraftCode = (fullCode: string, keepBaseVisible = false) => {
+    const res = liveDraft.updateFromCode(fullCode, clock.getElapsedTime());
+    if (res.partCount > 0) {
+      if (autoRig && !keepBaseVisible) {
+        autoRig.root.visible = false;
+      }
+      draftSculptBadge.classList.remove("hidden");
+      const tailLabel = res.newestPart ? ` · 最新：${res.newestPart}` : "";
+      draftSculptText.textContent = `实时 3D 雕塑预览中 · 已绘制 ${res.partCount} 个部件${tailLabel}`;
+    }
+    return res;
+  };
 
   // Progressive 3D Build-Up Animation state (staggered bottom-to-top scale-in on live job loads)
   interface BuildUpEntry {
@@ -673,6 +705,7 @@ async function initStudio() {
     if (autoRig) {
       scene.remove(autoRig.root);
     }
+    clearLiveDraftStage();
     buildUpActive = false;
     buildUpEntries = [];
 
@@ -1197,6 +1230,7 @@ async function initStudio() {
         }
 
         if (job.status === "succeeded") {
+          clearLiveDraftStage();
           hideHitlCheckpoint();
           stopLiveTimer();
           setLiveStep("done");
@@ -1217,6 +1251,7 @@ async function initStudio() {
             es.close();
           }
         } else if (job.status === "failed") {
+          clearLiveDraftStage();
           hideHitlCheckpoint();
           stopLiveTimer();
           liveDot.className = "live-dot error";
@@ -1243,6 +1278,9 @@ async function initStudio() {
           const wrap = liveCodeEl.parentElement;
           if (wrap) wrap.scrollTop = wrap.scrollHeight;
           renderLiveParts(chunk.parts);
+          if (chunk.fullCode && lastLoadedPreviewVersion === 0) {
+            applyLiveDraftCode(chunk.fullCode, loadedRefGlbForJob === jobId);
+          }
         } else if (chunk.kind === "thought" && chunk.content) {
           liveThoughtEl.classList.remove("hidden");
           liveThoughtEl.textContent = chunk.content.slice(-220);
@@ -1663,6 +1701,7 @@ async function initStudio() {
     }
     kitbashAddonsGroup = null;
     kitbashAlignJob = null;
+    isKitbashAlignActive = false;
     kitbashAlignBar.classList.add("hidden");
     if (autoRig) autoRig.root.visible = true;
     controls.enabled = true;
@@ -1672,6 +1711,7 @@ async function initStudio() {
     if (!job.artifacts["ref.glb"] || !job.artifacts["addons.glb"]) return;
     exitKitbashAlignMode();
     kitbashAlignJob = job;
+    isKitbashAlignActive = true;
     statusText.textContent = "正在进入 Kitbash 配件对齐模式...";
 
     try {
@@ -2111,6 +2151,8 @@ async function initStudio() {
     setSkeletonVisible,
     setCameraView,
     loadAsset,
+    previewLiveDraftCode: (code: string) => applyLiveDraftCode(code, false),
+    clearLiveDraft: clearLiveDraftStage,
   };
 
   const gizmoInvQuat = new THREE.Quaternion();
@@ -2172,12 +2214,23 @@ async function initStudio() {
       if (allDone) buildUpActive = false;
     }
 
+    // Update live streaming 3D draft sculpting pop-in & holographic wireframe pulse
+    liveDraft.tick(nowSec);
+
     // Gentle turntable orbit while generating or when manual turntable is active
-    if ((liveTurntableActive || manualTurntableActive) && autoRig && currentCamMode !== "theatre") {
-      autoRig.root.rotation.y += liveTurntableActive ? 0.006 : 0.008;
-    } else if (autoRig && Math.abs(autoRig.root.rotation.y) > 0.001) {
-      autoRig.root.rotation.y *= 0.88;
-      if (Math.abs(autoRig.root.rotation.y) < 0.002) autoRig.root.rotation.y = 0;
+    if ((liveTurntableActive || manualTurntableActive) && currentCamMode !== "theatre") {
+      const spin = liveTurntableActive ? 0.006 : 0.008;
+      if (autoRig) autoRig.root.rotation.y += spin;
+      if (liveDraft.active) liveDraft.root.rotation.y += spin;
+    } else {
+      if (autoRig && Math.abs(autoRig.root.rotation.y) > 0.001) {
+        autoRig.root.rotation.y *= 0.88;
+        if (Math.abs(autoRig.root.rotation.y) < 0.002) autoRig.root.rotation.y = 0;
+      }
+      if (liveDraft.active && Math.abs(liveDraft.root.rotation.y) > 0.001) {
+        liveDraft.root.rotation.y *= 0.88;
+        if (Math.abs(liveDraft.root.rotation.y) < 0.002) liveDraft.root.rotation.y = 0;
+      }
     }
 
     if (currentCamMode === "theatre") {

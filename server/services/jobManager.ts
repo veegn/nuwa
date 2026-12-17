@@ -64,6 +64,7 @@ export interface JobStreamChunk {
   kind: "code" | "thought" | "status";
   content: string;
   parts?: string[];
+  fullCode?: string;
 }
 
 export interface JobRecord {
@@ -265,12 +266,14 @@ export class SaasJobManager {
     kind: JobStreamChunk["kind"],
     content: string,
     parts?: string[],
+    fullCode?: string,
   ): void {
     const chunk: JobStreamChunk = {
       ts: new Date().toISOString(),
       kind,
       content,
       parts,
+      fullCode,
     };
     this.emitter.emit(`stream:${job.tenantId}:${job.id}`, chunk);
   }
@@ -882,7 +885,7 @@ export class SaasJobManager {
           remixMode: job.remixMode,
           config: this.config,
           onProgress: (stage, message, data) => this.emitProgress(job, stage, message, data),
-          onStream: (kind, content, parts) => this.emitStream(job, kind, content, parts),
+          onStream: (kind, content, parts, fullCode) => this.emitStream(job, kind, content, parts, fullCode),
         });
 
         job.elapsedMs = (job.elapsedMs || 0) + (Date.now() - startedAt);

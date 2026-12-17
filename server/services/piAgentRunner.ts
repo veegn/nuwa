@@ -54,7 +54,7 @@ export interface PiAgentRunOptions {
   remixMode?: RemixMode;
   config: SaasConfig;
   onProgress: (stage: string, message: string, data?: Record<string, unknown>) => void;
-  onStream?: (kind: "code" | "thought" | "status", content: string, parts?: string[]) => void;
+  onStream?: (kind: "code" | "thought" | "status", content: string, parts?: string[], fullCode?: string) => void;
 }
 
 export interface PiAgentRunResult {
@@ -284,7 +284,7 @@ export async function runSandboxedPiModelingAgent(
       },
     );
     if (onStream && existingCode) {
-      onStream("code", existingCode.split(/\r?\n/).slice(-22).join("\n"), existingParts);
+      onStream("code", existingCode.split(/\r?\n/).slice(-22).join("\n"), existingParts, existingCode.slice(0, 24000));
     }
   } else if (selectedRef) {
     onProgress(
@@ -550,7 +550,9 @@ export async function runSandboxedPiModelingAgent(
             lastCodeStreamEmitAt = now;
             const lines = rawCode.split(/\r?\n/);
             const tail = lines.slice(-22).join("\n");
-            onStream("code", tail, extractScultaPartNames(rawCode));
+            // When Pi is streaming `write`, rawCode IS the growing full source.sculta for live 3D rendering!
+            const liveFullCode = block.name === "write" ? rawCode.slice(0, 24000) : undefined;
+            onStream("code", tail, extractScultaPartNames(rawCode), liveFullCode);
           }
         }
       }
@@ -563,7 +565,7 @@ export async function runSandboxedPiModelingAgent(
         const content = (event.args as Record<string, unknown> | undefined)?.content;
         if (typeof content === "string") {
           const tail = content.split(/\r?\n/).slice(-22).join("\n");
-          onStream("code", tail, extractScultaPartNames(content));
+          onStream("code", tail, extractScultaPartNames(content), content.slice(0, 24000));
         }
       }
       if (event.toolName === "read") {
@@ -577,7 +579,7 @@ export async function runSandboxedPiModelingAgent(
         try {
           const updatedCode = fs.readFileSync(sourcePath, "utf8");
           const tail = updatedCode.split(/\r?\n/).slice(-22).join("\n");
-          onStream("code", tail, extractScultaPartNames(updatedCode));
+          onStream("code", tail, extractScultaPartNames(updatedCode), updatedCode.slice(0, 24000));
         } catch {
           // Non-fatal
         }
