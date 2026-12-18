@@ -244,8 +244,8 @@ async function initStudio() {
 
   // Parse URL params for deep-linking / automated QA
   const params = new URLSearchParams(window.location.search);
-  const initialModelUrl = params.get("model") || "/model-sculta.glb";
-  const initialRigUrl = params.get("rig") || "/model-rig.json";
+  const initialModelUrl = params.get("model") || "/nuwa-mascot.glb";
+  const initialRigUrl = params.get("rig") || "/nuwa-rig.json";
 
   let currentAction: ActionName = (params.get("action") as ActionName) || "idle";
   let currentPreset: MaterialPresetId = (params.get("preset") as MaterialPresetId) || "plush";
@@ -1750,7 +1750,7 @@ async function initStudio() {
 
   loadTemplateBtn.addEventListener("click", async () => {
     try {
-      const res = await fetch("/api/v1/templates/plush-doll");
+      const res = await fetch("/api/v1/templates/nuwa-mascot");
       if (!res.ok) return;
       const data = (await res.json()) as { source: string };
       scultaInput.value = data.source;

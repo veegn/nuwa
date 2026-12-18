@@ -1,0 +1,268 @@
+# Nuwa Studio Brand Mascot — "Xiao Nuwa (小女娲 · 五色造物灵童)"
+# A-Pose 15-Joint Auto-Rig Designer-Toy Figure
+# Coordinate system: Z-up, units = meters, feet strictly aligned to z = 0, front faces -Y
+#
+# === 15-Joint AutoRig Contract (Sculta Z-up -> Three.js Y-up via (x, z, -y)) ===
+# @joint hips 0.000 0.000 0.440
+# @joint chest 0.000 0.000 0.620
+# @joint head 0.000 0.000 0.875
+# @joint left_shoulder -0.175 0.000 0.775
+# @joint left_elbow -0.270 0.000 0.630
+# @joint left_wrist -0.350 0.000 0.505
+# @joint right_shoulder 0.175 0.000 0.775
+# @joint right_elbow 0.270 0.000 0.630
+# @joint right_wrist 0.350 0.000 0.505
+# @joint left_hip -0.095 0.000 0.425
+# @joint left_knee -0.102 0.000 0.255
+# @joint left_ankle -0.102 0.000 0.092
+# @joint right_hip 0.095 0.000 0.425
+# @joint right_knee 0.102 0.000 0.255
+# @joint right_ankle 0.102 0.000 0.092
+#
+# === Part-to-Joint Binding Contract ===
+# @bind hips_part hips
+# @bind waist_sash hips
+# @bind belt_clasp_brass hips
+# @bind sash_ribbon hips
+# @bind torso_part chest
+# @bind vest_placket chest
+# @bind collar_cloud chest
+# @bind emblem_ring_brass chest
+# @bind emblem_core_gloss chest
+# @bind celestial_ribbon chest
+# @bind head_main head
+# @bind hair_cap head
+# @bind hair_bangs_l head
+# @bind hair_bangs_r head
+# @bind hair_bangs_c head
+# @bind hair_bun_left head
+# @bind hair_bun_right head
+# @bind bun_band_left head
+# @bind bun_band_right head
+# @bind hairpin_left_brass head
+# @bind hairpin_right_brass head
+# @bind ear_left head
+# @bind ear_right head
+# @bind eye_left_gloss head
+# @bind eye_right_gloss head
+# @bind eye_spark_left_gloss head
+# @bind eye_spark_right_gloss head
+# @bind blush_left head
+# @bind blush_right head
+# @bind nose_cute head
+# @bind bindi_brass head
+# @bind left_upper_arm left_shoulder
+# @bind left_forearm left_elbow
+# @bind left_hand left_wrist
+# @bind right_upper_arm right_shoulder
+# @bind right_forearm right_elbow
+# @bind right_hand right_wrist
+# @bind left_thigh left_hip
+# @bind left_shin left_knee
+# @bind left_foot left_ankle
+# @bind right_thigh right_hip
+# @bind right_shin right_knee
+# @bind right_foot right_ankle
+
+units("m")
+
+# ---- Nuwa Studio Signature Palette ----
+# Porcelain Ivory: (0.96, 0.92, 0.86)
+# Sage Jade:       (0.47, 0.69, 0.60)
+# Terracotta:      (0.88, 0.48, 0.37)
+# Midnight Indigo: (0.20, 0.22, 0.33)
+# Hair Indigo:     (0.16, 0.17, 0.26)
+# Amber Gold:      (0.95, 0.78, 0.44)
+# Rosy Blush:       (0.95, 0.64, 0.61)
+# Glossy Eye:      (0.08, 0.09, 0.14)
+
+# ---- 1. Hips / Flared Tunic Skirt & Waist Sash (hips) ----
+hips_part = revolve([
+    (0.0, 0.355),
+    (0.172, 0.365),
+    (0.188, 0.405),
+    (0.165, 0.475),
+    (0.148, 0.525),
+    (0.0, 0.535)
+], segs=40) | scale(1.04, 0.92, 1.0) | smooth(45) | mat("plush_indigo", color=(0.20, 0.22, 0.33), roughness=0.90) | group("char/hips")
+
+waist_sash = torus(0.156, 0.025, segs=36, rings=18) | scale(1.04, 0.93, 1.15) | move(0.0, 0.0, 0.505) | smooth(45) | mat("plush_terracotta", color=(0.88, 0.48, 0.37), roughness=0.88) | group("char/hips")
+
+belt_clasp_brass = sphere(0.030, segs=24, rings=16) | scale(1.15, 0.48, 0.95) | move(0.0, -0.165, 0.505) | smooth(45) | mat("accent_brass", color=(0.95, 0.78, 0.44), metallic=0.65, roughness=0.28) | group("char/hips")
+
+_sash_path = bezier([(0.0, -0.155, 0.505), (0.008, -0.168, 0.445), (0.014, -0.178, 0.378)], segs=16)
+sash_ribbon = sweep([(-0.022, 0.0), (0.0, 0.009), (0.022, 0.0), (0.0, -0.009)], _sash_path, scale_end=1.18) | smooth(40) | mat("plush_terracotta", color=(0.88, 0.48, 0.37), roughness=0.88) | group("char/hips")
+
+# ---- 2. Torso, Cloud Collar, Five-Color Creation Core & Celestial Ribbon (chest) ----
+torso_part = revolve([
+    (0.0, 0.490),
+    (0.152, 0.505),
+    (0.172, 0.595),
+    (0.166, 0.715),
+    (0.136, 0.815),
+    (0.078, 0.865),
+    (0.0, 0.875)
+], segs=40) | scale(1.03, 0.91, 1.0) | smooth(45) | mat("plush_sage", color=(0.47, 0.69, 0.60), roughness=0.92) | group("char/torso")
+
+# Layered ivory inner collar & front panel facing -Y
+vest_placket = revolve([
+    (0.0, 0.515),
+    (0.112, 0.530),
+    (0.120, 0.675),
+    (0.095, 0.815),
+    (0.0, 0.835)
+], segs=32) | scale(0.68, 0.54, 1.0) | move(0.0, -0.088, 0.0) | smooth(45) | mat("plush_ivory", color=(0.96, 0.92, 0.86), roughness=0.92) | group("char/torso")
+
+# Nuwa sculpted cloud-collar around shoulders/neck
+_col_ring = torus(0.094, 0.030, segs=36, rings=20) | move(0.0, 0.0, 0.855)
+_col_lobe_f = sphere(0.038, segs=20, rings=14) | scale(1.25, 0.65, 0.55) | move(0.0, -0.105, 0.835)
+_col_lobe_l = sphere(0.036, segs=20, rings=14) | scale(1.15, 0.75, 0.55) | move(-0.102, -0.015, 0.842)
+_col_lobe_r = sphere(0.036, segs=20, rings=14) | scale(1.15, 0.75, 0.55) | move(0.102, -0.015, 0.842)
+collar_cloud = _col_ring | add(_col_lobe_f) | add(_col_lobe_l) | add(_col_lobe_r) | smooth(45) | mat("plush_terracotta", color=(0.88, 0.48, 0.37), roughness=0.88) | group("char/torso")
+
+# Five-color creation stone pendant on chest (brass bezel + glossy jade gem)
+emblem_ring_brass = torus(0.031, 0.009, segs=28, rings=14) | rot(90, 0, 0) | move(0.0, -0.158, 0.725) | smooth(40) | mat("accent_brass", color=(0.95, 0.78, 0.44), metallic=0.72, roughness=0.26) | group("char/torso")
+emblem_core_gloss = sphere(0.027, segs=24, rings=18) | scale(0.95, 0.58, 1.05) | move(0.0, -0.160, 0.725) | smooth(45) | mat("gem_gloss", color=(0.24, 0.78, 0.72), roughness=0.08) | group("char/torso")
+
+# Flowing Nuwa celestial silk halo ribbon tucked cleanly under cloud collar & arching behind upper back
+_rib_path = bezier([
+    (-0.115, -0.010, 0.835),
+    (-0.205, 0.095, 0.830),
+    (-0.180, 0.225, 0.965),
+    (0.000, 0.260, 1.055),
+    (0.180, 0.225, 0.965),
+    (0.205, 0.095, 0.830),
+    (0.115, -0.010, 0.835)
+], segs=44)
+celestial_ribbon = sweep([(-0.022, 0.0), (0.0, 0.0075), (0.022, 0.0), (0.0, -0.0075)], _rib_path, scale_end=1.0, twist=20) | smooth(45) | mat("accent_brass", color=(0.95, 0.78, 0.44), roughness=0.45) | group("char/torso")
+
+# ---- 3. Porcelain Head, Face, Hair, Twin Buns & Hairpins (head) ----
+_neck_ball = sphere(0.068, segs=24, rings=18) | move(0.0, 0.0, 0.875)
+_head_base = sphere(0.205, segs=44, rings=32) | scale(1.06, 0.97, 0.97) | move(0.0, 0.0, 1.045)
+_cheek_fill = sphere(0.168, segs=32, rings=24) | scale(1.14, 0.95, 0.72) | move(0.0, -0.015, 1.000)
+head_main = _head_base | add(_cheek_fill) | add(_neck_ball) | smooth(45) | mat("plush_ivory", color=(0.96, 0.92, 0.86), roughness=0.90) | group("char/head")
+
+# Sculpted midnight-indigo hair cap wrapping back & top cleanly above jawline
+_hair_back = sphere(0.214, segs=40, rings=28) | scale(1.05, 1.00, 0.92) | move(0.0, 0.032, 1.078)
+_hair_top = sphere(0.194, segs=36, rings=24) | scale(1.07, 0.95, 0.80) | move(0.0, 0.008, 1.128)
+_hair_cut_front = box(0.50, 0.30, 0.32) | move(0.0, -0.232, 0.995)
+hair_cap = _hair_back | add(_hair_top) | cut(_hair_cut_front) | smooth(45) | mat("plush_hair", color=(0.16, 0.17, 0.26), roughness=0.82) | group("char/head")
+
+# Swept bangs framing the forehead cleanly above the eyes
+_bang_prof = [(-0.036, 0.0), (0.0, 0.018), (0.036, 0.0), (0.0, -0.016)]
+_bang_c_path = bezier([(0.0, 0.00, 1.240), (0.0, -0.145, 1.215), (0.0, -0.196, 1.155)], segs=16)
+hair_bangs_c = sweep(_bang_prof, _bang_c_path, scale_end=0.45) | smooth(40) | mat("plush_hair", color=(0.16, 0.17, 0.26), roughness=0.82) | group("char/head")
+
+_bang_l_path = bezier([(-0.055, -0.01, 1.235), (-0.125, -0.145, 1.195), (-0.185, -0.130, 1.085)], segs=18)
+hair_bangs_l = sweep(_bang_prof, _bang_l_path, scale_end=0.50) | smooth(40) | mat("plush_hair", color=(0.16, 0.17, 0.26), roughness=0.82) | group("char/head")
+
+_bang_r_path = bezier([(0.055, -0.01, 1.235), (0.125, -0.145, 1.195), (0.185, -0.130, 1.085)], segs=18)
+hair_bangs_r = sweep(_bang_prof, _bang_r_path, scale_end=0.50) | smooth(40) | mat("plush_hair", color=(0.16, 0.17, 0.26), roughness=0.82) | group("char/head")
+
+# Iconic twin odango hair buns + terracotta bands + amber-gold Nuwa hairpins
+def make_bun(sx=1) = revolve([
+    (0.0, -0.068),
+    (0.072, -0.052),
+    (0.088, 0.0),
+    (0.070, 0.052),
+    (0.0, 0.068)
+], segs=28) | smooth(45) | rot(0, sx * 32, 0) | move(sx * 0.205, 0.018, 1.235) | mat("plush_hair", color=(0.16, 0.17, 0.26), roughness=0.82)
+
+hair_bun_left = make_bun(-1) | group("char/head")
+hair_bun_right = make_bun(1) | group("char/head")
+
+_band_proto = torus(0.074, 0.016, segs=28, rings=14) | smooth(40) | mat("plush_terracotta", color=(0.88, 0.48, 0.37), roughness=0.86)
+bun_band_left = inst(_band_proto, at=[(-0.184, 0.016, 1.202)], rot=[(0, -32, 0)], group="char/head", name="bun_band_left")
+bun_band_right = inst(_band_proto, at=[(0.184, 0.016, 1.202)], rot=[(0, 32, 0)], group="char/head", name="bun_band_right")
+
+def make_hairpin(sx=1) = (
+    tube([(sx * 0.135, 0.025, 1.185), (sx * 0.285, 0.008, 1.298)], r=0.009, segs=14)
+    | add(sphere(0.021, segs=20, rings=14) | move(sx * 0.285, 0.008, 1.298))
+    | smooth(40)
+    | mat("accent_brass", color=(0.95, 0.78, 0.44), metallic=0.72, roughness=0.25)
+)
+hairpin_left_brass = make_hairpin(-1) | group("char/head")
+hairpin_right_brass = make_hairpin(1) | group("char/head")
+
+# Cute rounded side ears
+_ear_proto = sphere(0.036, segs=22, rings=16) | scale(0.55, 0.85, 1.18) | smooth(45) | mat("plush_ivory", color=(0.96, 0.92, 0.86), roughness=0.90)
+ear_left = inst(_ear_proto, at=[(-0.208, -0.010, 1.032)], rot=[(0, -10, 0)], group="char/head", name="ear_left")
+ear_right = inst(_ear_proto, at=[(0.208, -0.010, 1.032)], rot=[(0, 10, 0)], group="char/head", name="ear_right")
+
+# Expressive glossy eyes + bright catchlights + rosy cheeks + forehead Nuwa creation mark
+_eye_proto = sphere(0.031, segs=24, rings=18) | scale(0.92, 0.60, 1.15) | smooth(45) | mat("eye_gloss", color=(0.08, 0.09, 0.14), roughness=0.08)
+eye_left_gloss = inst(_eye_proto, at=[(-0.080, -0.194, 1.052)], rot=[(0, 0, -12)], group="char/head", name="eye_left_gloss")
+eye_right_gloss = inst(_eye_proto, at=[(0.080, -0.194, 1.052)], rot=[(0, 0, 12)], group="char/head", name="eye_right_gloss")
+
+_spark_proto = sphere(0.0095, segs=16, rings=12) | scale(1.0, 0.65, 1.0) | smooth(40) | mat("eye_spark_gloss", color=(0.99, 0.98, 0.95), roughness=0.06)
+eye_spark_left_gloss = inst(_spark_proto, at=[(-0.090, -0.210, 1.066)], group="char/head", name="eye_spark_left_gloss")
+eye_spark_right_gloss = inst(_spark_proto, at=[(0.070, -0.210, 1.066)], group="char/head", name="eye_spark_right_gloss")
+
+_blush_proto = sphere(0.028, segs=20, rings=14) | scale(1.15, 0.34, 0.68) | smooth(45) | mat("plush_blush", color=(0.95, 0.64, 0.61), roughness=0.92)
+blush_left = inst(_blush_proto, at=[(-0.122, -0.165, 1.002)], rot=[(0, 0, 32)], group="char/head", name="blush_left")
+blush_right = inst(_blush_proto, at=[(0.122, -0.165, 1.002)], rot=[(0, 0, -32)], group="char/head", name="blush_right")
+
+nose_cute = sphere(0.014, segs=18, rings=14) | scale(1.05, 0.72, 0.85) | move(0.0, -0.205, 1.022) | smooth(45) | mat("plush_blush", color=(0.92, 0.68, 0.62), roughness=0.88) | group("char/head")
+
+bindi_brass = sphere(0.013, segs=16, rings=12) | scale(0.78, 0.50, 1.35) | move(0.0, -0.203, 1.116) | smooth(40) | mat("accent_brass", color=(0.95, 0.78, 0.44), metallic=0.72, roughness=0.25) | group("char/head")
+
+# ---- 4. Left & Right Arms (A-Pose flared bell sleeves + cuffs + hands) ----
+def make_upper_arm(sx=1) = (
+    sphere(0.052, segs=24, rings=18) | move(sx * 0.175, 0.0, 0.775)
+    | add(sweep([(-0.044, 0), (0, 0.044), (0.044, 0), (0, -0.044)], [(sx * 0.175, 0.0, 0.775), (sx * 0.270, 0.0, 0.630)], scale_end=1.32))
+    | add(sphere(0.048, segs=22, rings=16) | move(sx * 0.270, 0.0, 0.630))
+    | smooth(45)
+    | mat("plush_sage", color=(0.47, 0.69, 0.60), roughness=0.92)
+)
+left_upper_arm = make_upper_arm(-1) | group("char/left_upper_arm")
+right_upper_arm = make_upper_arm(1) | group("char/right_upper_arm")
+
+def make_forearm(sx=1) = (
+    tube([(sx * 0.270, 0.0, 0.630), (sx * 0.350, 0.0, 0.505)], r=0.042)
+    | add(sphere(0.043, segs=22, rings=16) | move(sx * 0.350, 0.0, 0.505))
+    | smooth(45)
+    | mat("plush_terracotta", color=(0.88, 0.48, 0.37), roughness=0.90)
+)
+left_forearm = make_forearm(-1) | group("char/left_forearm")
+right_forearm = make_forearm(1) | group("char/right_forearm")
+
+def make_hand(sx=1) = (
+    sphere(0.048, segs=24, rings=18) | scale(0.92, 0.84, 1.15) | rot(0, sx * 32, 0) | move(sx * 0.382, 0.0, 0.452)
+    | add(sphere(0.022, segs=18, rings=14) | move(sx * 0.352, -0.034, 0.468))
+    | smooth(45)
+    | mat("plush_ivory", color=(0.96, 0.92, 0.86), roughness=0.90)
+)
+left_hand = make_hand(-1) | group("char/left_hand")
+right_hand = make_hand(1) | group("char/right_hand")
+
+# ---- 5. Left & Right Legs + Cloud-Toe Boots (strictly aligned at z = 0.000) ----
+def make_thigh(sx=1) = (
+    sphere(0.064, segs=22, rings=16) | move(sx * 0.095, 0.0, 0.425)
+    | add(tube([(sx * 0.095, 0.0, 0.425), (sx * 0.102, 0.0, 0.255)], r=0.056))
+    | add(sphere(0.055, segs=22, rings=16) | move(sx * 0.102, 0.0, 0.255))
+    | smooth(45)
+    | mat("plush_indigo", color=(0.20, 0.22, 0.33), roughness=0.90)
+)
+left_thigh = make_thigh(-1) | group("char/left_thigh")
+right_thigh = make_thigh(1) | group("char/right_thigh")
+
+def make_shin(sx=1) = (
+    tube([(sx * 0.102, 0.0, 0.255), (sx * 0.102, 0.0, 0.092)], r=0.048)
+    | add(sphere(0.050, segs=22, rings=16) | move(sx * 0.102, 0.0, 0.092))
+    | smooth(45)
+    | mat("plush_ivory", color=(0.96, 0.92, 0.86), roughness=0.92)
+)
+left_shin = make_shin(-1) | group("char/left_shin")
+right_shin = make_shin(1) | group("char/right_shin")
+
+def make_boot(sx=1) = (
+    (box(0.112, 0.172, 0.040) | bevel("vertical", 0.036, segs=4) | move(sx * 0.102, -0.028, 0.020))
+    | add(sphere(0.062, segs=26, rings=18) | scale(0.88, 1.32, 0.88) | move(sx * 0.102, -0.028, 0.056))
+    | add(sphere(0.030, segs=18, rings=14) | scale(0.95, 0.90, 0.85) | move(sx * 0.102, -0.102, 0.052))
+    | cut(box(0.32, 0.32, 0.20) | move(sx * 0.102, -0.028, -0.100))
+    | align_z0(0.0)
+    | smooth(40)
+    | mat("plush_terracotta", color=(0.88, 0.48, 0.37), roughness=0.88)
+)
+left_foot = make_boot(-1) | group("char/left_foot")
+right_foot = make_boot(1) | group("char/right_foot")
