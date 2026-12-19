@@ -401,6 +401,23 @@ export function createSaasServer(config: SaasConfig = loadConfig()) {
           rigContext,
           hasReferenceAttached: Boolean(body.hasReferenceAttached),
           forceAction,
+          jobActions: activeJob
+            ? {
+                rebindPart: (partName, joint) => {
+                  const r = jobs.rebindJobParts(auth.tenantId, activeJob.id, { [partName]: joint });
+                  if (r.error) return { ok: false, error: r.error };
+                  return {
+                    ok: true,
+                    rigUrl: `/api/v1/jobs/${activeJob.id}/artifacts/rig.json?t=${Date.now()}`,
+                  };
+                },
+                enqueueVideo: () => {
+                  const updated = jobs.enqueueVideoRender(auth.tenantId, activeJob.id);
+                  if (!updated) return { ok: false, error: "Job must be succeeded to render video." };
+                  return { ok: true, videoStatus: updated.videoStatus };
+                },
+              }
+            : undefined,
         });
         sendJson(res, 200, result);
         return;
@@ -820,6 +837,10 @@ export function createSaasServer(config: SaasConfig = loadConfig()) {
     sendJson(res, 404, {
       error: "Not found. Run `npm run build` first so `dist/` is built for production serving.",
     });
+  });
+
+  server.on("close", () => {
+    jobs.close();
   });
 
   return { server, jobs, config };

@@ -48,6 +48,8 @@ export interface SaasConfig {
   rateLimitRpm: number;
   maxConcurrentJobs: number;
   jobTimeoutMs: number;
+  maxRefinementRounds: number;
+  visualCriticThreshold: number;
   maxRequestBodyBytes: number;
   enablePiAgent: boolean;
   llm: LlmConfig;
@@ -175,6 +177,11 @@ export function loadConfig(cwd = process.cwd(), options?: { skipDotEnv?: boolean
     rateLimitRpm: Math.max(1, Number(process.env.RATE_LIMIT_RPM || 30)),
     maxConcurrentJobs: Math.max(1, Number(process.env.MAX_CONCURRENT_JOBS || 2)),
     jobTimeoutMs: Math.max(10000, Number(process.env.JOB_TIMEOUT_MS || 300000)),
+    maxRefinementRounds: Math.min(5, Math.max(0, Number(process.env.MAX_REFINEMENT_ROUNDS ?? 2) || 2)),
+    visualCriticThreshold: Math.min(
+      95,
+      Math.max(40, Number(process.env.VISUAL_CRITIC_THRESHOLD ?? 75) || 75),
+    ),
     maxRequestBodyBytes: Math.max(32 * 1024, Number(process.env.MAX_BODY_BYTES || 512 * 1024)),
     enablePiAgent: process.env.ENABLE_PI_AGENT !== "false",
     llm: {

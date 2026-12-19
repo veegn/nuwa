@@ -3,13 +3,25 @@ import { EventEmitter } from "node:events";
 import fs from "node:fs";
 import path from "node:path";
 import type { SaasConfig } from "../config.js";
-import { compileScultaInJobDir } from "./scultaCompiler.js";
+import { compileScultaInJobDir, type ScultaCompileResult } from "./scultaCompiler.js";
 import { runSandboxedPiModelingAgent } from "./piAgentRunner.js";
 import { renderJobVideoAndCovers } from "./videoRenderer.js";
 import { type CcReferenceAsset, type RemixMode } from "./referenceSearch.js";
-import { generateTurnaroundReference } from "./turnaroundGenerator.js";
-import { routeArchetypeFromPrompt, type ModelArchetype } from "./archetypeRouter.js";
+import { type ModelArchetype } from "./archetypeRouter.js";
 import { inspectGlbBounds, mergeBaseAndAddonsGlb, type AddonsTransformYUp } from "./glbKitbasher.js";
+import {
+  SqliteJobStore,
+  type PersistentQueuedTask,
+  type RecoverySummary,
+  type TaskKind,
+} from "./jobStore.js";
+import {
+  markStageResumed,
+  runStagePipeline,
+  type JobStageRecord,
+  type PipelineStageDefinition,
+} from "./modelingPipeline.js";
+import type { VisualCritiqueResult } from "./visualCritic.js";
 
 export type JobStatus = "queued" | "running" | "waiting_for_input" | "succeeded" | "failed";
 export type JobMode = "sculta" | "template" | "prompt" | "edit";
@@ -110,7 +122,9 @@ export interface JobRecord {
       score: number;
       unboundCount: number;
     };
+    visualCritique?: VisualCritiqueResult;
   };
+  stages?: JobStageRecord[];
   mediaReport?: Record<string, unknown> | null;
   artifacts: Record<string, string>;
   events: JobEventEntry[];
@@ -168,16 +182,16 @@ export function getArtifactContentType(filename: string): string | null {
   return SAFE_ARTIFACT_FILES[filename] || null;
 }
 
-interface QueuedTask {
-  kind: "model" | "video";
-  tenantId: string;
-  jobId: string;
-}
-
 export class SaasJobManager {
   private readonly emitter = new EventEmitter();
-  private readonly queue: QueuedTask[] = [];
+  private readonly store: SqliteJobStore<JobRecord>;
   private activeCount = 0;
+  private recoverySummary: RecoverySummary = {
+    requeuedRunningTasks: 0,
+    failedExceededAttempts: 0,
+    requeuedOrphanJobs: 0,
+  };
+  private closed = false;
 
   constructor(
     private readonly config: SaasConfig,
@@ -185,14 +199,126 @@ export class SaasJobManager {
   ) {
     fs.mkdirSync(this.config.dataDir, { recursive: true });
     this.emitter.setMaxListeners(200);
+    this.store = new SqliteJobStore<JobRecord>(this.config.dataDir);
+    this.migrateLegacyDiskJobs();
+    this.recoverOnStartup();
   }
 
-  getStats(): { activeJobs: number; queuedJobs: number; maxConcurrentJobs: number } {
+  close(): void {
+    this.closed = true;
+    this.store.close();
+  }
+
+  getRecoverySummary(): RecoverySummary {
+    return { ...this.recoverySummary };
+  }
+
+  getStats(): {
+    activeJobs: number;
+    queuedJobs: number;
+    maxConcurrentJobs: number;
+    durableQueue: boolean;
+    recoveredOnBoot: RecoverySummary;
+  } {
     return {
       activeJobs: this.activeCount,
-      queuedJobs: this.queue.length,
+      queuedJobs: this.closed ? 0 : this.store.countQueuedTasks(),
       maxConcurrentJobs: this.config.maxConcurrentJobs,
+      durableQueue: true,
+      recoveredOnBoot: { ...this.recoverySummary },
     };
+  }
+
+  /**
+   * Import any pre-existing `<dataDir>/tenants/<tenant>/jobs/<job>/job.json` files not yet in SQLite
+   * so upgrading from legacy JSON-only storage preserves full job history cleanly.
+   */
+  private migrateLegacyDiskJobs(): void {
+    const tenantsRoot = path.join(this.config.dataDir, "tenants");
+    if (!fs.existsSync(tenantsRoot)) return;
+    try {
+      for (const tenantEntry of fs.readdirSync(tenantsRoot, { withFileTypes: true })) {
+        if (!tenantEntry.isDirectory()) continue;
+        const jobsRoot = path.join(tenantsRoot, tenantEntry.name, "jobs");
+        if (!fs.existsSync(jobsRoot)) continue;
+        for (const jobEntry of fs.readdirSync(jobsRoot, { withFileTypes: true })) {
+          if (!jobEntry.isDirectory()) continue;
+          const existing = this.store.getJob(tenantEntry.name, jobEntry.name);
+          if (existing) continue;
+          const file = path.join(jobsRoot, jobEntry.name, "job.json");
+          if (!fs.existsSync(file)) continue;
+          try {
+            const parsed = JSON.parse(fs.readFileSync(file, "utf8")) as JobRecord;
+            if (parsed?.id && parsed?.tenantId) {
+              this.store.saveJob(parsed);
+            }
+          } catch {
+            // Skip corrupt legacy file
+          }
+        }
+      }
+    } catch {
+      // Non-fatal
+    }
+  }
+
+  /**
+   * Recover interrupted `running` tasks and orphaned `queued`/`running` jobs after a server restart.
+   */
+  private recoverOnStartup(): void {
+    const { summary, requeuedJobs, abandonedJobs } = this.store.recoverInterruptedTasks(3);
+    this.recoverySummary = summary;
+
+    for (const item of requeuedJobs) {
+      const job = this.getJob(item.tenantId, item.jobId);
+      if (!job) continue;
+      if (item.kind === "model") {
+        job.status = "queued";
+        if (Array.isArray(job.stages)) {
+          job.stages = job.stages.map((st) =>
+            st.status === "running" ? { ...st, status: "pending", error: undefined } : st,
+          );
+        }
+        this.emitProgress(
+          job,
+          "recovered",
+          `服务重启后已自动恢复排队并准备从断点续跑（第 ${item.attempts + 1} 次尝试）`,
+          { kind: item.kind, previousAttempts: item.attempts },
+        );
+      } else {
+        job.videoStatus = "queued";
+        this.emitProgress(job, "recovered", "服务重启后已自动恢复视频渲染队列", {
+          kind: item.kind,
+          previousAttempts: item.attempts,
+        });
+      }
+    }
+
+    for (const item of abandonedJobs) {
+      const job = this.getJob(item.tenantId, item.jobId);
+      if (!job) continue;
+      if (item.kind === "model") {
+        job.status = "failed";
+        job.error = `Task exceeded maximum restart recovery attempts (${item.attempts}).`;
+        this.emitProgress(job, "failed", job.error);
+      } else {
+        job.videoStatus = "failed";
+        job.videoError = `Video task exceeded maximum restart recovery attempts (${item.attempts}).`;
+        this.emitProgress(job, "video_failed", job.videoError);
+      }
+    }
+
+    if (this.store.countQueuedTasks() > 0) {
+      setImmediate(() => {
+        if (!this.closed) this.pumpQueue();
+      });
+    }
+  }
+
+  private enqueueDurableTask(kind: TaskKind, tenantId: string, jobId: string): void {
+    if (this.closed) return;
+    this.store.enqueueTask(kind, tenantId, jobId);
+    this.pumpQueue();
   }
 
   getJobDir(tenantId: string, jobId: string): string {
@@ -209,14 +335,23 @@ export class SaasJobManager {
     const dir = this.getJobDir(job.tenantId, job.id);
     fs.mkdirSync(dir, { recursive: true });
     job.updatedAt = new Date().toISOString();
+    if (!this.closed) {
+      this.store.saveJob(job);
+    }
     fs.writeFileSync(this.getJobFilePath(job.tenantId, job.id), `${JSON.stringify(job, null, 2)}\n`, "utf8");
   }
 
   getJob(tenantId: string, jobId: string): JobRecord | null {
+    if (!this.closed) {
+      const fromDb = this.store.getJob(tenantId, jobId);
+      if (fromDb) return fromDb;
+    }
     const file = this.getJobFilePath(tenantId, jobId);
     if (!fs.existsSync(file)) return null;
     try {
-      return JSON.parse(fs.readFileSync(file, "utf8")) as JobRecord;
+      const parsed = JSON.parse(fs.readFileSync(file, "utf8")) as JobRecord;
+      if (!this.closed && parsed?.id) this.store.saveJob(parsed);
+      return parsed;
     } catch {
       return null;
     }
@@ -224,18 +359,10 @@ export class SaasJobManager {
 
   listJobs(tenantId: string, limit = 30): JobRecord[] {
     const safeTenant = tenantId.replace(/[^a-zA-Z0-9_-]/g, "");
-    const jobsRoot = path.join(this.config.dataDir, "tenants", safeTenant, "jobs");
-    if (!fs.existsSync(jobsRoot)) return [];
-
-    const jobs: JobRecord[] = [];
-    for (const entry of fs.readdirSync(jobsRoot, { withFileTypes: true })) {
-      if (!entry.isDirectory()) continue;
-      const job = this.getJob(safeTenant, entry.name);
-      if (job) jobs.push(job);
+    if (!this.closed) {
+      return this.store.listJobs(safeTenant, limit);
     }
-
-    jobs.sort((a, b) => b.createdAt.localeCompare(a.createdAt));
-    return jobs.slice(0, limit);
+    return [];
   }
 
   resolveArtifactPath(tenantId: string, jobId: string, filename: string): string | null {
@@ -387,8 +514,7 @@ export class SaasJobManager {
     };
 
     this.emitProgress(job, "queued", `Job queued (${job.mode} mode)`);
-    this.queue.push({ kind: "model", tenantId: input.tenantId, jobId: id });
-    this.pumpQueue();
+    this.enqueueDurableTask("model", input.tenantId, id);
     return job;
   }
 
@@ -480,8 +606,7 @@ export class SaasJobManager {
       `二次编辑任务已入队：基于 ${parent.name} (v${parentVersion}) 生成 v${nextVersion}`,
       { parentJobId: parent.id, parentVersion, version: nextVersion },
     );
-    this.queue.push({ kind: "model", tenantId: input.tenantId, jobId: id });
-    this.pumpQueue();
+    this.enqueueDurableTask("model", input.tenantId, id);
     return { job };
   }
 
@@ -493,8 +618,7 @@ export class SaasJobManager {
     job.videoStatus = "queued";
     job.videoError = undefined;
     this.emitProgress(job, "video_queued", "1080p Remotion video + cover render queued");
-    this.queue.push({ kind: "video", tenantId, jobId });
-    this.pumpQueue();
+    this.enqueueDurableTask("video", tenantId, jobId);
     return job;
   }
 
@@ -541,13 +665,18 @@ export class SaasJobManager {
       job.hitlPlanConfirmed = true;
       job.checkpoint = null;
       job.status = "queued";
+      if (Array.isArray(job.stages)) {
+        job.stages = markStageResumed(job.stages, "plan", {
+          summary: `Confirmed (${job.hitlArchetypeOverride || "auto"})`,
+          resetDownstream: true,
+        });
+      }
       this.emitProgress(
         job,
         "plan_confirmed",
         `方案已人工确认 (${job.hitlArchetypeOverride || "auto"} · ${job.referenceAsset ? `参考: ${job.referenceAsset.title}` : "纯 AI 原创"})，开始 3D 雕塑...`,
       );
-      this.queue.push({ kind: "model", tenantId, jobId });
-      this.pumpQueue();
+      this.enqueueDurableTask("model", tenantId, jobId);
       return { job };
     }
 
@@ -557,6 +686,16 @@ export class SaasJobManager {
         job.checkpoint = null;
         job.status = "succeeded";
         job.completedAt = new Date().toISOString();
+        if (Array.isArray(job.stages)) {
+          const now = new Date().toISOString();
+          job.stages = job.stages.map((st) =>
+            st.id === "build" || st.id === "publish"
+              ? { ...st, status: "succeeded", completedAt: now, summary: st.summary || "Approved by human QA" }
+              : st.status === "pending"
+                ? { ...st, status: "skipped", completedAt: now, summary: "Skipped after human v1 approval" }
+                : st,
+          );
+        }
         job.artifacts = this.buildArtifactUrls(job.id, this.getJobDir(tenantId, jobId));
         this.emitProgress(job, "succeeded", "人工视觉验收通过，已正式交付最终 3D 模型！");
         void this.notifyWebhook(job, "job.succeeded");
@@ -571,9 +710,14 @@ export class SaasJobManager {
         job.hitlVisualFeedback = fb;
         job.checkpoint = null;
         job.status = "queued";
+        if (Array.isArray(job.stages)) {
+          // Keep `plan` and `reference` succeeded; reset authoring & downstream stages for surgical refinement!
+          job.stages = markStageResumed(job.stages, "reference", {
+            resetStageIds: ["author", "build", "critique", "refine", "rig", "publish"],
+          });
+        }
         this.emitProgress(job, "visual_feedback_received", `已接收人工纠偏意见：「${fb.slice(0, 60)}」，开始定向精修...`);
-        this.queue.push({ kind: "model", tenantId, jobId });
-        this.pumpQueue();
+        this.enqueueDurableTask("model", tenantId, jobId);
         return { job };
       }
 
@@ -694,8 +838,9 @@ export class SaasJobManager {
   }
 
   private pumpQueue(): void {
-    while (this.activeCount < this.config.maxConcurrentJobs && this.queue.length > 0) {
-      const next = this.queue.shift();
+    if (this.closed) return;
+    while (this.activeCount < this.config.maxConcurrentJobs) {
+      const next = this.store.claimNextTask();
       if (!next) break;
       this.activeCount++;
       this.executeTask(next)
@@ -703,8 +848,13 @@ export class SaasJobManager {
           console.error("[JobManager] Unhandled worker error:", err);
         })
         .finally(() => {
+          if (!this.closed) {
+            this.store.completeTask(next.kind, next.tenantId, next.jobId);
+          }
           this.activeCount--;
-          this.pumpQueue();
+          if (!this.closed) {
+            this.pumpQueue();
+          }
         });
     }
   }
@@ -735,7 +885,7 @@ export class SaasJobManager {
     }
   }
 
-  private async executeTask(task: QueuedTask): Promise<void> {
+  private async executeTask(task: PersistentQueuedTask): Promise<void> {
     const job = this.getJob(task.tenantId, task.jobId);
     if (!job) return;
     const jobDir = this.getJobDir(task.tenantId, task.jobId);
@@ -782,50 +932,6 @@ export class SaasJobManager {
 
     try {
       if (job.mode === "prompt" || job.mode === "edit") {
-        // ---- HITL GATE 1: Pre-Sculpt Plan & CC Reference Confirmation (non-blocking!) ----
-        if (job.interactive && job.mode === "prompt" && !job.hitlPlanConfirmed) {
-          const promptText = job.prompt || "Build a cute stylized 3D plush companion in A-Pose";
-          const route = routeArchetypeFromPrompt(promptText, process.cwd(), job.hitlArchetypeOverride);
-          let candidates: CcReferenceAsset[] = job.referenceAsset ? [job.referenceAsset] : [];
-          if (!job.referenceAsset && job.autoSearchReference) {
-            try {
-              this.emitProgress(
-                job,
-                "reference_search",
-                `正在通过 ${this.config.imageLlm.model} 生成四视图候选参考图...`,
-              );
-              const genRes = await generateTurnaroundReference(promptText, this.config, {
-                archetype: route.archetype,
-              });
-              candidates = genRes.assets;
-            } catch {
-              candidates = [];
-            }
-          }
-
-          job.status = "waiting_for_input";
-          job.checkpoint = {
-            kind: "plan_confirm",
-            title: "方案与参考确认 (HITL 1/2)",
-            message: `系统推断体态为 ${route.archetype.toUpperCase()}，请确认体态原型与参考模型后开始 3D 雕塑`,
-            createdAt: new Date().toISOString(),
-            plan: {
-              archetype: route.archetype,
-              templateLabel: route.templateLabel,
-              checklist: route.adaptationChecklist.slice(0, 3),
-              prompt: promptText,
-              candidates,
-              selectedReferenceId: job.referenceAsset?.id ?? null,
-              remixMode: job.remixMode || "rebuild",
-            },
-          };
-          this.emitProgress(job, "waiting_for_input", job.checkpoint.message, {
-            checkpoint: job.checkpoint,
-          });
-          // Return immediately so `finally { activeCount--; pumpQueue(); }` releases worker lock!
-          return;
-        }
-
         const baseTemplate =
           job.mode === "prompt" && job.templateId
             ? this.readTemplateSource(job.templateId) ?? undefined
@@ -836,7 +942,9 @@ export class SaasJobManager {
             : null;
 
         // Determine if this execution is resuming from HITL Visual QA feedback (surgical edit on v1 source!)
-        const isVisualFeedbackResume = Boolean(job.hitlVisualFeedback && fs.existsSync(path.join(jobDir, "source.sculta")));
+        const isVisualFeedbackResume = Boolean(
+          job.hitlVisualFeedback && fs.existsSync(path.join(jobDir, "source.sculta")),
+        );
 
         const editContext = isVisualFeedbackResume
           ? {
@@ -868,6 +976,9 @@ export class SaasJobManager {
               }
             : undefined;
 
+        const shouldPauseForPlan = Boolean(
+          job.interactive && job.mode === "prompt" && !job.hitlPlanConfirmed,
+        );
         const shouldPauseForVisualQa = Boolean(
           job.interactive && !job.hitlVisualApproved && !job.hitlVisualFeedback,
         );
@@ -884,6 +995,7 @@ export class SaasJobManager {
           baseScultaSource: baseTemplate,
           editContext,
           archetypeOverride: job.hitlArchetypeOverride,
+          pauseForPlanConfirm: shouldPauseForPlan,
           pauseForHumanVisualQa: shouldPauseForVisualQa,
           referenceAsset: job.mode === "edit" || isVisualFeedbackResume ? undefined : job.referenceAsset,
           autoSearchReference:
@@ -891,12 +1003,18 @@ export class SaasJobManager {
               ? false
               : job.autoSearchReference,
           remixMode: job.remixMode,
+          existingStages: job.stages,
           config: this.config,
+          onStagesUpdate: (stages) => {
+            job.stages = stages;
+            this.saveJob(job);
+          },
           onProgress: (stage, message, data) => this.emitProgress(job, stage, message, data),
           onStream: (kind, content, parts, fullCode) => this.emitStream(job, kind, content, parts, fullCode),
         });
 
         job.elapsedMs = (job.elapsedMs || 0) + (Date.now() - startedAt);
+        job.stages = result.stages;
         job.artifacts = this.buildArtifactUrls(job.id, jobDir);
         if (result.referenceUsed) {
           job.referenceAsset = result.referenceUsed.asset;
@@ -912,32 +1030,18 @@ export class SaasJobManager {
               score: result.compileResult.rigQa.score,
               unboundCount: result.compileResult.rigQa.unboundParts.length,
             },
+            visualCritique: result.visualCritique,
           };
         }
 
-        // ---- HITL GATE 2: v1 Human Visual QA Pause (non-blocking!) ----
-        if (result.waitingForVisualQa && result.compileResult?.ok) {
-          const artifactBase = `/api/v1/jobs/${job.id}/artifacts`;
+        // ---- Generic Stage HITL Checkpoint Pause (non-blocking worker release!) ----
+        if (result.waitingForCheckpoint && result.checkpoint) {
           job.status = "waiting_for_input";
-          job.checkpoint = {
-            kind: "visual_qa",
-            title: "初版 v1 人工视觉验收 (HITL 2/2)",
-            message: `初版水密通过 (${result.compileResult.watertight.checkedParts} 部件 · ${result.compileResult.jointCount} 关节)，请在 3D 视口检查并决定「直接交付」或「注入纠偏意见」`,
-            createdAt: new Date().toISOString(),
-            visualQa: {
-              iteration: 1,
-              previewUrl: `${artifactBase}/preview.png?v=hitl1`,
-              modelUrl: `${artifactBase}/model.glb?v=hitl1`,
-              rigUrl: job.artifacts["rig.json"] ? `${artifactBase}/rig.json?v=hitl1` : undefined,
-              checkedParts: result.compileResult.watertight.checkedParts,
-              jointCount: result.compileResult.jointCount,
-              warnings: result.compileResult.quality.warnings,
-            },
-          };
-          this.emitProgress(job, "waiting_for_input", job.checkpoint.message, {
-            checkpoint: job.checkpoint,
+          job.checkpoint = result.checkpoint;
+          this.emitProgress(job, "waiting_for_input", result.checkpoint.message, {
+            checkpoint: result.checkpoint,
+            pausedStageId: result.pausedStageId,
           });
-          // Release worker lock while human inspects the 3D model!
           return;
         }
 
@@ -954,35 +1058,90 @@ export class SaasJobManager {
           this.emitProgress(job, "failed", job.error);
         }
       } else {
-        // Direct `.sculta` or template compilation via external sculta-3d CLI subprocess
+        // Direct `.sculta` or template compilation executed through the unified Stage Pipeline
         const sourcePath = path.join(jobDir, "source.sculta");
         if (!fs.existsSync(sourcePath)) {
           throw new Error("Missing .sculta source code or invalid templateId");
         }
         const source = fs.readFileSync(sourcePath, "utf8");
-        this.emitProgress(job, "compiling", "Compiling Sculta-Pipe geometry & checking watertightness...");
-        const compile = await compileScultaInJobDir({
-          jobDir,
-          jobName: job.name,
-          scultaSource: source,
-          scultaBin: this.config.scultaBin,
-          timeoutMs: this.config.jobTimeoutMs,
+        const directCtx: { compile: ScultaCompileResult | null } = { compile: null };
+        const directStages: Array<PipelineStageDefinition<typeof directCtx>> = [
+          {
+            id: "build",
+            label: "水密编译与四视图出图",
+            run: async (c) => {
+              this.emitProgress(job, "compiling", "Compiling Sculta-Pipe geometry & checking watertightness...");
+              c.compile = await compileScultaInJobDir({
+                jobDir,
+                jobName: job.name,
+                scultaSource: source,
+                scultaBin: this.config.scultaBin,
+                timeoutMs: this.config.jobTimeoutMs,
+              });
+              if (!c.compile.ok) {
+                throw new Error(c.compile.stderr || c.compile.stdout || `Sculta exited with code ${c.compile.exitCode}`);
+              }
+              return {
+                summary: `Compiled ${c.compile.watertight.checkedParts} watertight parts in ${c.compile.elapsedMs}ms`,
+                output: {
+                  checkedParts: c.compile.watertight.checkedParts,
+                  jointCount: c.compile.jointCount,
+                  elapsedMs: c.compile.elapsedMs,
+                },
+              };
+            },
+          },
+          {
+            id: "rig",
+            label: "动作绑骨校验 (Rig QA)",
+            run: async (c) => {
+              const rigQa = c.compile?.rigQa;
+              return {
+                summary: rigQa ? `Rig QA ${rigQa.score}/100 (${rigQa.ok ? "PASS" : "WARN"})` : "No rig data",
+                output: rigQa
+                  ? { ok: rigQa.ok, score: rigQa.score, unboundCount: rigQa.unboundParts.length }
+                  : undefined,
+              };
+            },
+          },
+          {
+            id: "publish",
+            label: "资产发布",
+            run: async () => {
+              job.artifacts = this.buildArtifactUrls(job.id, jobDir);
+              return { summary: "Published GLB, preview.png, blueprint.svg & rig.json" };
+            },
+          },
+        ];
+
+        const pipeRes = await runStagePipeline({
+          stages: directStages,
+          existingStages: job.stages,
+          ctx: directCtx,
+          onPersist: (stages) => {
+            job.stages = stages;
+            this.saveJob(job);
+          },
         });
 
-        job.elapsedMs = Date.now() - startedAt;
+        const compile = directCtx.compile;
+        job.elapsedMs = (job.elapsedMs || 0) + (Date.now() - startedAt);
+        job.stages = pipeRes.stages;
         job.artifacts = this.buildArtifactUrls(job.id, jobDir);
-        job.telemetry = {
-          watertight: compile.ok,
-          checkedParts: compile.watertight.checkedParts,
-          jointCount: compile.jointCount,
-          rigQa: {
-            ok: compile.rigQa.ok,
-            score: compile.rigQa.score,
-            unboundCount: compile.rigQa.unboundParts.length,
-          },
-        };
+        if (compile) {
+          job.telemetry = {
+            watertight: compile.ok,
+            checkedParts: compile.watertight.checkedParts,
+            jointCount: compile.jointCount,
+            rigQa: {
+              ok: compile.rigQa.ok,
+              score: compile.rigQa.score,
+              unboundCount: compile.rigQa.unboundParts.length,
+            },
+          };
+        }
 
-        if (compile.ok) {
+        if (pipeRes.status === "completed" && compile?.ok) {
           job.status = "succeeded";
           job.completedAt = new Date().toISOString();
           job.summary = `Compiled ${compile.watertight.checkedParts} watertight parts and ${compile.jointCount} joints in ${compile.elapsedMs}ms.`;
@@ -993,7 +1152,8 @@ export class SaasJobManager {
           });
         } else {
           job.status = "failed";
-          job.error = compile.stderr || compile.stdout || `Sculta exited with code ${compile.exitCode}`;
+          job.error =
+            pipeRes.error || compile?.stderr || compile?.stdout || `Sculta exited with code ${compile?.exitCode ?? 1}`;
           this.emitProgress(job, "failed", job.error);
         }
       }

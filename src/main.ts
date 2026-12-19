@@ -1951,11 +1951,18 @@ async function initStudio() {
         }),
       });
       const routeData = (await chatRes.json()) as {
-        action?: "reply" | "generate" | "edit" | "search_refs";
+        action?: "reply" | "generate" | "edit" | "search_refs" | "tool_executed";
         reply?: string;
         refinedPrompt?: string;
         suggestedName?: string;
         references?: CcReferenceDto[];
+        toolResults?: Array<{
+          tool: string;
+          args: Record<string, unknown>;
+          ok: boolean;
+          summary: string;
+          data?: Record<string, unknown>;
+        }>;
         suggestedPrompts?: Array<{ label: string; prompt: string }>;
         error?: string;
       };
@@ -1967,9 +1974,46 @@ async function initStudio() {
       chatHistory.push({ role: "user", text: rawText });
       if (routeData.reply) {
         turn.setReply(routeData.reply);
-        if (routeData.action === "reply" || routeData.action === "search_refs") {
+        if (
+          routeData.action === "reply" ||
+          routeData.action === "search_refs" ||
+          routeData.action === "tool_executed"
+        ) {
           chatHistory.push({ role: "assistant", text: routeData.reply });
         }
+      }
+
+      if (routeData.action === "tool_executed") {
+        if (routeData.toolResults?.length) {
+          turn.ensureRunCard("工具执行完成", "log");
+          turn.setRunDot("done");
+          for (const tr of routeData.toolResults) {
+            turn.upsertToolPill(`orch:${tr.tool}`, `${tr.tool}: ${tr.summary}`, "done");
+            if (
+              tr.tool === "rebind_part" &&
+              tr.ok &&
+              activeLoadedJob &&
+              activeLoadedJob.artifacts["model.glb"] &&
+              typeof tr.data?.rigUrl === "string"
+            ) {
+              void loadAsset(
+                withApiKeyQuery(activeLoadedJob.artifacts["model.glb"]),
+                withApiKeyQuery(tr.data.rigUrl),
+                { animateBuildUp: false },
+              );
+            } else if (tr.tool === "render_video" && tr.ok && activeLoadedJob) {
+              watchJobEvents(activeLoadedJob.id, activeLoadedJob.name, "prompt", turn);
+              void refreshJobs();
+            }
+          }
+        }
+        if (routeData.suggestedPrompts?.length) {
+          turn.renderSuggestions(routeData.suggestedPrompts, (p) => {
+            void sendConversationalMessage(p);
+          });
+        }
+        scrollChatToBottom();
+        return;
       }
 
       if (routeData.action === "reply") {

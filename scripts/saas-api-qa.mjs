@@ -35,6 +35,11 @@ import {
 import { inspectGlbBounds, mergeBaseAndAddonsGlb } from "../dist-server/services/glbKitbasher.js";
 import { runRigQaValidation } from "../dist-server/services/rigQaValidator.js";
 import { parseRigMetadata } from "../dist-server/services/scultaCompiler.js";
+import { SqliteJobStore } from "../dist-server/services/jobStore.js";
+import { SaasJobManager } from "../dist-server/services/jobManager.js";
+import { markStageResumed, runStagePipeline } from "../dist-server/services/modelingPipeline.js";
+import { buildDeterministicCritique, parseVisualCritiqueJson } from "../dist-server/services/visualCritic.js";
+import { ORCHESTRATOR_TOOLS } from "../dist-server/services/agentChatService.js";
 
 async function waitForJobDone(baseUrl, jobId, apiKey, timeoutMs = 30000) {
   const deadline = Date.now() + timeoutMs;
@@ -648,6 +653,223 @@ async function main() {
     assert.ok(forkData.job.artifacts["source.sculta"], "Forked edit job must copy parent source.sculta");
     assert.ok(forkData.job.artifacts["parent_preview.png"], "Forked edit job must copy parent preview.png");
 
+    // 13. P0-1 Verify SQLite Durable Queue & Crash Restart Recovery
+    assert.equal(health.queue.durableQueue, true, "Health endpoint must advertise durableQueue=true");
+    assert.ok(
+      Array.isArray(completed.stages) &&
+        completed.stages.map((s) => s.id).join(",") === "build,rig,publish" &&
+        completed.stages.every((s) => s.status === "succeeded"),
+      "Compiled job must persist completed Stage pipeline records",
+    );
+
+    const recoveryTmpDir = fs.mkdtempSync(path.join(os.tmpdir(), "nuwa-recovery-qa-"));
+    try {
+      const store1 = new SqliteJobStore(recoveryTmpDir);
+      const nowIso = new Date().toISOString();
+      const recJobId = "job_crash_recover_1";
+      const recJobDir = path.join(recoveryTmpDir, "tenants", "tenant_rec", "jobs", recJobId);
+      fs.mkdirSync(recJobDir, { recursive: true });
+      fs.copyFileSync(
+        path.resolve(process.cwd(), "sculta/plush-doll.sculta"),
+        path.join(recJobDir, "source.sculta"),
+      );
+      // Simulate an exhausted job that crashed 3 times already -> should be marked failed on boot
+      const badJobId = "job_crash_exhausted";
+      store1.saveJob({
+        id: badJobId,
+        tenantId: "tenant_rec",
+        name: "exhausted-job",
+        mode: "sculta",
+        status: "running",
+        videoStatus: "idle",
+        preset: "plush",
+        createdAt: nowIso,
+        updatedAt: nowIso,
+        artifacts: {},
+        events: [],
+      });
+      store1.enqueueTask("model", "tenant_rec", badJobId);
+      // Claim 3 times across simulated crashes (attempts=1 -> 2 -> 3, left running)
+      assert.equal(store1.claimNextTask()?.jobId, badJobId);
+      store1.recoverInterruptedTasks(3);
+      assert.equal(store1.claimNextTask()?.jobId, badJobId);
+      store1.recoverInterruptedTasks(3);
+      assert.equal(store1.claimNextTask()?.jobId, badJobId);
+
+      // Now enqueue a single-crash recoverable job (attempts=1, left running)
+      store1.saveJob({
+        id: recJobId,
+        tenantId: "tenant_rec",
+        name: "recovered-bear",
+        mode: "sculta",
+        status: "running",
+        videoStatus: "idle",
+        preset: "plush",
+        createdAt: nowIso,
+        updatedAt: nowIso,
+        artifacts: {},
+        events: [],
+        stages: [{ id: "build", label: "Build", status: "running", attempt: 1 }],
+      });
+      store1.enqueueTask("model", "tenant_rec", recJobId);
+      assert.equal(store1.claimNextTask()?.jobId, recJobId);
+      store1.close();
+
+      // Re-open with a fresh SaasJobManager -> must auto-recover recJobId and fail badJobId!
+      const recCfg = loadConfig(process.cwd(), { skipDotEnv: true });
+      recCfg.dataDir = recoveryTmpDir;
+      recCfg.maxConcurrentJobs = 1;
+      const recManager = new SaasJobManager(recCfg);
+      try {
+        const recSummary = recManager.getRecoverySummary();
+        assert.equal(recSummary.failedExceededAttempts, 1, "Exhausted task must be abandoned on boot");
+        const badJob = recManager.getJob("tenant_rec", badJobId);
+        assert.equal(badJob?.status, "failed");
+
+        // Wait for the recovered job to compile and succeed automatically
+        const deadline = Date.now() + 20000;
+        let recoveredJob = recManager.getJob("tenant_rec", recJobId);
+        while (Date.now() < deadline && recoveredJob?.status !== "succeeded" && recoveredJob?.status !== "failed") {
+          await new Promise((r) => setTimeout(r, 150));
+          recoveredJob = recManager.getJob("tenant_rec", recJobId);
+        }
+        assert.equal(recoveredJob?.status, "succeeded", "Interrupted job must recover and finish after restart");
+        assert.ok(
+          recoveredJob?.events.some((e) => e.stage === "recovered"),
+          "Recovered job must record a `recovered` progress event",
+        );
+      } finally {
+        recManager.close();
+      }
+    } finally {
+      fs.rmSync(recoveryTmpDir, { recursive: true, force: true });
+    }
+
+    // 14. P0-2 Verify Resumable Stage Pipeline (pause at HITL checkpoint -> resume skips completed stages)
+    let planRuns = 0;
+    let buildRuns = 0;
+    const mockPipeStages = [
+      {
+        id: "plan",
+        label: "Plan",
+        run: async () => {
+          planRuns++;
+          return { summary: "Planned" };
+        },
+        hitlCheckpoint: (c) => (c.pausePlan ? { kind: "plan_confirm" } : null),
+      },
+      {
+        id: "build",
+        label: "Build",
+        run: async () => {
+          buildRuns++;
+          return { summary: "Built" };
+        },
+      },
+    ];
+    let savedPipeStages = [];
+    const pausedRun = await runStagePipeline({
+      stages: mockPipeStages,
+      ctx: { pausePlan: true },
+      onPersist: (st) => {
+        savedPipeStages = st;
+      },
+    });
+    assert.equal(pausedRun.status, "paused");
+    assert.equal(pausedRun.pausedStageId, "plan");
+    assert.equal(planRuns, 1);
+    assert.equal(buildRuns, 0);
+
+    const resumedStages = markStageResumed(savedPipeStages, "plan", { resetDownstream: true });
+    const completedRun = await runStagePipeline({
+      stages: mockPipeStages,
+      existingStages: resumedStages,
+      ctx: { pausePlan: false },
+      onPersist: (st) => {
+        savedPipeStages = st;
+      },
+    });
+    assert.equal(completedRun.status, "completed");
+    assert.equal(planRuns, 1, "Resumed pipeline must NOT re-execute already succeeded `plan` stage");
+    assert.equal(buildRuns, 1, "Resumed pipeline must execute remaining `build` stage");
+
+    // 15. P0-3 Verify Independent VLM Visual Critic Rubric Parser & Anti-Hallucination Hard Gate
+    const cleanDet = buildDeterministicCritique(
+      {
+        ok: true,
+        exitCode: 0,
+        elapsedMs: 120,
+        stdout: "",
+        stderr: "",
+        jointCount: 15,
+        watertight: { checkedParts: 16, allWatertight: true, parts: [] },
+        quality: {
+          checkedParts: 16,
+          distinctMaterials: 5,
+          bounds: { minX: -0.3, maxX: 0.3, minY: -0.2, maxY: 0.2, minZ: 0, maxZ: 1.2 },
+          warnings: [],
+          severeWarnings: [],
+        },
+        rigQa: { ok: true, score: 100, archetype: "biped", boundParts: 16, totalParts: 16, unboundParts: [], autoFixHints: [], checks: [] },
+        files: { sourceSculta: "", modelGlb: "", previewPng: "", blueprintSvg: "", rigJson: "" },
+      },
+      75,
+    );
+    const vlmPass = parseVisualCritiqueJson(
+      '```json\n{"silhouette":88,"proportion":85,"partSeparation":90,"grounding":95,"palette":86,"pass":true,"summary":"Clean sculpted silhouette.","issues":[]}\n```',
+      cleanDet,
+      75,
+      "gpt-6-luna",
+      420,
+    );
+    assert.equal(vlmPass.mode, "vlm");
+    assert.equal(vlmPass.pass, true);
+    assert.ok(vlmPass.scores.overall >= 85);
+
+    const vlmFail = parseVisualCritiqueJson(
+      '{"silhouette":42,"proportion":60,"partSeparation":70,"grounding":85,"palette":75,"pass":true,"summary":"Arms float.","issues":["Connect arms to torso"]}',
+      cleanDet,
+      75,
+      "gpt-6-luna",
+      310,
+    );
+    assert.equal(vlmFail.pass, false, "Critical silhouette < 50 must force pass=false even if VLM claimed pass=true");
+    assert.ok(vlmFail.issues.includes("Connect arms to torso"));
+
+    const brokenDet = buildDeterministicCritique(null, 75);
+    const hallucinatedPass = parseVisualCritiqueJson(
+      '{"silhouette":99,"proportion":99,"partSeparation":99,"grounding":99,"palette":99,"pass":true,"summary":"Great","issues":[]}',
+      brokenDet,
+      75,
+    );
+    assert.equal(hallucinatedPass.pass, false, "Hard deterministic failure must override hallucinated VLM pass");
+
+    // 16. P0-4 Verify Tool-Calling Conversational Orchestrator tools & live `rebind_part` execution
+    const toolNames = ORCHESTRATOR_TOOLS.map((t) => t.name);
+    for (const expectedTool of [
+      "create_model",
+      "edit_model",
+      "generate_turnaround",
+      "rebind_part",
+      "render_video",
+      "inspect_job",
+    ]) {
+      assert.ok(toolNames.includes(expectedTool), `Orchestrator must expose tool ${expectedTool}`);
+    }
+    const chatRebindRes = await fetch(`${baseUrl}/api/v1/agent/chat`, {
+      method: "POST",
+      headers: { "Content-Type": "application/json", "X-API-Key": "sk_test_tenant_a" },
+      body: JSON.stringify({
+        message: "把 beret_hat 绑定到 chest 关节",
+        activeJobId: jobId,
+      }),
+    });
+    assert.equal(chatRebindRes.status, 200);
+    const chatRebindData = await chatRebindRes.json();
+    assert.equal(chatRebindData.action, "tool_executed");
+    assert.equal(chatRebindData.toolResults?.[0]?.tool, "rebind_part");
+    assert.equal(chatRebindData.toolResults?.[0]?.ok, true);
+
     console.log(
       JSON.stringify(
         {
@@ -677,6 +899,10 @@ async function main() {
             "rig_qa_validator_gate_and_rig_json_ok",
             "agent_chat_conversational_routing_ok",
             "image_llm_turnaround_generate_and_url_paste_ok",
+            "sqlite_durable_queue_and_restart_recovery_ok",
+            "stage_pipeline_checkpoint_and_resume_ok",
+            "independent_visual_critic_rubric_ok",
+            "tool_calling_orchestrator_ok",
           ],
         },
         null,
