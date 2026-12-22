@@ -1,6 +1,6 @@
 import * as THREE from "three";
 
-export type ModelArchetype = "biped" | "quadruped" | "avian" | "aquatic";
+export type ModelArchetype = "biped" | "quadruped" | "avian" | "aquatic" | "prop" | "mecha";
 
 export type JointName =
   | "hips"
@@ -843,6 +843,73 @@ export function buildAutoRig(
     }
   };
 
+  const applyPropAction = (action: ActionName, timeSec: number) => {
+    if (action === "idle") {
+      // Smooth studio turntable showcase rotation + subtle floating shimmer on upper body
+      joints.hips.rotation.y = timeSec * 0.55;
+      joints.chest.position.y = restPositions.chest.y + Math.sin(timeSec * 2.0) * 0.004;
+    } else if (action === "wave") {
+      // Showcase 360 display spin with gentle inspection tilt
+      joints.hips.rotation.y = timeSec * 1.15;
+      joints.chest.rotation.z = Math.sin(timeSec * 2.4) * 0.08;
+    } else if (action === "jump") {
+      // Levitate & inspect hover bounce
+      const cycle = (timeSec * 1.1) % 1;
+      const arc = Math.sin(cycle * Math.PI);
+      joints.hips.position.y = restPositions.hips.y + Math.pow(Math.max(0, arc), 1.2) * 0.14;
+      joints.hips.rotation.y = timeSec * 0.85;
+    } else if (action === "bow") {
+      // Gentle forward presentation tilt toward camera
+      const t = 0.5 - 0.5 * Math.cos(timeSec * 2.0);
+      joints.chest.rotation.x = 0.24 * t;
+      joints.hips.rotation.y = Math.sin(timeSec * 1.1) * 0.28;
+    }
+  };
+
+  const applyMechaAction = (action: ActionName, timeSec: number) => {
+    // Crisp servo-driven articulated mecha choreography (reuses 15-joint hierarchy with mechanical poise)
+    if (action === "idle") {
+      const pulse = Math.sin(timeSec * 2.0);
+      joints.hips.position.y = restPositions.hips.y + pulse * 0.006;
+      joints.chest.rotation.x = pulse * 0.025;
+      joints.head.rotation.y = Math.sin(timeSec * 0.9) * 0.18;
+      joints.left_shoulder.rotation.z = 0.06;
+      joints.right_shoulder.rotation.z = -0.06;
+      joints.left_elbow.rotation.x = -0.22;
+      joints.right_elbow.rotation.x = -0.22;
+    } else if (action === "wave") {
+      // Crisp mecha salute + arm sweep
+      const servo = Math.sin(timeSec * 6.0);
+      joints.chest.rotation.y = -0.10;
+      joints.head.rotation.y = 0.10;
+      joints.right_shoulder.rotation.z = 1.42;
+      joints.right_shoulder.rotation.x = -0.18;
+      joints.right_elbow.rotation.z = 0.52 + servo * 0.30;
+      joints.right_wrist.rotation.z = servo * 0.18;
+      joints.left_shoulder.rotation.z = 0.16;
+      joints.left_elbow.rotation.x = -0.26;
+    } else if (action === "jump") {
+      // Thruster boost hover launch
+      const cycle = (timeSec * 1.25) % 1;
+      const arc = Math.sin(cycle * Math.PI);
+      joints.hips.position.y = restPositions.hips.y + Math.pow(Math.max(0, arc), 1.15) * 0.32;
+      joints.chest.rotation.x = 0.10 * arc;
+      joints.left_shoulder.rotation.z = -0.65 * arc - 0.12;
+      joints.right_shoulder.rotation.z = 0.65 * arc + 0.12;
+      joints.left_hip.rotation.x = -0.28 * arc;
+      joints.right_hip.rotation.x = -0.28 * arc;
+      joints.left_knee.rotation.x = 0.48 * arc;
+      joints.right_knee.rotation.x = 0.48 * arc;
+    } else if (action === "bow") {
+      // Formal armored salute bow
+      const t = 0.5 - 0.5 * Math.cos(timeSec * 2.0);
+      joints.chest.rotation.x = 0.36 * t;
+      joints.head.rotation.x = 0.22 * t;
+      joints.left_shoulder.rotation.z = 0.18 * t;
+      joints.right_shoulder.rotation.z = -0.18 * t;
+    }
+  };
+
   const applyAction = (action: ActionName, timeSec: number) => {
     resetPose();
     if (action === "apose") {
@@ -855,6 +922,10 @@ export function buildAutoRig(
       applyAvianAction(action, timeSec);
     } else if (archetype === "aquatic") {
       applyAquaticAction(action, timeSec);
+    } else if (archetype === "prop") {
+      applyPropAction(action, timeSec);
+    } else if (archetype === "mecha") {
+      applyMechaAction(action, timeSec);
     } else {
       applyBipedAction(action, timeSec);
     }

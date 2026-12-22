@@ -26,6 +26,14 @@ export interface LlmConfig {
   thinkingLevel: LlmThinkingLevel | undefined;
 }
 
+export type LlmRole = "orchestrator" | "author" | "critic";
+
+export interface LlmRoleConfigs {
+  orchestrator: LlmConfig;
+  author: LlmConfig;
+  critic: LlmConfig;
+}
+
 export interface ImageLlmConfig {
   model: string;
   baseUrl: string | undefined;
@@ -47,12 +55,15 @@ export interface SaasConfig {
   authRequired: boolean;
   rateLimitRpm: number;
   maxConcurrentJobs: number;
+  maxConcurrentVideoJobs: number;
   jobTimeoutMs: number;
   maxRefinementRounds: number;
   visualCriticThreshold: number;
+  enableHeadlessWebglQa: boolean;
   maxRequestBodyBytes: number;
   enablePiAgent: boolean;
   llm: LlmConfig;
+  llmRoles: LlmRoleConfigs;
   scultaBin: string;
   browserExecutable: string | undefined;
   polyPizzaApiKey: string | undefined;
@@ -163,6 +174,57 @@ export function loadConfig(cwd = process.cwd(), options?: { skipDotEnv?: boolean
         ? false
         : Boolean(parsedThinkingLevel && parsedThinkingLevel !== "off");
 
+  const baseLlm: LlmConfig = {
+    provider: rawProvider,
+    apiProtocol: parseApiProtocol(process.env.LLM_API_PROTOCOL),
+    baseUrl: rawBaseUrl,
+    apiKey: rawApiKey,
+    model: rawModel,
+    contextWindow: Math.max(4096, Number(process.env.LLM_CONTEXT_WINDOW || 128000)),
+    maxTokens: Math.max(512, Number(process.env.LLM_MAX_TOKENS || 32768)),
+    reasoning: resolvedReasoning,
+    thinkingLevel: parsedThinkingLevel,
+  };
+
+  const resolveRoleLlm = (prefix: "ORCHESTRATOR_LLM" | "AUTHOR_LLM" | "CRITIC_LLM"): LlmConfig => {
+    const roleProvider = (process.env[`${prefix}_PROVIDER`] || "").trim() || baseLlm.provider;
+    const roleProtocolRaw = process.env[`${prefix}_API_PROTOCOL`];
+    const roleProtocol = roleProtocolRaw ? parseApiProtocol(roleProtocolRaw) : baseLlm.apiProtocol;
+    const roleBaseUrl =
+      (process.env[`${prefix}_BASE_URL`] || "").trim().replace(/\/+$/, "") || baseLlm.baseUrl;
+    const roleApiKey = (process.env[`${prefix}_API_KEY`] || "").trim() || baseLlm.apiKey;
+    const roleModel = (process.env[`${prefix}_MODEL`] || "").trim() || baseLlm.model;
+    const roleThinkingRaw = process.env[`${prefix}_THINKING_LEVEL`];
+    const roleThinking = roleThinkingRaw ? parseThinkingLevel(roleThinkingRaw) : baseLlm.thinkingLevel;
+    const roleReasoningRaw = process.env[`${prefix}_REASONING`];
+    const roleReasoning =
+      roleReasoningRaw === "true"
+        ? true
+        : roleReasoningRaw === "false"
+          ? false
+          : roleThinkingRaw
+            ? Boolean(roleThinking && roleThinking !== "off")
+            : baseLlm.reasoning;
+    const roleContextWindow = process.env[`${prefix}_CONTEXT_WINDOW`]
+      ? Math.max(4096, Number(process.env[`${prefix}_CONTEXT_WINDOW`]))
+      : baseLlm.contextWindow;
+    const roleMaxTokens = process.env[`${prefix}_MAX_TOKENS`]
+      ? Math.max(512, Number(process.env[`${prefix}_MAX_TOKENS`]))
+      : baseLlm.maxTokens;
+
+    return {
+      provider: roleProvider,
+      apiProtocol: roleProtocol,
+      baseUrl: roleBaseUrl,
+      apiKey: roleApiKey,
+      model: roleModel,
+      contextWindow: roleContextWindow,
+      maxTokens: roleMaxTokens,
+      reasoning: roleReasoning,
+      thinkingLevel: roleThinking,
+    };
+  };
+
   return {
     port,
     host,
@@ -176,24 +238,21 @@ export function loadConfig(cwd = process.cwd(), options?: { skipDotEnv?: boolean
     authRequired: apiKeys.length > 0,
     rateLimitRpm: Math.max(1, Number(process.env.RATE_LIMIT_RPM || 30)),
     maxConcurrentJobs: Math.max(1, Number(process.env.MAX_CONCURRENT_JOBS || 2)),
+    maxConcurrentVideoJobs: Math.max(1, Number(process.env.MAX_CONCURRENT_VIDEO_JOBS || 1)),
     jobTimeoutMs: Math.max(10000, Number(process.env.JOB_TIMEOUT_MS || 300000)),
     maxRefinementRounds: Math.min(5, Math.max(0, Number(process.env.MAX_REFINEMENT_ROUNDS ?? 2) || 2)),
     visualCriticThreshold: Math.min(
       95,
       Math.max(40, Number(process.env.VISUAL_CRITIC_THRESHOLD ?? 75) || 75),
     ),
-    maxRequestBodyBytes: Math.max(32 * 1024, Number(process.env.MAX_BODY_BYTES || 512 * 1024)),
+    enableHeadlessWebglQa: process.env.ENABLE_HEADLESS_WEBGL_QA === "true",
+    maxRequestBodyBytes: Math.max(32 * 1024, Number(process.env.MAX_BODY_BYTES || 2 * 1024 * 1024)),
     enablePiAgent: process.env.ENABLE_PI_AGENT !== "false",
-    llm: {
-      provider: rawProvider,
-      apiProtocol: parseApiProtocol(process.env.LLM_API_PROTOCOL),
-      baseUrl: rawBaseUrl,
-      apiKey: rawApiKey,
-      model: rawModel,
-      contextWindow: Math.max(4096, Number(process.env.LLM_CONTEXT_WINDOW || 128000)),
-      maxTokens: Math.max(512, Number(process.env.LLM_MAX_TOKENS || 32768)),
-      reasoning: resolvedReasoning,
-      thinkingLevel: parsedThinkingLevel,
+    llm: baseLlm,
+    llmRoles: {
+      orchestrator: resolveRoleLlm("ORCHESTRATOR_LLM"),
+      author: resolveRoleLlm("AUTHOR_LLM"),
+      critic: resolveRoleLlm("CRITIC_LLM"),
     },
     scultaBin: process.env.SCULTA_BIN || "sculta-3d",
     browserExecutable: process.env.REMOTION_BROWSER_EXECUTABLE || process.env.CHROME_PATH || undefined,

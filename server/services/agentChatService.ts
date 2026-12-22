@@ -1,15 +1,19 @@
 import fs from "node:fs";
+import path from "node:path";
 import { Type } from "typebox";
 import {
   completeSimple,
   type AssistantMessage,
+  type ImageContent,
+  type Message,
   type TextContent,
   type Tool,
   type ToolCall,
+  type ToolResultMessage,
 } from "@mariozechner/pi-ai";
 import type { SaasConfig } from "../config.js";
-import type { JobRecord } from "./jobManager.js";
-import { resolveLlmRuntime } from "./llmConfig.js";
+import type { JobRecord, PartMaterialOverrideRecord } from "./jobManager.js";
+import { resolveLlmRuntimeForRole } from "./llmConfig.js";
 import { searchReferencesWithConfig, type CcReferenceAsset } from "./referenceSearch.js";
 import { generateTurnaroundReference } from "./turnaroundGenerator.js";
 import { routeArchetypeFromPrompt, type ModelArchetype } from "./archetypeRouter.js";
@@ -48,12 +52,20 @@ export interface OrchestratorJobActions {
     partName: string,
     joint: string,
   ) => { ok: boolean; rigUrl?: string; error?: string };
+  setPartMaterial?: (
+    partName: string,
+    override: PartMaterialOverrideRecord,
+  ) => { ok: boolean; materialsUrl?: string; materials?: Record<string, PartMaterialOverrideRecord>; error?: string };
+  cancelJob?: () => { ok: boolean; status?: string; error?: string };
+  getLineage?: () => Array<{ id: string; name: string; version: number; status: string; createdAt: string }>;
+  editStoryboard?: (patch: Record<string, unknown>) => { ok: boolean; title?: string; actCount?: number; error?: string };
   enqueueVideo?: () => { ok: boolean; videoStatus?: string; error?: string };
 }
 
 export interface AgentChatResponse {
   action: AgentChatAction;
   reply: string;
+  conversationId?: string;
   refinedPrompt?: string;
   suggestedName?: string;
   references?: CcReferenceAsset[];
@@ -78,6 +90,8 @@ export const ORCHESTRATOR_TOOLS: Tool[] = [
           Type.Literal("quadruped"),
           Type.Literal("avian"),
           Type.Literal("aquatic"),
+          Type.Literal("prop"),
+          Type.Literal("mecha"),
         ]),
       ),
       name: Type.Optional(Type.String({ description: "Short asset title (<= 28 chars)." })),
@@ -120,9 +134,58 @@ export const ORCHESTRATOR_TOOLS: Tool[] = [
     parameters: Type.Object({}),
   },
   {
+    name: "set_part_material",
+    description:
+      "Immediately override a specific 3D part's PBR material preset or hex color (e.g. cyber-metal armor, glowing cyan visor, clay hat) without recompiling geometry.",
+    parameters: Type.Object({
+      partName: Type.String({ description: "Exact part name (e.g. beret_hat, torso_chassis, lantern_core)." }),
+      preset: Type.Optional(
+        Type.Union([
+          Type.Literal("plush"),
+          Type.Literal("clay"),
+          Type.Literal("cyber-metal"),
+          Type.Literal("blueprint"),
+        ]),
+      ),
+      color: Type.Optional(Type.String({ description: "Optional 6-digit hex color, e.g. #e07a5f." })),
+      roughness: Type.Optional(Type.Number({ description: "Optional roughness 0.02..1.0." })),
+      metalness: Type.Optional(Type.Number({ description: "Optional metalness 0.0..1.0." })),
+      emissive: Type.Optional(Type.String({ description: "Optional emissive hex color, e.g. #38e8ff." })),
+    }),
+  },
+  {
+    name: "cancel_job",
+    description: "Cancel the currently queued, waiting, or running 3D modeling or video rendering job immediately.",
+    parameters: Type.Object({}),
+  },
+  {
+    name: "rollback_version",
+    description:
+      "List the version lineage tree (v1, v2, v3...) of the current model or select an earlier version to roll back / load into the 3D viewport.",
+    parameters: Type.Object({
+      targetVersion: Type.Optional(Type.Number({ description: "Optional target version number (e.g. 1 for v1)." })),
+    }),
+  },
+  {
+    name: "edit_storyboard",
+    description:
+      "Update the current model's dynamic Remotion video storyboard title, acts, or presets before rendering.",
+    parameters: Type.Object({
+      title: Type.Optional(Type.String({ description: "Updated video showcase title." })),
+      preset: Type.Optional(
+        Type.Union([
+          Type.Literal("plush"),
+          Type.Literal("clay"),
+          Type.Literal("cyber-metal"),
+          Type.Literal("blueprint"),
+        ]),
+      ),
+    }),
+  },
+  {
     name: "inspect_job",
     description:
-      "Inspect the currently loaded 3D job's pipeline stages, watertightness, Rig QA score, visual critique rubric scores, and part-to-joint bindings.",
+      "Inspect the currently loaded 3D job's pipeline stages, watertightness, Rig QA score, visual critique rubric scores, token usage, and part-to-joint bindings.",
     parameters: Type.Object({
       includePartBindings: Type.Optional(Type.Boolean({ description: "Include detailed part->joint mappings." })),
     }),
@@ -138,8 +201,14 @@ const FALLBACK_SEARCH_REF_RE =
   /((找|搜|检索|查|推荐|有没有|看看|画|生成).{0,18}(google|四视图|三视图|正交视图|turnaround|设定图|参考图|参考模型|参考|素材)|(google|四视图|三视图|设定图).{0,12}(参考|图|检索|搜|生成))/i;
 const FALLBACK_EXPLICIT_NEW_GEN_RE = /^(重新生成|新建|新做|重做一个|从零生成|帮我新建|帮我新做)/i;
 const FALLBACK_VIDEO_RE = /(渲染|生成|导出|制作).{0,10}(视频|动画|MP4|短片|Remotion)/i;
+const FALLBACK_CANCEL_RE = /(取消|停止|终止|中止).{0,8}(当前|这个|建模|渲染|任务|生成)/i;
+const FALLBACK_ROLLBACK_RE = /(回滚|切换|恢复|退回|查看).{0,8}(历史|版本|谱系|v\d+|上一版)/i;
+const FALLBACK_STORYBOARD_RE = /(修改|更新|定制|设置).{0,8}(分镜|剧本|视频标题|storyboard)/i;
+const FALLBACK_PART_MAT_RE =
+  /(?:把|将)?\s*`?([a-zA-Z][a-zA-Z0-9_.-]{1,40})`?\s*(?:材质|表面|质感)?(?:改为|改成|换成|设为|变成)\s*(plush|clay|cyber-metal|blueprint|毛绒|绒面|软陶|黏土|赛博金属|金属|蓝图|#[0-9a-fA-F]{6})/i;
 const FALLBACK_REBIND_RE =
   /(?:把|将)?\s*`?([a-zA-Z][a-zA-Z0-9_.-]{1,40})`?\s*(?:重新)?(?:绑定|重绑|挂到|改绑)(?:到|至)?\s*`?([a-z_]{3,24})`?(?:\s*关节)?/i;
+const VISUAL_QUESTION_RE = /(看|穿模|比例|好不好|评价|外观|四视图|怎么改|哪里|瑕疵|视觉|像不像|视角|效果)/i;
 const FALLBACK_CONCRETE_BUILD_RE =
   /(生成|创建|建模|做一[只个张条座辆]|捏一|雕塑|把.{1,20}(改|换|变|加|删|去掉|放大|缩小|拉长|缩短|调|移)|在.{1,16}(加上|添加|戴上|挂上|配一个)|针对部件|修复动作|修复绑骨|去掉|删除|换色|配色改成|换个颜色|戴一顶|wear|add a|make a|change the|recolor)/i;
 const FALLBACK_CONSULTATION_RE =
@@ -293,7 +362,9 @@ export async function executeOrchestratorToolCall(
       args.archetype === "biped" ||
       args.archetype === "quadruped" ||
       args.archetype === "avian" ||
-      args.archetype === "aquatic"
+      args.archetype === "aquatic" ||
+      args.archetype === "prop" ||
+      args.archetype === "mecha"
         ? (args.archetype as ModelArchetype)
         : undefined;
     const routed = routeArchetypeFromPrompt(promptStr, process.cwd(), archArg);
@@ -474,6 +545,146 @@ export async function executeOrchestratorToolCall(
     };
   }
 
+  if (toolName === "set_part_material") {
+    const partName = String(args.partName || selectedPart || "").trim();
+    if (!activeJob || !jobActions?.setPartMaterial) {
+      return {
+        action: "reply",
+        reply: "当前画布尚未加载已生成的 3D 模型任务，请先生成或选中一个模型。",
+        toolResults: [{ tool: "set_part_material", args, ok: false, summary: "无可用任务" }],
+        suggestedPrompts: suggestions,
+      };
+    }
+    const override: PartMaterialOverrideRecord = {};
+    if (typeof args.preset === "string") {
+      override.preset = args.preset as PartMaterialOverrideRecord["preset"];
+    }
+    if (typeof args.color === "string") override.color = args.color;
+    if (typeof args.roughness === "number") override.roughness = args.roughness;
+    if (typeof args.metalness === "number") override.metalness = args.metalness;
+    if (typeof args.emissive === "string") override.emissive = args.emissive;
+
+    const res = jobActions.setPartMaterial(partName, override);
+    if (!res.ok) {
+      return {
+        action: "reply",
+        reply: `未能更新部件材质：${res.error || "参数无效"}`,
+        toolResults: [{ tool: "set_part_material", args: { partName, ...override }, ok: false, summary: res.error || "更新失败" }],
+        suggestedPrompts: suggestions,
+      };
+    }
+    return {
+      action: "tool_executed",
+      reply: `已立即将部件 \`${partName}\` 的独立 PBR 材质写入 \`materials.json\`（无需重编几何），视口与 Remotion 渲染均已生效。`,
+      toolResults: [
+        {
+          tool: "set_part_material",
+          args: { partName, ...override },
+          ok: true,
+          summary: `${partName} 材质已覆盖`,
+          data: { jobId: activeJob.id, partName, materialsUrl: res.materialsUrl, materials: res.materials },
+        },
+      ],
+      suggestedPrompts: suggestions,
+    };
+  }
+
+  if (toolName === "cancel_job") {
+    if (!activeJob || !jobActions?.cancelJob) {
+      return {
+        action: "reply",
+        reply: "当前没有可取消的活动任务。",
+        toolResults: [{ tool: "cancel_job", args: {}, ok: false, summary: "无活动任务" }],
+        suggestedPrompts: suggestions,
+      };
+    }
+    const res = jobActions.cancelJob();
+    return {
+      action: res.ok ? "tool_executed" : "reply",
+      reply: res.ok
+        ? `已立即取消任务 **${activeJob.name}**（状态：\`${res.status || "cancelled"}\`）。`
+        : `无法取消当前任务：${res.error || "任务已结束"}`,
+      toolResults: [
+        {
+          tool: "cancel_job",
+          args: {},
+          ok: res.ok,
+          summary: res.ok ? "任务已取消" : res.error || "不可取消",
+          data: { jobId: activeJob.id, status: res.status },
+        },
+      ],
+      suggestedPrompts: suggestions,
+    };
+  }
+
+  if (toolName === "rollback_version") {
+    const lineage = jobActions?.getLineage?.() || [];
+    if (!activeJob || lineage.length === 0) {
+      return {
+        action: "reply",
+        reply: "当前画布暂无可回溯的版本谱系。",
+        toolResults: [{ tool: "rollback_version", args, ok: false, summary: "无版本谱系" }],
+        suggestedPrompts: suggestions,
+      };
+    }
+    const targetVer = typeof args.targetVersion === "number" ? Math.round(args.targetVersion) : undefined;
+    const matched = targetVer
+      ? lineage.find((v) => v.version === targetVer)
+      : lineage.length > 1
+        ? lineage[lineage.length - 2]
+        : lineage[0];
+    const listStr = lineage.map((v) => `\`v${v.version}\` ${v.name} (${v.status})`).join(" → ");
+    return {
+      action: matched ? "tool_executed" : "reply",
+      reply: matched
+        ? `已定位版本谱系：${listStr}\n\n已切换目标版本至 **${matched.name} (v${matched.version})**。`
+        : `未找到目标版本 \`v${targetVer}\`。可用版本：${listStr}`,
+      toolResults: [
+        {
+          tool: "rollback_version",
+          args: { targetVersion: targetVer },
+          ok: Boolean(matched),
+          summary: matched ? `回滚至 v${matched.version}` : "未命中目标版本",
+          data: { targetJobId: matched?.id, targetVersion: matched?.version, versions: lineage },
+        },
+      ],
+      suggestedPrompts: suggestions,
+    };
+  }
+
+  if (toolName === "edit_storyboard") {
+    if (!activeJob || !jobActions?.editStoryboard) {
+      return {
+        action: "reply",
+        reply: "当前尚未加载可定制分镜的 3D 模型任务。",
+        toolResults: [{ tool: "edit_storyboard", args, ok: false, summary: "无可用任务" }],
+        suggestedPrompts: suggestions,
+      };
+    }
+    const patch: Record<string, unknown> = {};
+    if (typeof args.title === "string" && args.title.trim()) patch.title = args.title.trim();
+    if (typeof args.preset === "string") {
+      patch.cover = { preset: args.preset };
+    }
+    const res = jobActions.editStoryboard(patch);
+    return {
+      action: res.ok ? "tool_executed" : "reply",
+      reply: res.ok
+        ? `已更新 **${activeJob.name}** 的动态 Remotion 分镜脚本（标题：\`${res.title}\` · ${res.actCount ?? 3} 幕），可随时渲染 1080p 视频。`
+        : `未能更新视频分镜：${res.error || "参数无效"}`,
+      toolResults: [
+        {
+          tool: "edit_storyboard",
+          args: patch,
+          ok: res.ok,
+          summary: res.ok ? `分镜已更新 (${res.actCount ?? 3} 幕)` : res.error || "更新失败",
+          data: { jobId: activeJob.id, title: res.title, actCount: res.actCount },
+        },
+      ],
+      suggestedPrompts: suggestions,
+    };
+  }
+
   // Default / `inspect_job`
   const includeBindings = args.includePartBindings !== false;
   const report = buildJobInspectionReport({
@@ -541,6 +752,45 @@ async function dispatchDeterministicFallback(options: {
     );
   }
 
+  // Immediate per-part material override (e.g. "把 beret_hat 材质改为 cyber-metal" or "#e07a5f")
+  const matMatch = rawMessage.match(FALLBACK_PART_MAT_RE);
+  if (matMatch && activeJob) {
+    const partName = matMatch[1];
+    const token = matMatch[2].toLowerCase();
+    const matArgs: Record<string, unknown> = { partName };
+    if (token.startsWith("#")) matArgs.color = token;
+    else if (token === "plush" || token === "毛绒" || token === "绒面") matArgs.preset = "plush";
+    else if (token === "clay" || token === "软陶" || token === "黏土") matArgs.preset = "clay";
+    else if (token === "cyber-metal" || token === "赛博金属" || token === "金属") matArgs.preset = "cyber-metal";
+    else if (token === "blueprint" || token === "蓝图") matArgs.preset = "blueprint";
+    return executeOrchestratorToolCall("set_part_material", matArgs, toolCtx);
+  }
+
+  // Cancel active job
+  if (FALLBACK_CANCEL_RE.test(rawMessage) && activeJob) {
+    return executeOrchestratorToolCall("cancel_job", {}, toolCtx);
+  }
+
+  // Rollback / inspect version lineage
+  if (FALLBACK_ROLLBACK_RE.test(rawMessage) && activeJob) {
+    const verMatch = rawMessage.match(/v(\d+)/i);
+    return executeOrchestratorToolCall(
+      "rollback_version",
+      verMatch ? { targetVersion: Number(verMatch[1]) } : {},
+      toolCtx,
+    );
+  }
+
+  // Edit video storyboard
+  if (FALLBACK_STORYBOARD_RE.test(rawMessage) && activeJob) {
+    const quotedTitle = rawMessage.match(/[「"']([^「"'」]{2,32})[」"']/)?.[1];
+    return executeOrchestratorToolCall(
+      "edit_storyboard",
+      quotedTitle ? { title: quotedTitle } : { title: activeJob.name },
+      toolCtx,
+    );
+  }
+
   // Video render request
   if (FALLBACK_VIDEO_RE.test(rawMessage) && activeJob) {
     return executeOrchestratorToolCall("render_video", {}, toolCtx);
@@ -580,8 +830,30 @@ async function dispatchDeterministicFallback(options: {
   return executeOrchestratorToolCall("create_model", { prompt: rawMessage }, toolCtx);
 }
 
+function parseDataUrlImage(raw?: string): ImageContent | null {
+  if (!raw || typeof raw !== "string") return null;
+  const m = raw.trim().match(/^data:(image\/(?:png|jpeg|webp));base64,([A-Za-z0-9+/=]+)$/i);
+  if (!m || m[2].length < 32 || m[2].length > 3 * 1024 * 1024) return null;
+  return { type: "image", mimeType: m[1].toLowerCase(), data: m[2] };
+}
+
+function readPreviewImageBlock(filePath?: string | null): ImageContent | null {
+  if (!filePath || !fs.existsSync(filePath)) return null;
+  try {
+    const buf = fs.readFileSync(filePath);
+    if (buf.length < 64 || buf.length > 4 * 1024 * 1024) return null;
+    const ext = path.extname(filePath).toLowerCase();
+    const mimeType = ext === ".webp" ? "image/webp" : ext === ".jpg" || ext === ".jpeg" ? "image/jpeg" : "image/png";
+    return { type: "image", mimeType, data: buf.toString("base64") };
+  } catch {
+    return null;
+  }
+}
+
 /**
  * Conversational Tool-Calling Orchestrator entry point (`POST /api/v1/agent/chat`).
+ * Supports role-tiered LLM routing, multi-step tool loops (up to 4 sequential calls),
+ * and multimodal visual Q&A via viewport screenshots or `preview.png`.
  */
 export async function runAgentChatTurn(options: {
   config: SaasConfig;
@@ -589,6 +861,8 @@ export async function runAgentChatTurn(options: {
   history?: AgentChatTurnInput[];
   activeJob: JobRecord | null;
   rigPath?: string | null;
+  previewPngPath?: string | null;
+  viewportScreenshot?: string;
   selectedPart?: string;
   rigContext?: AgentRigContext;
   hasReferenceAttached?: boolean;
@@ -600,6 +874,8 @@ export async function runAgentChatTurn(options: {
     config,
     activeJob,
     rigPath = null,
+    previewPngPath = null,
+    viewportScreenshot,
     selectedPart,
     rigContext,
     hasReferenceAttached,
@@ -633,8 +909,8 @@ export async function runAgentChatTurn(options: {
   // 2. Zero-cost fast-path ONLY for pure greetings & capability help
   if (PURE_GREETING_RE.test(rawMessage)) {
     const contextHint = activeJob
-      ? `当前画布已加载 **${activeJob.name}**（v${activeJob.version ?? 1}），你可以直接让我微调部件、改配色、重绑关节、渲染视频，或者开启「+ 新对话」创作新角色。`
-      : "告诉我你想生成的 3D 角色、手办或动物形态，我会调度 3D 流水线流式绘制并在展台实时成型。";
+      ? `当前画布已加载 **${activeJob.name}**（v${activeJob.version ?? 1}），你可以直接让我微调部件、改单件 PBR 材质、重绑关节、修改分镜或渲染视频，或者开启「+ 新对话」创作新角色。`
+      : "告诉我你想生成的 3D 角色、机甲、硬表面道具或动物形态，我会调度 3D 流水线流式绘制并在展台实时成型。";
     return {
       action: "reply",
       reply: `你好！我是 **Nuwa 3D Orchestrator**，你的对话式 3D 雕塑与绑骨助手。\n\n${contextHint}`,
@@ -646,11 +922,11 @@ export async function runAgentChatTurn(options: {
     return {
       action: "reply",
       reply:
-        "我通过统一工具调度协助你完成全流程 3D 创作：\n" +
-        "- **从零建模 (`create_model`)**：支持双足手办、四足动物、飞禽与水生生物原型，流式编写并在 3D 视口逐件生长。\n" +
-        "- **多轮精准二改 (`edit_model`)**：选中部件点 `@` 上下文，直接说「把围巾换深蓝色」「耳朵放大 25%」即可产出 `v2 / v3` 版本。\n" +
-        "- **AI 四视图参考 (`generate_turnaround`)**：自动生成四视图设定图或解析图片直链作为视觉建模参考。\n" +
-        "- **零等待重绑与视频渲染 (`rebind_part` / `render_video` / `inspect_job`)**：直接对话调整部件关节归属、检视评审报告或一键渲染 1080p 展示视频。",
+        "我通过统一多步工具编排协助你完成全流程 3D 创作：\n" +
+        "- **从零建模 (`create_model`)**：支持双足手办、四足萌宠、飞禽、水生生物、硬表面道具 (`prop`) 与机甲 (`mecha`)，流式雕刻并支持 GLB / STL / USDZ 多格式导出。\n" +
+        "- **多轮精准二改 (`edit_model` / `rollback_version`)**：选中部件点 `@` 上下文，直接改尺寸/加配饰产出 `v2 / v3`，随时回滚任意版本。\n" +
+        "- **秒级材质与绑骨 (`set_part_material` / `rebind_part`)**：无需重编即可单独覆盖部件 PBR 材质或调整关节归属。\n" +
+        "- **动态分镜与视频 (`edit_storyboard` / `render_video` / `cancel_job`)**：自动按模型主题生成分镜剧本并渲染 1080p 展示视频。",
       suggestedPrompts: suggestions,
     };
   }
@@ -660,22 +936,23 @@ export async function runAgentChatTurn(options: {
     return executeOrchestratorToolCall("create_model", { prompt: rawMessage }, toolCtx);
   }
 
-  // 3. Tool-Calling LLM Orchestrator (primary brain when LLM is configured)
-  const runtime = resolveLlmRuntime(config.llm);
+  // 3. Multi-Step Tool-Calling Vision LLM Orchestrator (uses role-tiered `orchestrator` model)
+  const runtime = resolveLlmRuntimeForRole(config, "orchestrator");
   if (runtime.model) {
     try {
       const apiKey = await runtime.modelRegistry.getApiKeyForProvider(runtime.model.provider);
       if (apiKey) {
         const systemLines: string[] = [
-          "你是 Nuwa 3D Studio 的统一对话编排者（Orchestrator），通过调用结构化工具来执行 3D 建模、局部修改、四视图参考生成、部件关节重绑、1080p 视频渲染和任务检视。",
+          "你是 Nuwa 3D Studio 的统一对话编排者（Multi-Step Vision Orchestrator），可单步或多步组合调用工具完成 3D 建模、二改、四视图生成、部件材质覆盖、关节重绑、分镜定制、版本回滚、任务取消、视频渲染和视觉答疑。",
           "决策原则：",
-          "- 用户要创建全新 3D 角色/动物/道具 → 调用 `create_model`。",
-          "- 当前画布已有可编辑模型且用户要求改色、改尺寸、增删配饰、修复绑骨 → 调用 `edit_model`。",
-          "- 用户想先看/画/生成/搜索四视图、三视图、设定图或粘贴了参考图 URL → 调用 `generate_turnaround`。",
-          "- 用户明确要求把某个部件绑定到指定关节（如 `把 beret_hat 绑定到 head`）→ 调用 `rebind_part`（秒级生效，无需重编）。",
-          "- 用户要求渲染/生成展示视频或短片 → 调用 `render_video`。",
-          "- 用户询问当前模型部件、绑骨分数、评审报告或进度 → 调用 `inspect_job` 或直接结合上下文用简洁中文回复。",
-          "- 仅当用户纯闲聊、咨询设计建议或 forceAction=chat 时，不调用工具，直接用简洁友好的中文（80~220字）回复。",
+          "- 用户要创建全新 3D 角色/动物/道具/机甲 → 调用 `create_model`（准确传入 archetype: biped/quadruped/avian/aquatic/prop/mecha）。",
+          "- 当前画布已有可编辑模型且要求改几何/尺寸/增删配饰/修复绑骨 → 调用 `edit_model`。",
+          "- 仅需修改单个部件材质或纯色（如金属质感、蓝图、改色）→ 优先调用 `set_part_material`（零重编秒生效）。",
+          "- 用户明确要求调整部件关节归属 → 调用 `rebind_part`（可同轮批量调用多个 `rebind_part` / `set_part_material`）。",
+          "- 用户要生成/查看四视图参考图 → 调用 `generate_turnaround`。",
+          "- 用户要求取消当前任务 → 调用 `cancel_job`；要求查看或回滚历史版本 → 调用 `rollback_version`；要求修改视频分镜或渲染视频 → 调用 `edit_storyboard` / `render_video`。",
+          "- 如果上下文附带了 3D 预览图/视口截图，且用户在询问外观、比例、穿模或修改建议，请直接结合图像给出精准、具体的中文诊断。",
+          "- 纯闲聊或 forceAction=chat 时，不调用工具，直接用简洁中文回复（80~220字）。",
         ];
 
         if (activeJob) {
@@ -702,7 +979,7 @@ export async function runAgentChatTurn(options: {
           );
         }
 
-        const priorMessages = (options.history || []).slice(-6).map((t) =>
+        const priorMessages: Message[] = (options.history || []).slice(-8).map((t) =>
           t.role === "user"
             ? { role: "user" as const, content: t.text, timestamp: Date.now() }
             : ({
@@ -724,42 +1001,58 @@ export async function runAgentChatTurn(options: {
               } satisfies AssistantMessage),
         );
 
-        const controller = new AbortController();
-        const timer = setTimeout(() => controller.abort(), 12_000);
-        try {
-          const assistantMsg = await completeSimple(
-            runtime.model,
-            {
-              systemPrompt: systemLines.join("\n"),
-              messages: [
-                ...priorMessages,
-                { role: "user" as const, content: rawMessage, timestamp: Date.now() },
-              ],
-              tools: forceAction === "chat" ? undefined : ORCHESTRATOR_TOOLS,
-            },
-            {
-              apiKey,
-              maxTokens: 600,
-              reasoning: "minimal",
-              signal: controller.signal,
-            },
+        // Attach viewport screenshot or compiled quad preview when vision is supported & relevant
+        const visionBlock: ImageContent | null = runtime.summary.supportsVision
+          ? parseDataUrlImage(viewportScreenshot) ||
+            (VISUAL_QUESTION_RE.test(rawMessage) ? readPreviewImageBlock(previewPngPath) : null)
+          : null;
+
+        const userTurnContent: string | Array<TextContent | ImageContent> = visionBlock
+          ? [
+              { type: "text", text: rawMessage },
+              visionBlock,
+            ]
+          : rawMessage;
+
+        const conversationMessages: Message[] = [
+          ...priorMessages,
+          { role: "user", content: userTurnContent, timestamp: Date.now() },
+        ];
+
+        const accumulatedToolResults: OrchestratorToolExecution[] = [];
+        const HANDOFF_TOOLS = new Set(["create_model", "edit_model", "generate_turnaround"]);
+        const MAX_ORCHESTRATOR_STEPS = 4;
+
+        for (let step = 0; step < MAX_ORCHESTRATOR_STEPS; step++) {
+          const controller = new AbortController();
+          const timer = setTimeout(() => controller.abort(), 14_000);
+          let assistantMsg: AssistantMessage;
+          try {
+            assistantMsg = await completeSimple(
+              runtime.model,
+              {
+                systemPrompt: systemLines.join("\n"),
+                messages: conversationMessages,
+                tools: forceAction === "chat" ? undefined : ORCHESTRATOR_TOOLS,
+              },
+              {
+                apiKey,
+                maxTokens: 700,
+                reasoning: "minimal",
+                signal: controller.signal,
+              },
+            );
+          } finally {
+            clearTimeout(timer);
+          }
+
+          if (assistantMsg.stopReason === "error") break;
+
+          const toolCalls = assistantMsg.content.filter(
+            (c): c is ToolCall => c.type === "toolCall",
           );
 
-          if (assistantMsg.stopReason !== "error") {
-            const toolCalls = assistantMsg.content.filter(
-              (c): c is ToolCall => c.type === "toolCall",
-            );
-            if (toolCalls.length > 0 && forceAction !== "chat") {
-              const primary = toolCalls[0];
-              return await executeOrchestratorToolCall(
-                primary.name,
-                (primary.arguments && typeof primary.arguments === "object"
-                  ? primary.arguments
-                  : {}) as Record<string, unknown>,
-                toolCtx,
-              );
-            }
-
+          if (toolCalls.length === 0 || forceAction === "chat") {
             const text = assistantMsg.content
               .filter((c): c is TextContent => c.type === "text")
               .map((c) => c.text)
@@ -767,14 +1060,63 @@ export async function runAgentChatTurn(options: {
               .trim();
             if (text) {
               return {
-                action: "reply",
+                action: accumulatedToolResults.length > 0 ? "tool_executed" : "reply",
                 reply: text,
+                toolResults: accumulatedToolResults.length > 0 ? accumulatedToolResults : undefined,
                 suggestedPrompts: suggestions,
               };
             }
+            break;
           }
-        } finally {
-          clearTimeout(timer);
+
+          conversationMessages.push(assistantMsg);
+
+          // Execute all tool calls emitted in this turn; immediately hand off if a long async build tool is requested
+          let lastDirectResult: AgentChatResponse | null = null;
+          for (const tc of toolCalls.slice(0, 4)) {
+            const argsObj = (tc.arguments && typeof tc.arguments === "object"
+              ? tc.arguments
+              : {}) as Record<string, unknown>;
+            const res = await executeOrchestratorToolCall(tc.name, argsObj, toolCtx);
+            if (res.toolResults) accumulatedToolResults.push(...res.toolResults);
+            lastDirectResult = res;
+
+            if (HANDOFF_TOOLS.has(tc.name)) {
+              return {
+                ...res,
+                toolResults: accumulatedToolResults,
+              };
+            }
+
+            const toolResultMsg: ToolResultMessage = {
+              role: "toolResult",
+              toolCallId: tc.id,
+              toolName: tc.name,
+              content: [{ type: "text", text: JSON.stringify({ reply: res.reply, results: res.toolResults }) }],
+              isError: Boolean(res.toolResults?.some((r) => !r.ok)),
+              timestamp: Date.now(),
+            };
+            conversationMessages.push(toolResultMsg);
+          }
+
+          // If this was a single direct action and we're on the last allowed step, return its summary cleanly
+          if (step === MAX_ORCHESTRATOR_STEPS - 1 && lastDirectResult) {
+            return {
+              action: "tool_executed",
+              reply: lastDirectResult.reply,
+              toolResults: accumulatedToolResults,
+              suggestedPrompts: suggestions,
+            };
+          }
+        }
+
+        if (accumulatedToolResults.length > 0) {
+          return {
+            action: "tool_executed",
+            reply: `已完成 ${accumulatedToolResults.length} 项操作：${accumulatedToolResults.map((t) => t.summary).join("；")}`,
+            toolResults: accumulatedToolResults,
+            suggestedPrompts: suggestions,
+          };
         }
       }
     } catch {

@@ -1,7 +1,7 @@
 import path from "node:path";
 import { AuthStorage, getAgentDir, ModelRegistry } from "@mariozechner/pi-coding-agent";
 import type { Api, Model } from "@mariozechner/pi-ai";
-import type { LlmApiProtocol, LlmConfig, LlmThinkingLevel } from "../config.js";
+import type { LlmApiProtocol, LlmConfig, LlmRole, LlmThinkingLevel, SaasConfig } from "../config.js";
 
 export interface ResolvedLlmSummary {
   configured: boolean;
@@ -208,5 +208,38 @@ export function resolveLlmRuntime(llm: LlmConfig): ResolvedLlmRuntime {
       reasoning: Boolean(selectedModel?.reasoning ?? llm.reasoning),
       thinkingLevel: llm.thinkingLevel ?? null,
     },
+  };
+}
+
+/**
+ * Resolve role-specific LLM runtime (`orchestrator`, `author`, `critic`),
+ * falling back cleanly to `config.llm` when role overrides are unset or partial.
+ */
+export function resolveLlmRuntimeForRole(config: SaasConfig, role: LlmRole): ResolvedLlmRuntime {
+  const roleCfg = config.llmRoles?.[role];
+  const merged: LlmConfig = roleCfg
+    ? {
+        provider: roleCfg.provider ?? config.llm.provider,
+        apiProtocol: roleCfg.apiProtocol || config.llm.apiProtocol,
+        baseUrl: roleCfg.baseUrl ?? config.llm.baseUrl,
+        apiKey: roleCfg.apiKey ?? config.llm.apiKey,
+        model: roleCfg.model ?? config.llm.model,
+        contextWindow: roleCfg.contextWindow || config.llm.contextWindow,
+        maxTokens: roleCfg.maxTokens || config.llm.maxTokens,
+        reasoning: roleCfg.reasoning ?? config.llm.reasoning,
+        thinkingLevel: roleCfg.thinkingLevel ?? config.llm.thinkingLevel,
+      }
+    : config.llm;
+  return resolveLlmRuntime(merged);
+}
+
+/**
+ * Inspect non-sensitive summaries for all tiered LLM roles (`orchestrator`, `author`, `critic`).
+ */
+export function getLlmRolesSummary(config: SaasConfig): Record<LlmRole, ResolvedLlmSummary> {
+  return {
+    orchestrator: resolveLlmRuntimeForRole(config, "orchestrator").summary,
+    author: resolveLlmRuntimeForRole(config, "author").summary,
+    critic: resolveLlmRuntimeForRole(config, "critic").summary,
   };
 }

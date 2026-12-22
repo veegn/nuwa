@@ -103,11 +103,13 @@ export function buildTurnaroundImagePrompt(
   const archetypeHint =
     inferredArchetype === "quadruped"
       ? "neutral standing quadruped pose on level ground, distinct snout, ears, torso, four legs, and tail"
-      : inferredArchetype === "bird" || inferredArchetype === "winged"
+      : inferredArchetype === "bird" || inferredArchetype === "winged" || inferredArchetype === "avian"
         ? "neutral standing silhouette with neatly folded or symmetrical wings, visible beak, crest, claws, and tail"
-        : inferredArchetype === "object" || inferredArchetype === "prop"
-          ? "upright centered product orthographic silhouette on flat base"
-          : "neutral symmetrical standing A-pose/T-pose (if character) or clear neutral stance, level feet on ground plane";
+        : inferredArchetype === "mecha"
+          ? "neutral symmetrical standing A-pose hard-surface mecha robot with crisp beveled armor panels, glowing visor, thruster backpack, and flat grounded boots"
+          : inferredArchetype === "object" || inferredArchetype === "prop"
+            ? "upright centered product orthographic silhouette on flat base, crisp beveled hard-surface details"
+            : "neutral symmetrical standing A-pose/T-pose (if character) or clear neutral stance, level feet on ground plane";
 
   const prompt = [
     `Clean 4-view orthographic 3D modeling turnaround reference sheet of ${subjectDescriptor}.`,

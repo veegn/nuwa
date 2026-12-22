@@ -20,7 +20,13 @@ import {
   type ArchetypeRoute,
   type ModelArchetype,
 } from "./archetypeRouter.js";
-import { resolveLlmRuntime, type ResolvedLlmSummary } from "./llmConfig.js";
+import {
+  getLlmRolesSummary,
+  resolveLlmRuntimeForRole,
+  type ResolvedLlmSummary,
+} from "./llmConfig.js";
+import { applyRigAutoPatch } from "./rigQaValidator.js";
+import type { LlmRole } from "../config.js";
 import {
   prepareReferenceInJobDir,
   type CcReferenceAsset,
@@ -37,9 +43,55 @@ import {
 } from "./modelingPipeline.js";
 import {
   runIndependentVisualCritique,
+  type TokenUsageBucket,
   type VisualCritiqueResult,
 } from "./visualCritic.js";
 import type { SaasConfig } from "../config.js";
+
+export interface JobTokenUsageSummary {
+  author: TokenUsageBucket;
+  critic: TokenUsageBucket;
+  orchestrator?: TokenUsageBucket;
+  totalInput: number;
+  totalOutput: number;
+  totalTokens: number;
+}
+
+export interface SnapshotCandidate {
+  iteration: number;
+  snapshotDir: string;
+  watertight: boolean;
+  rigOk: boolean;
+  rigScore: number;
+  visualScore: number;
+  compositeScore: number;
+  compileResult: ScultaCompileResult;
+  visualCritique?: VisualCritiqueResult;
+}
+
+/**
+ * Pure Best-of-N selector (exported for unit testing):
+ * Always prefers watertight builds, then highest composite score (`visual * 0.65 + rig * 0.35 + rigOkBonus`).
+ */
+export function selectBestSnapshot<
+  T extends { watertight: boolean; rigOk: boolean; rigScore: number; visualScore: number; compositeScore: number; iteration: number },
+>(candidates: T[]): T | null {
+  const valid = candidates.filter((c) => c.watertight);
+  if (valid.length === 0) return null;
+  return [...valid].sort((a, b) => {
+    if (b.compositeScore !== a.compositeScore) return b.compositeScore - a.compositeScore;
+    if (a.rigOk !== b.rigOk) return a.rigOk ? -1 : 1;
+    return b.iteration - a.iteration;
+  })[0];
+}
+
+export function computeCompositeQualityScore(
+  visualScore: number,
+  rigScore: number,
+  rigOk: boolean,
+): number {
+  return Math.round(visualScore * 0.65 + rigScore * 0.35 + (rigOk ? 8 : 0));
+}
 
 export interface PiEditContext {
   parentJobId: string;
@@ -91,6 +143,9 @@ export interface PiAgentRunOptions {
   remixMode?: RemixMode;
   existingStages?: JobStageRecord[];
   config: SaasConfig;
+  abortSignal?: AbortSignal;
+  internalRenderToken?: string;
+  tenantId?: string;
   onStagesUpdate?: (stages: JobStageRecord[]) => void;
   onProgress: (stage: string, message: string, data?: Record<string, unknown>) => void;
   onStream?: (
@@ -103,6 +158,7 @@ export interface PiAgentRunOptions {
 
 export interface PiAgentRunResult {
   ok: boolean;
+  cancelled?: boolean;
   waitingForCheckpoint?: boolean;
   pausedStageId?: PipelineStageId;
   checkpoint?: StageHitlCheckpoint;
@@ -110,6 +166,9 @@ export interface PiAgentRunResult {
   stages: JobStageRecord[];
   compileResult: ScultaCompileResult | null;
   visualCritique?: VisualCritiqueResult;
+  bestSnapshotRestored?: { iteration: number; compositeScore: number };
+  rigAutoPatched?: string[];
+  tokenUsage?: JobTokenUsageSummary;
   referenceUsed?: {
     asset: CcReferenceAsset;
     requestedMode: RemixMode;
@@ -153,7 +212,11 @@ perch_base = cyl(0.24, 0.08, segs=36) | bevel("top_rim", 0.02, segs=3) | align_z
  * Inspect current non-sensitive LLM runtime status (for `/api/health` and `/api/v1/meta`).
  */
 export function getLlmStatus(config: SaasConfig): ResolvedLlmSummary {
-  return resolveLlmRuntime(config.llm).summary;
+  return resolveLlmRuntimeForRole(config, "author").summary;
+}
+
+export function getLlmRolesStatus(config: SaasConfig): Record<LlmRole, ResolvedLlmSummary> {
+  return getLlmRolesSummary(config);
 }
 
 function extractScultaPartNames(code: string): string[] {
@@ -204,9 +267,14 @@ interface ModelingPipelineContext {
   latestCompile: ScultaCompileResult | null;
   previewIteration: number;
   visualCritique: VisualCritiqueResult | null;
+  snapshots: SnapshotCandidate[];
+  bestSnapshotRestored?: { iteration: number; compositeScore: number };
+  rigAutoPatched: string[];
+  tokenUsage: JobTokenUsageSummary;
   sessionHandle: SandboxedPiSessionHandle | null;
   assistantSummary: string;
   getOrCreateSession: () => Promise<SandboxedPiSessionHandle>;
+  saveSnapshotIfValid: (label?: string) => void;
   finalizeKitbashIfNeeded: (emitProgress?: boolean) => boolean;
 }
 
@@ -336,8 +404,8 @@ function buildAuthoringPrompt(
 async function createSandboxedPiSession(
   ctx: ModelingPipelineContext,
 ): Promise<SandboxedPiSessionHandle> {
-  const { jobId, jobDir, jobName, editContext, config, onProgress, onStream } = ctx.options;
-  const llmRuntime = resolveLlmRuntime(config.llm);
+  const { jobId, jobDir, jobName, editContext, config, abortSignal, onProgress, onStream } = ctx.options;
+  const llmRuntime = resolveLlmRuntimeForRole(config, "author");
   if (!llmRuntime.summary.configured || !llmRuntime.model) {
     throw new Error(
       "No LLM endpoint/API key configured. Set LLM_BASE_URL + LLM_API_KEY + LLM_MODEL (or an official key like ANTHROPIC_API_KEY / GEMINI_API_KEY / OPENAI_API_KEY) in .env.",
@@ -581,6 +649,18 @@ async function createSandboxedPiSession(
         }
       }
     } else if (event.type === "message_end" && event.message.role === "assistant") {
+      const msgUsage = (event.message as { usage?: { input?: number; output?: number; totalTokens?: number } }).usage;
+      if (msgUsage) {
+        const inp = Number(msgUsage.input || 0);
+        const out = Number(msgUsage.output || 0);
+        const tot = Number(msgUsage.totalTokens || inp + out);
+        ctx.tokenUsage.author.input += inp;
+        ctx.tokenUsage.author.output += out;
+        ctx.tokenUsage.author.total += tot;
+        ctx.tokenUsage.totalInput += inp;
+        ctx.tokenUsage.totalOutput += out;
+        ctx.tokenUsage.totalTokens += tot;
+      }
       const text = event.message.content
         .filter((c): c is { type: "text"; text: string } => c.type === "text")
         .map((c) => c.text)
@@ -593,9 +673,24 @@ async function createSandboxedPiSession(
     }
   });
 
+  const onExternalAbort = () => {
+    void session.abort();
+  };
+  if (abortSignal) {
+    if (abortSignal.aborted) {
+      void session.abort();
+    } else {
+      abortSignal.addEventListener("abort", onExternalAbort, { once: true });
+    }
+  }
+
   const promptWithTimeout = async (text: string): Promise<void> => {
+    if (abortSignal?.aborted) {
+      throw new Error("Job cancelled by user.");
+    }
     const remainingMs = Math.max(15_000, config.jobTimeoutMs - (Date.now() - ctx.startedAt));
     let timer: ReturnType<typeof setTimeout> | undefined;
+    let onAbortReject: (() => void) | undefined;
     try {
       await Promise.race([
         session.prompt(text),
@@ -608,10 +703,20 @@ async function createSandboxedPiSession(
               ),
             );
           }, remainingMs);
+          if (abortSignal) {
+            onAbortReject = () => {
+              void session.abort();
+              reject(new Error("Job cancelled by user."));
+            };
+            abortSignal.addEventListener("abort", onAbortReject, { once: true });
+          }
         }),
       ]);
     } finally {
       if (timer) clearTimeout(timer);
+      if (abortSignal && onAbortReject) {
+        abortSignal.removeEventListener("abort", onAbortReject);
+      }
     }
   };
 
@@ -620,6 +725,7 @@ async function createSandboxedPiSession(
     getSummary: () => ctx.assistantSummary,
     getInspectedLatestPreview: () => inspectedLatestPreview,
     dispose: () => {
+      if (abortSignal) abortSignal.removeEventListener("abort", onExternalAbort);
       unsubscribe();
       session.dispose();
     },
@@ -687,6 +793,15 @@ export async function runSandboxedPiModelingAgent(
     latestCompile: null,
     previewIteration: 0,
     visualCritique: null,
+    snapshots: [],
+    rigAutoPatched: [],
+    tokenUsage: {
+      author: { input: 0, output: 0, total: 0 },
+      critic: { input: 0, output: 0, total: 0 },
+      totalInput: 0,
+      totalOutput: 0,
+      totalTokens: 0,
+    },
     sessionHandle: null,
     assistantSummary: "",
     getOrCreateSession: async () => {
@@ -694,6 +809,32 @@ export async function runSandboxedPiModelingAgent(
         ctx.sessionHandle = await createSandboxedPiSession(ctx);
       }
       return ctx.sessionHandle;
+    },
+    saveSnapshotIfValid: () => {
+      if (!ctx.latestCompile || !ctx.latestCompile.ok) return;
+      const iter = ctx.snapshots.length + 1;
+      const snapDir = path.join(jobDir, ".snapshots", `iter_${iter}`);
+      fs.mkdirSync(snapDir, { recursive: true });
+      for (const fname of ["source.sculta", "model.glb", "preview.png", "blueprint.svg", "rig.json"]) {
+        const src = path.join(jobDir, fname);
+        if (fs.existsSync(src)) {
+          fs.copyFileSync(src, path.join(snapDir, fname));
+        }
+      }
+      const visualScore = ctx.visualCritique?.scores.overall ?? ctx.latestCompile.rigQa.score;
+      const rigScore = ctx.latestCompile.rigQa.score;
+      const rigOk = ctx.latestCompile.rigQa.ok;
+      ctx.snapshots.push({
+        iteration: iter,
+        snapshotDir: snapDir,
+        watertight: true,
+        rigOk,
+        rigScore,
+        visualScore,
+        compositeScore: computeCompositeQualityScore(visualScore, rigScore, rigOk),
+        compileResult: ctx.latestCompile,
+        visualCritique: ctx.visualCritique || undefined,
+      });
     },
     finalizeKitbashIfNeeded: (emit = true) => {
       if (
@@ -979,6 +1120,9 @@ export async function runSandboxedPiModelingAgent(
             skipRigQa: c.effectiveRemixMode === "kitbash",
           });
         }
+        const parentPreviewPath = editContext?.parentPreviewFilename
+          ? path.join(jobDir, editContext.parentPreviewFilename)
+          : undefined;
         onProgress("visual_critique", "独立视觉评审员正在评估四视图剪影、比例、接地与配色...");
         const critique = await runIndependentVisualCritique({
           config,
@@ -986,10 +1130,20 @@ export async function runSandboxedPiModelingAgent(
           archetype: c.route.archetype,
           compileResult: c.latestCompile,
           previewPngPath: c.latestCompile?.files.previewPng || path.join(jobDir, "preview.png"),
+          parentPreviewPngPath: parentPreviewPath,
           referenceThumbPath: c.preparedRef?.thumbPath || findExistingRefThumb(),
           editInstruction: editContext ? prompt : undefined,
         });
         c.visualCritique = critique;
+        if (critique.tokenUsage) {
+          c.tokenUsage.critic.input += critique.tokenUsage.input;
+          c.tokenUsage.critic.output += critique.tokenUsage.output;
+          c.tokenUsage.critic.total += critique.tokenUsage.total;
+          c.tokenUsage.totalInput += critique.tokenUsage.input;
+          c.tokenUsage.totalOutput += critique.tokenUsage.output;
+          c.tokenUsage.totalTokens += critique.tokenUsage.total;
+        }
+        c.saveSnapshotIfValid("critique");
         onProgress(
           "visual_critique_done",
           `独立视觉评审：${critique.scores.overall}/100 (${critique.pass ? "PASS" : "需精修"} · ${critique.mode}) — ${critique.summary}`,
@@ -1063,6 +1217,9 @@ export async function runSandboxedPiModelingAgent(
           completedRounds = round;
 
           if (fs.existsSync(c.sourcePath)) {
+            const parentPreviewPath = editContext?.parentPreviewFilename
+              ? path.join(jobDir, editContext.parentPreviewFilename)
+              : undefined;
             // Re-run independent critic on the updated preview!
             c.visualCritique = await runIndependentVisualCritique({
               config,
@@ -1070,9 +1227,19 @@ export async function runSandboxedPiModelingAgent(
               archetype: c.route.archetype,
               compileResult: c.latestCompile,
               previewPngPath: c.latestCompile?.files.previewPng || path.join(jobDir, "preview.png"),
+              parentPreviewPngPath: parentPreviewPath,
               referenceThumbPath: c.preparedRef?.thumbPath || findExistingRefThumb(),
               editInstruction: editContext ? prompt : undefined,
             });
+            if (c.visualCritique.tokenUsage) {
+              c.tokenUsage.critic.input += c.visualCritique.tokenUsage.input;
+              c.tokenUsage.critic.output += c.visualCritique.tokenUsage.output;
+              c.tokenUsage.critic.total += c.visualCritique.tokenUsage.total;
+              c.tokenUsage.totalInput += c.visualCritique.tokenUsage.input;
+              c.tokenUsage.totalOutput += c.visualCritique.tokenUsage.output;
+              c.tokenUsage.totalTokens += c.visualCritique.tokenUsage.total;
+            }
+            c.saveSnapshotIfValid(`refine_${round}`);
             onProgress(
               "visual_critique_done",
               `精修第 ${round} 轮复评：${c.visualCritique.scores.overall}/100 (${c.visualCritique.pass ? "PASS" : "继续"} · ${c.visualCritique.mode})`,
@@ -1099,10 +1266,42 @@ export async function runSandboxedPiModelingAgent(
     },
     {
       id: "rig",
-      label: "动作绑骨校验 (Rig QA)",
+      label: "动作绑骨校验与自动修补 (Rig QA)",
       shouldSkip: (c) =>
         c.effectiveRemixMode === "kitbash" ? "Kitbash mode preserves external base mesh" : false,
       run: async (c) => {
+        // Restore best watertight snapshot before rig finalization if latest refine broke compilation or regressed
+        const bestBeforeRig = selectBestSnapshot(c.snapshots);
+        if (bestBeforeRig) {
+          const curScore =
+            c.latestCompile?.ok
+              ? computeCompositeQualityScore(
+                  c.visualCritique?.scores.overall ?? c.latestCompile.rigQa.score,
+                  c.latestCompile.rigQa.score,
+                  c.latestCompile.rigQa.ok,
+                )
+              : -1;
+          if (!c.latestCompile?.ok || bestBeforeRig.compositeScore > curScore) {
+            for (const fname of ["source.sculta", "model.glb", "preview.png", "blueprint.svg", "rig.json"]) {
+              const snapFile = path.join(bestBeforeRig.snapshotDir, fname);
+              if (fs.existsSync(snapFile)) {
+                fs.copyFileSync(snapFile, path.join(jobDir, fname));
+              }
+            }
+            c.latestCompile = bestBeforeRig.compileResult;
+            if (bestBeforeRig.visualCritique) c.visualCritique = bestBeforeRig.visualCritique;
+            c.bestSnapshotRestored = {
+              iteration: bestBeforeRig.iteration,
+              compositeScore: bestBeforeRig.compositeScore,
+            };
+            onProgress(
+              "best_snapshot_restored",
+              `Best-of-N 择优回滚：恢复第 ${bestBeforeRig.iteration} 轮最高分水密快照 (综合分 ${bestBeforeRig.compositeScore})`,
+              { iteration: bestBeforeRig.iteration, compositeScore: bestBeforeRig.compositeScore },
+            );
+          }
+        }
+
         if (!c.latestCompile && fs.existsSync(c.sourcePath)) {
           c.latestCompile = await compileScultaInJobDir({
             jobDir,
@@ -1111,10 +1310,96 @@ export async function runSandboxedPiModelingAgent(
             scultaBin: config.scultaBin,
           });
         }
+
+        // Deterministic Rig Auto-Patcher: automatically apply `# @bind` / `# @joint` hints when fixable issues remain
+        if (
+          c.latestCompile?.ok &&
+          c.latestCompile.rigQa &&
+          (!c.latestCompile.rigQa.ok || c.latestCompile.rigQa.unboundParts.length > 0) &&
+          c.latestCompile.rigQa.autoFixHints.length > 0 &&
+          fs.existsSync(c.sourcePath)
+        ) {
+          const originalSrc = fs.readFileSync(c.sourcePath, "utf8");
+          const patchRes = applyRigAutoPatch(originalSrc, c.latestCompile.rigQa);
+          if (patchRes.patched) {
+            onProgress(
+              "rig_auto_patch",
+              `确定性 Rig Auto-Patcher 自动修补 ${patchRes.appliedHints.length} 项绑骨契约，正在零成本复编...`,
+              { appliedHints: patchRes.appliedHints },
+            );
+            const recompiled = await compileScultaInJobDir({
+              jobDir,
+              jobName,
+              scultaSource: patchRes.source,
+              scultaBin: config.scultaBin,
+            });
+            if (recompiled.ok && recompiled.rigQa.score >= c.latestCompile.rigQa.score) {
+              c.latestCompile = recompiled;
+              c.rigAutoPatched = patchRes.appliedHints;
+            } else {
+              // Keep pre-patch source if recompile regressed
+              fs.writeFileSync(c.sourcePath, originalSrc, "utf8");
+            }
+          }
+        }
+
+        // Optional Headless WebGL Kinematic Self-Check (opt-in via ENABLE_HEADLESS_WEBGL_QA=true)
+        let webglQaSummary: string | undefined;
+        if (config.enableHeadlessWebglQa && c.latestCompile?.ok && jobId) {
+          try {
+            const { chromium } = await import("playwright");
+            const browser = await chromium.launch({
+              headless: true,
+              executablePath: config.browserExecutable || undefined,
+              args: ["--use-gl=angle", "--use-angle=swiftshader", "--enable-unsafe-swiftshader"],
+            });
+            try {
+              const page = await browser.newPage({ viewport: { width: 960, height: 640 } });
+              const base = `http://127.0.0.1:${config.port}`;
+              const tokenQuery = options.internalRenderToken
+                ? `?internalToken=${encodeURIComponent(options.internalRenderToken)}&tenantId=${encodeURIComponent(options.tenantId || "public")}`
+                : "";
+              const modelUrl = `${base}/api/v1/jobs/${jobId}/artifacts/model.glb${tokenQuery}`;
+              const rigUrl = `${base}/api/v1/jobs/${jobId}/artifacts/rig.json${tokenQuery}`;
+              await page.goto(base, { waitUntil: "domcontentloaded", timeout: 15_000 });
+              await page.waitForFunction(
+                () => Boolean((globalThis as unknown as { __NUWA_QA__?: { ready?: boolean } }).__NUWA_QA__?.ready),
+                { timeout: 12_000 },
+              );
+              const report = await page.evaluate(
+                async ({ mUrl, rUrl }) => {
+                  const qa = (globalThis as unknown as {
+                    __NUWA_QA__?: {
+                      loadAsset: (m: string, r?: string) => Promise<void>;
+                      runRigSelfCheck: () => { ok: boolean; score: number; detachedParts: string[] } | null;
+                    };
+                  }).__NUWA_QA__;
+                  if (!qa) return null;
+                  await qa.loadAsset(mUrl, rUrl);
+                  return qa.runRigSelfCheck();
+                },
+                { mUrl: modelUrl, rUrl: rigUrl },
+              );
+              if (report) {
+                webglQaSummary = `WebGL 5-Pose Self-Check ${report.score}/100 (${report.ok ? "PASS" : "WARN"}${
+                  report.detachedParts.length ? `, detached: ${report.detachedParts.join(",")}` : ""
+                })`;
+                onProgress("webgl_rig_qa", webglQaSummary, { webglReport: report });
+              }
+            } finally {
+              await browser.close();
+            }
+          } catch (err) {
+            webglQaSummary = `Headless WebGL QA skipped (${err instanceof Error ? err.message.slice(0, 80) : "unavailable"})`;
+          }
+        }
+
         const rigQa = c.latestCompile?.rigQa;
         return {
           summary: rigQa
-            ? `Rig QA ${rigQa.score}/100 (${rigQa.ok ? "PASS" : "WARN"} · ${rigQa.boundParts}/${rigQa.totalParts} parts bound)`
+            ? `Rig QA ${rigQa.score}/100 (${rigQa.ok ? "PASS" : "WARN"} · ${rigQa.boundParts}/${rigQa.totalParts} parts bound${
+                c.rigAutoPatched.length ? ` · auto-patched ${c.rigAutoPatched.length}` : ""
+              }${webglQaSummary ? ` · ${webglQaSummary}` : ""})`
             : "No rig report",
           output: rigQa
             ? {
@@ -1123,6 +1408,9 @@ export async function runSandboxedPiModelingAgent(
                 archetype: rigQa.archetype,
                 boundParts: rigQa.boundParts,
                 unboundCount: rigQa.unboundParts.length,
+                isolatedParts: rigQa.isolatedParts,
+                autoPatchedCount: c.rigAutoPatched.length,
+                webglQaSummary,
               }
             : undefined,
         };
@@ -1184,6 +1472,7 @@ export async function runSandboxedPiModelingAgent(
         stages: pipelineRes.stages,
         compileResult: ctx.latestCompile,
         visualCritique: ctx.visualCritique || undefined,
+        tokenUsage: ctx.tokenUsage,
         referenceUsed: ctx.preparedRef
           ? {
               asset: ctx.preparedRef.asset,
@@ -1196,11 +1485,14 @@ export async function runSandboxedPiModelingAgent(
     }
 
     if (pipelineRes.status === "failed") {
+      const wasCancelled = Boolean(options.abortSignal?.aborted || pipelineRes.error?.includes("cancelled"));
       return {
         ok: false,
+        cancelled: wasCancelled,
         stages: pipelineRes.stages,
         compileResult: ctx.latestCompile,
         visualCritique: ctx.visualCritique || undefined,
+        tokenUsage: ctx.tokenUsage,
         summary: ctx.assistantSummary,
         error: pipelineRes.error || `Stage ${pipelineRes.failedStageId} failed`,
       };
@@ -1211,6 +1503,9 @@ export async function runSandboxedPiModelingAgent(
       stages: pipelineRes.stages,
       compileResult: ctx.latestCompile,
       visualCritique: ctx.visualCritique || undefined,
+      bestSnapshotRestored: ctx.bestSnapshotRestored,
+      rigAutoPatched: ctx.rigAutoPatched.length > 0 ? ctx.rigAutoPatched : undefined,
+      tokenUsage: ctx.tokenUsage,
       referenceUsed: ctx.preparedRef
         ? {
             asset: ctx.preparedRef.asset,

@@ -1,7 +1,7 @@
 import fs from "node:fs";
 import path from "node:path";
 
-export type ModelArchetype = "quadruped" | "avian" | "aquatic" | "biped";
+export type ModelArchetype = "quadruped" | "avian" | "aquatic" | "biped" | "prop" | "mecha";
 
 export interface ArchetypeRoute {
   archetype: ModelArchetype;
@@ -10,8 +10,14 @@ export interface ArchetypeRoute {
   adaptationChecklist: string[];
 }
 
+const MECHA_RE =
+  /(机甲|高达|机器人|机械战士|赛博战士|机兵|泰坦|战甲|机器人公仔|mecha|gundam|mech\b|robot|android|cyborg|exosuit|automaton)/i;
+
+const PROP_RE =
+  /(台灯|灯笼|路灯|提灯|椅子|扶手椅|桌子|茶几|花瓶|陶罐|茶壶|茶盏|奖杯|宝箱|木箱|宝剑|长剑|盾牌|武器|魔杖|吉他|相机|音响|汽车|跑车|飞船|战舰|火箭|房子|小屋|亭子|塔|城堡|书架|家具|器皿|道具|饰品|皇冠|王冠|头盔|头骨|lantern|lamp|chair|table|vase|teapot|trophy|chest|sword|shield|wand|guitar|camera|speaker|car|spaceship|rocket|house|pavilion|tower|castle|furniture|prop|artifact|relic|weapon|vehicle|architecture|building)/i;
+
 const BIPED_OVERRIDE_RE =
-  /(拟人|人形|直立|站立公仔|穿衣|手办公仔|人物|女孩|男孩|少年|少女|宇航员|机器人|战士|骑士|法师|公仔|人偶|humanoid|anthro|biped|chibi\s*doll|plush\s*doll|astronaut|robot|girl|boy|knight|character)/i;
+  /(拟人|人形|直立|站立公仔|穿衣|手办公仔|人物|女孩|男孩|少年|少女|宇航员|战士|骑士|法师|公仔|人偶|humanoid|anthro|biped|chibi\s*doll|plush\s*doll|astronaut|girl|boy|knight|character)/i;
 
 const AVIAN_RE =
   /(凤凰|凤|朱雀|鸟|鹰|老鹰|猫头鹰|天鹅|仙鹤|白鹤|鹦鹉|企鹅|鸽子|乌鸦|孔雀|飞龙|翼龙|天马|翅膀|飞禽|phoenix|bird|eagle|hawk|owl|swan|crane|parrot|penguin|peacock|raven|pigeon|dragon|griffin|wyvern)/i;
@@ -40,6 +46,8 @@ export function routeArchetypeFromPrompt(
   let archetype: ModelArchetype;
   if (override) {
     archetype = override;
+  } else if (MECHA_RE.test(text)) {
+    archetype = "mecha";
   } else if (BIPED_OVERRIDE_RE.test(text)) {
     archetype = "biped";
   } else if (AVIAN_RE.test(text)) {
@@ -48,8 +56,36 @@ export function routeArchetypeFromPrompt(
     archetype = "aquatic";
   } else if (QUADRUPED_RE.test(text)) {
     archetype = "quadruped";
+  } else if (PROP_RE.test(text)) {
+    archetype = "prop";
   } else {
     archetype = "biped";
+  }
+
+  if (archetype === "mecha") {
+    return {
+      archetype,
+      templatePath: path.resolve(cwd, "sculta/templates/mecha-robot.sculta"),
+      templateLabel: "Articulated 15-Joint Hard-Surface Mecha Golden Template (beveled armor, visor, thruster pack)",
+      adaptationChecklist: [
+        "Keep `# @archetype mecha` with crisp beveled hard-surface armor plates (`box`/`cyl`/`extrude2d` + `bevel`), symmetric A-Pose, 15 articulated joints (`# @joint`), and flat grounded mecha feet strictly at `z = 0`.",
+        "Use high-contrast industrial materials: matte ceramic/painted armor plates + metallic graphite inner joints + glossy glowing cyan/amber visor (`eye_gloss` / `optic_*`).",
+        "Keep ALL helmet/visor/antenna/ear-pod parts bound to `head`; keep left/right arms and legs as separate named parts (never `mirror(\"x\")` on movable limbs).",
+      ],
+    };
+  }
+
+  if (archetype === "prop") {
+    return {
+      archetype,
+      templatePath: path.resolve(cwd, "sculta/templates/prop-object.sculta"),
+      templateLabel: "Hard-Surface Stylized Prop / Architecture Golden Template (beveled crisp forms, grounded base)",
+      adaptationChecklist: [
+        "CRITICAL: Keep `# @archetype prop` — do NOT add humanoid limbs, eyes, or A-Pose character anatomy! Focus 100% on authentic hard-surface product/architectural silhouette, beveled edges, structural joints, and grounded base strictly at `z = 0`.",
+        "Declare lightweight showcase joints `# @joint hips 0 0 0.06` (base) and `# @joint chest 0 0 <midZ>` (main body) and `# @bind` every exported part cleanly so studio turntable & showcase animations stay cohesive.",
+        "Combine `revolve`, `extrude2d`, `bevel`, `sweep`, and `tube` with 3-5 contrasting PBR materials (e.g. brushed brass, dark bronze, frosted amber glass, ceramic, lacquered wood).",
+      ],
+    };
   }
 
   if (archetype === "quadruped") {

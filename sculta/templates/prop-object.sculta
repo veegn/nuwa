@@ -1,0 +1,110 @@
+# Golden Template — Hard-Surface Stylized Prop (Default: Studio Brass & Amber Lantern)
+# Archetype: prop (grounded architectural/product silhouette at z = 0, beveled crisp forms,
+#            zero humanoid distortion, clean root turntable pivot for studio showcase)
+#
+# @archetype prop
+# @joint hips 0.000 0.000 0.060
+# @joint chest 0.000 0.000 0.440
+#
+# @bind base_plinth hips
+# @bind collar_bottom chest
+# @bind lantern_core chest
+# @bind flame_crystal chest
+# @bind pillar_fl chest
+# @bind pillar_fr chest
+# @bind pillar_bl chest
+# @bind pillar_br chest
+# @bind collar_top chest
+# @bind lantern_roof chest
+# @bind roof_finial chest
+# @bind carry_handle chest
+
+units("m")
+
+# ---- 1. Grounded Stepped Pedestal strictly at z = 0 ----
+base_plinth = revolve([
+    (0.0, 0.00),
+    (0.24, 0.00),
+    (0.24, 0.045),
+    (0.21, 0.065),
+    (0.185, 0.095),
+    (0.165, 0.125),
+    (0.0, 0.130)
+], segs=8) | align_z0(0.0) | smooth(20) | mat("bronze_dark", color=(0.20, 0.21, 0.26), metallic=0.65, roughness=0.38)
+
+collar_bottom = revolve([
+    (0.0, 0.115),
+    (0.175, 0.120),
+    (0.190, 0.155),
+    (0.175, 0.190),
+    (0.0, 0.195)
+], segs=24) | smooth(32) | mat("brass_gold", color=(0.86, 0.68, 0.34), metallic=0.78, roughness=0.28)
+
+# ---- 2. Warm Frosted Glass Core & Inner Ember Crystal ----
+lantern_core = revolve([
+    (0.0, 0.180),
+    (0.125, 0.190),
+    (0.145, 0.360),
+    (0.135, 0.540),
+    (0.118, 0.625),
+    (0.0, 0.635)
+], segs=32) | smooth(50) | vcolor(low=(0.94, 0.56, 0.20), high=(0.99, 0.88, 0.58), axis="z", ao=0.10) | mat("amber_glass", color=(1.0, 1.0, 1.0), roughness=0.18)
+
+flame_crystal = revolve([
+    (0.0, 0.270),
+    (0.048, 0.360),
+    (0.054, 0.435),
+    (0.024, 0.525),
+    (0.0, 0.565)
+], segs=12) | smooth(20) | mat("ember_core", color=(1.0, 0.82, 0.32), roughness=0.12)
+
+# ---- 3. Four Crisp Beveled Corner Pillars (embedded deeply into top & bottom collars) ----
+def make_pillar(sx=1, sy=1) = (
+    box(0.032, 0.032, 0.490)
+    | bevel("all", 0.006, segs=2)
+    | rot(0, 0, 45)
+    | move(sx * 0.142, sy * 0.142, 0.410)
+    | smooth(25)
+)
+
+pillar_fl = make_pillar(-1, -1) | mat("bronze_dark", color=(0.20, 0.21, 0.26), metallic=0.65, roughness=0.38)
+pillar_fr = make_pillar(1, -1) | mat("bronze_dark", color=(0.20, 0.21, 0.26), metallic=0.65, roughness=0.38)
+pillar_bl = make_pillar(-1, 1) | mat("bronze_dark", color=(0.20, 0.21, 0.26), metallic=0.65, roughness=0.38)
+pillar_br = make_pillar(1, 1) | mat("bronze_dark", color=(0.20, 0.21, 0.26), metallic=0.65, roughness=0.38)
+
+# ---- 4. Sculpted Top Crown, Pagoda Canopy, Finial & Swept Carry Handle ----
+collar_top = revolve([
+    (0.0, 0.610),
+    (0.185, 0.615),
+    (0.205, 0.650),
+    (0.185, 0.680),
+    (0.0, 0.685)
+], segs=24) | smooth(32) | mat("brass_gold", color=(0.86, 0.68, 0.34), metallic=0.78, roughness=0.28)
+
+lantern_roof = revolve([
+    (0.0, 0.670),
+    (0.255, 0.675),
+    (0.245, 0.705),
+    (0.185, 0.755),
+    (0.115, 0.825),
+    (0.068, 0.875),
+    (0.0, 0.895)
+], segs=8) | smooth(24) | vcolor(low=(0.18, 0.24, 0.32), high=(0.30, 0.42, 0.52), axis="z", ao=0.18) | mat("slate_canopy", color=(1.0, 1.0, 1.0), metallic=0.42, roughness=0.45)
+
+roof_finial = revolve([
+    (0.0, 0.875),
+    (0.052, 0.885),
+    (0.036, 0.925),
+    (0.055, 0.960),
+    (0.022, 1.010),
+    (0.0, 1.035)
+], segs=24) | smooth(40) | mat("brass_gold", color=(0.90, 0.72, 0.36), metallic=0.82, roughness=0.24)
+
+_handle_path = bezier([
+    (-0.145, 0.0, 0.745),
+    (-0.185, 0.0, 0.995),
+    (0.000, 0.0, 1.135),
+    (0.185, 0.0, 0.995),
+    (0.145, 0.0, 0.745)
+], segs=28)
+carry_handle = tube(_handle_path, r=0.014) | smooth(40) | mat("brass_gold", color=(0.88, 0.70, 0.34), metallic=0.80, roughness=0.26)

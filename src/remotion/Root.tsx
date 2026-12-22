@@ -13,6 +13,14 @@ export const RemotionRoot: React.FC = () => {
         id="KnowledgeVideo"
         component={KnowledgeVideo}
         defaultProps={DEFAULT_VIDEO_PROPS}
+        calculateMetadata={({ props }: { props: KnowledgeVideoProps }) => {
+          const acts = props.storyboard?.acts;
+          const totalFrames =
+            acts && acts.length > 0
+              ? acts.reduce((acc: number, a) => acc + Math.max(60, a.durationFrames || 120), 0)
+              : 360;
+          return { durationInFrames: totalFrames };
+        }}
         durationInFrames={360}
         fps={30}
         width={1920}

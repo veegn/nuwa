@@ -18,7 +18,7 @@ import os from "node:os";
 import path from "node:path";
 import { createSaasServer } from "../dist-server/index.js";
 import { loadConfig } from "../dist-server/config.js";
-import { resolveLlmRuntime } from "../dist-server/services/llmConfig.js";
+import { resolveLlmRuntime, resolveLlmRuntimeForRole } from "../dist-server/services/llmConfig.js";
 import { routeArchetypeFromPrompt } from "../dist-server/services/archetypeRouter.js";
 import {
   classifyAllowedCcLicense,
@@ -33,13 +33,20 @@ import {
   resolveLocalReferenceSheetPath,
 } from "../dist-server/services/turnaroundGenerator.js";
 import { inspectGlbBounds, mergeBaseAndAddonsGlb } from "../dist-server/services/glbKitbasher.js";
-import { runRigQaValidation } from "../dist-server/services/rigQaValidator.js";
+import {
+  analyzePartConnectivity,
+  applyRigAutoPatch,
+  runRigQaValidation,
+} from "../dist-server/services/rigQaValidator.js";
 import { parseRigMetadata } from "../dist-server/services/scultaCompiler.js";
 import { SqliteJobStore } from "../dist-server/services/jobStore.js";
 import { SaasJobManager } from "../dist-server/services/jobManager.js";
 import { markStageResumed, runStagePipeline } from "../dist-server/services/modelingPipeline.js";
 import { buildDeterministicCritique, parseVisualCritiqueJson } from "../dist-server/services/visualCritic.js";
 import { ORCHESTRATOR_TOOLS } from "../dist-server/services/agentChatService.js";
+import { selectBestSnapshot } from "../dist-server/services/piAgentRunner.js";
+import { convertGlbBufferToBinaryStl, convertGlbBufferToUsdz } from "../dist-server/services/meshExporter.js";
+import { buildDeterministicStoryboard } from "../dist-server/services/storyboardGenerator.js";
 
 async function waitForJobDone(baseUrl, jobId, apiKey, timeoutMs = 30000) {
   const deadline = Date.now() + timeoutMs;
@@ -151,12 +158,75 @@ async function main() {
   assert.equal(mergedBuf.readUInt32LE(0), 0x46546c67, "Merged file must have valid glTF magic header");
   assert.ok(mergedBuf.length > fs.statSync(sampleGlb).size, "Merged GLB should combine base + addons");
 
-  // Verify Archetype Router selects natural animal archetypes (not humanoid) unless explicitly requested
+  // Verify Archetype Router selects natural animal, prop & mecha archetypes accurately
   assert.equal(routeArchetypeFromPrompt("帮我生成一个小兔子，需要会跳跃，竖耳朵动作").archetype, "quadruped");
   assert.equal(routeArchetypeFromPrompt("生成一只小狐狸").archetype, "quadruped");
   assert.equal(routeArchetypeFromPrompt("生成一只凤凰").archetype, "avian");
   assert.equal(routeArchetypeFromPrompt("生成一只海豚").archetype, "aquatic");
   assert.equal(routeArchetypeFromPrompt("生成一个穿衣服的拟人小熊手办").archetype, "biped");
+  assert.equal(routeArchetypeFromPrompt("制作一盏黄铜复古提灯").archetype, "prop");
+  assert.equal(routeArchetypeFromPrompt("生成一台蓝白配色的Q版机甲战士").archetype, "mecha");
+
+  // Verify P0 Role-Based LLM Model Tiering (Orchestrator / Author / Critic)
+  const tieredCfg = loadConfig(process.cwd(), { skipDotEnv: true });
+  tieredCfg.llm = {
+    ...tieredCfg.llm,
+    provider: "custom",
+    baseUrl: "https://gateway.example.com/v1",
+    apiKey: "sk-base",
+    model: "base-model",
+  };
+  tieredCfg.llmRoles = {
+    orchestrator: { ...tieredCfg.llm, model: "fast-orchestrator-mini" },
+    author: { ...tieredCfg.llm, model: "strong-author-sonnet" },
+    critic: { ...tieredCfg.llm, model: "vision-critic-pro" },
+  };
+  assert.equal(resolveLlmRuntimeForRole(tieredCfg, "orchestrator").summary.modelId, "fast-orchestrator-mini");
+  assert.equal(resolveLlmRuntimeForRole(tieredCfg, "author").summary.modelId, "strong-author-sonnet");
+  assert.equal(resolveLlmRuntimeForRole(tieredCfg, "critic").summary.modelId, "vision-critic-pro");
+
+  // Verify P0 Best-of-N Snapshot Selector
+  const pickedBest = selectBestSnapshot([
+    { iteration: 1, watertight: true, rigOk: true, rigScore: 95, visualScore: 84, compositeScore: 96 },
+    { iteration: 2, watertight: true, rigOk: false, rigScore: 70, visualScore: 68, compositeScore: 69 },
+    { iteration: 3, watertight: false, rigOk: true, rigScore: 100, visualScore: 99, compositeScore: 108 },
+  ]);
+  assert.equal(pickedBest?.iteration, 1, "Best-of-N must restore highest-scoring watertight snapshot");
+
+  // Verify P1 Pure-Node Binary STL & Apple USDZ Exporters on sample GLB
+  const sampleGlbBuf = fs.readFileSync(sampleGlb);
+  const stlOut = convertGlbBufferToBinaryStl(sampleGlbBuf, 100);
+  assert.ok(stlOut.triangleCount > 100, "Binary STL export must extract triangles");
+  assert.equal(stlOut.buffer.length, 84 + stlOut.triangleCount * 50, "Binary STL length must match 84 + 50*N");
+  assert.equal(stlOut.buffer.readUInt32LE(80), stlOut.triangleCount);
+  const usdzOut = convertGlbBufferToUsdz(sampleGlbBuf);
+  assert.ok(usdzOut.meshCount > 0, "USDZ export must include meshes");
+  assert.equal(usdzOut.buffer.readUInt32LE(0), 0x04034b50, "USDZ must start with ZIP local file header");
+  assert.ok(usdzOut.buffer.includes(Buffer.from("#usda 1.0")), "USDZ archive must contain valid model.usda");
+
+  // Verify P1 Spatial Part Connectivity Analysis (catches floating disconnected parts)
+  const connRes = analyzePartConnectivity([
+    { name: "base", bbox: { minX: -0.2, minY: -0.2, minZ: 0, maxX: 0.2, maxY: 0.2, maxZ: 0.4 } },
+    { name: "torso", bbox: { minX: -0.15, minY: -0.15, minZ: 0.35, maxX: 0.15, maxY: 0.15, maxZ: 0.8 } },
+    { name: "detached_hat", bbox: { minX: -0.1, minY: -0.1, minZ: 1.05, maxX: 0.1, maxY: 0.1, maxZ: 1.2 } },
+  ]);
+  assert.equal(connRes.componentCount, 2);
+  assert.equal(connRes.isolatedParts[0]?.name, "detached_hat");
+  assert.ok(connRes.isolatedParts[0]?.nearestGapMeters >= 0.24);
+
+  // Verify P0 Deterministic Storyboard Generator adapts to prop & mecha subjects
+  const mechaSb = buildDeterministicStoryboard({
+    title: "RX-Nuwa 机甲",
+    prompt: "蓝白配色可动硬表面机甲",
+    archetype: "mecha",
+    partCount: 21,
+    jointCount: 15,
+    rigScore: 100,
+  });
+  assert.equal(mechaSb.archetype, "mecha");
+  assert.equal(mechaSb.acts.length, 3);
+  assert.equal(mechaSb.acts[0].title, "RX-Nuwa 机甲");
+  assert.equal(mechaSb.acts[0].preset, "cyber-metal");
 
   // Verify deterministic Action Rigging Self-QA Validator catches unbound parts, swapped L/R signs & cranial misbinds
   const brokenSculta = `
@@ -199,6 +269,12 @@ async function main() {
     brokenRigQa.severeWarnings.some((w) => w.includes("eye_left_gloss") && w.includes("hips")),
     "Cranial eye bound to hips must be flagged",
   );
+
+  // Verify P0 Deterministic Rig Auto-Patcher fixes missing @bind & cranial misbind cleanly
+  const patchedRes = applyRigAutoPatch(brokenSculta, brokenRigQa);
+  assert.equal(patchedRes.patched, true, "applyRigAutoPatch must patch fixable Rig QA hints");
+  assert.ok(patchedRes.source.includes("# @bind beret_hat head"), "Patched source must bind beret_hat -> head");
+  assert.ok(patchedRes.source.includes("# @bind eye_left_gloss head"), "Patched source must rebind eye_left_gloss -> head");
 
   // Verify LLM custom endpoint + official provider resolution directly
   const customRuntime = resolveLlmRuntime(config.llm);
@@ -851,6 +927,10 @@ async function main() {
       "edit_model",
       "generate_turnaround",
       "rebind_part",
+      "set_part_material",
+      "cancel_job",
+      "rollback_version",
+      "edit_storyboard",
       "render_video",
       "inspect_job",
     ]) {
@@ -869,6 +949,130 @@ async function main() {
     assert.equal(chatRebindData.action, "tool_executed");
     assert.equal(chatRebindData.toolResults?.[0]?.tool, "rebind_part");
     assert.equal(chatRebindData.toolResults?.[0]?.ok, true);
+    assert.ok(chatRebindData.conversationId?.startsWith("conv_"), "Chat turn must return persisted conversationId");
+
+    // 17. P1 Verify Persistent Conversation History & Multi-Tenant Isolation
+    const convGetRes = await fetch(`${baseUrl}/api/v1/agent/conversations/${chatRebindData.conversationId}`, {
+      headers: { "X-API-Key": "sk_test_tenant_a" },
+    });
+    assert.equal(convGetRes.status, 200);
+    const convGetData = await convGetRes.json();
+    assert.equal(convGetData.conversation.messages.length, 2);
+    const convCrossTenant = await fetch(`${baseUrl}/api/v1/agent/conversations/${chatRebindData.conversationId}`, {
+      headers: { "X-API-Key": "sk_test_tenant_b" },
+    });
+    assert.equal(convCrossTenant.status, 404, "Cross-tenant conversation access must return 404");
+
+    // 18. P1 Verify Per-Part Material Overrides (API + Orchestrator Tool) & STL/USDZ Lazy Artifact Export
+    const matChatRes = await fetch(`${baseUrl}/api/v1/agent/chat`, {
+      method: "POST",
+      headers: { "Content-Type": "application/json", "X-API-Key": "sk_test_tenant_a" },
+      body: JSON.stringify({
+        message: "把 beret_hat 材质改为 cyber-metal",
+        activeJobId: jobId,
+        conversationId: chatRebindData.conversationId,
+      }),
+    });
+    assert.equal(matChatRes.status, 200);
+    const matChatData = await matChatRes.json();
+    assert.equal(matChatData.action, "tool_executed");
+    assert.equal(matChatData.toolResults?.[0]?.tool, "set_part_material");
+
+    const matGetRes = await fetch(`${baseUrl}/api/v1/jobs/${jobId}/materials`, {
+      headers: { "X-API-Key": "sk_test_tenant_a" },
+    });
+    assert.equal(matGetRes.status, 200);
+    const matGetData = await matGetRes.json();
+    assert.equal(matGetData.materials.beret_hat?.preset, "cyber-metal");
+
+    for (const [exportFile, minBytes] of [
+      ["model.stl", 512],
+      ["model.usdz", 512],
+      ["materials.json", 20],
+    ]) {
+      const expRes = await fetch(`${baseUrl}/api/v1/jobs/${jobId}/artifacts/${exportFile}`, {
+        headers: { "X-API-Key": "sk_test_tenant_a" },
+      });
+      assert.equal(expRes.status, 200, `Export artifact ${exportFile} must return 200`);
+      const expBuf = Buffer.from(await expRes.arrayBuffer());
+      assert.ok(expBuf.length >= minBytes, `Export artifact ${exportFile} must be >= ${minBytes} bytes`);
+    }
+
+    // 19. P0+P1 Verify Dynamic Storyboard GET/POST + Job Lineage Tree + Cancel Endpoint + Queue Isolation Stats
+    const sbGetRes = await fetch(`${baseUrl}/api/v1/jobs/${jobId}/storyboard`, {
+      headers: { "X-API-Key": "sk_test_tenant_a" },
+    });
+    assert.equal(sbGetRes.status, 200);
+    const sbGetData = await sbGetRes.json();
+    assert.equal(sbGetData.storyboard.acts.length, 3);
+
+    const sbPostRes = await fetch(`${baseUrl}/api/v1/jobs/${jobId}/storyboard`, {
+      method: "POST",
+      headers: { "Content-Type": "application/json", "X-API-Key": "sk_test_tenant_a" },
+      body: JSON.stringify({ title: "小熊定制展示片" }),
+    });
+    assert.equal(sbPostRes.status, 200);
+    const sbPostData = await sbPostRes.json();
+    assert.equal(sbPostData.storyboard.title, "小熊定制展示片");
+
+    const lineageRes = await fetch(`${baseUrl}/api/v1/jobs/${jobId}/lineage`, {
+      headers: { "X-API-Key": "sk_test_tenant_a" },
+    });
+    assert.equal(lineageRes.status, 200);
+    const lineageData = await lineageRes.json();
+    assert.equal(lineageData.rootJobId, jobId);
+    assert.ok(lineageData.versions.length >= 2, "Lineage must include original v1 and forked v2");
+
+    // Cancel a fresh queued/waiting HITL job cleanly
+    const cancelTargetRes = await fetch(`${baseUrl}/api/v1/jobs/generate`, {
+      method: "POST",
+      headers: { "Content-Type": "application/json", "X-API-Key": "sk_test_tenant_a" },
+      body: JSON.stringify({
+        name: "cancel-test-job",
+        prompt: "制作一盏黄铜提灯",
+        interactive: true,
+      }),
+    });
+    assert.equal(cancelTargetRes.status, 202);
+    const cancelTargetJobId = (await cancelTargetRes.json()).job.id;
+    const cancelApiRes = await fetch(`${baseUrl}/api/v1/jobs/${cancelTargetJobId}/cancel`, {
+      method: "POST",
+      headers: { "Content-Type": "application/json", "X-API-Key": "sk_test_tenant_a" },
+      body: JSON.stringify({}),
+    });
+    assert.equal(cancelApiRes.status, 200);
+    const cancelApiData = await cancelApiRes.json();
+    assert.equal(cancelApiData.ok, true);
+    assert.equal(cancelApiData.job.status, "cancelled");
+
+    // Verify new `prop` and `mecha` Golden Templates compile watertight & pass Rig Self-QA via SaaS API
+    for (const [tplName, tplPath, expectedArch] of [
+      ["prop-lantern", "sculta/templates/prop-object.sculta", "prop"],
+      ["mecha-unit", "sculta/templates/mecha-robot.sculta", "mecha"],
+    ]) {
+      const tplSource = fs.readFileSync(path.resolve(process.cwd(), tplPath), "utf8");
+      const subRes = await fetch(`${baseUrl}/api/v1/jobs/generate`, {
+        method: "POST",
+        headers: { "Content-Type": "application/json", "X-API-Key": "sk_test_tenant_a" },
+        body: JSON.stringify({ name: tplName, scultaSource: tplSource }),
+      });
+      assert.equal(subRes.status, 202);
+      const subJobId = (await subRes.json()).job.id;
+      const doneTpl = await waitForJobDone(baseUrl, subJobId, "sk_test_tenant_a");
+      assert.equal(doneTpl.status, "succeeded", `Template ${tplName} failed: ${doneTpl.error}`);
+      assert.equal(doneTpl.telemetry?.watertight, true);
+      assert.equal(doneTpl.telemetry?.rigQa?.ok, true, `Template ${tplName} must pass Rig Self-QA`);
+      assert.equal(doneTpl.telemetry?.rigQa?.isolatedCount ?? 0, 0, `Template ${tplName} must have 0 floating parts`);
+      const rigJ = await (
+        await fetch(`${baseUrl}/api/v1/jobs/${subJobId}/artifacts/rig.json`, {
+          headers: { "X-API-Key": "sk_test_tenant_a" },
+        })
+      ).json();
+      assert.equal(rigJ.archetype, expectedArch);
+    }
+
+    assert.equal(health.queue.queueIsolation, true, "Health must advertise queueIsolation=true");
+    assert.ok(health.llmRoles?.orchestrator && health.llmRoles?.author && health.llmRoles?.critic);
 
     console.log(
       JSON.stringify(
@@ -903,6 +1107,13 @@ async function main() {
             "stage_pipeline_checkpoint_and_resume_ok",
             "independent_visual_critic_rubric_ok",
             "tool_calling_orchestrator_ok",
+            "model_tiering_roles_ok",
+            "best_of_n_snapshot_selector_ok",
+            "rig_auto_patcher_and_connectivity_ok",
+            "prop_and_mecha_archetypes_watertight_ok",
+            "dynamic_storyboard_and_per_part_materials_ok",
+            "stl_and_usdz_binary_exporters_ok",
+            "persistent_conversations_lineage_cancel_queue_isolation_ok",
           ],
         },
         null,

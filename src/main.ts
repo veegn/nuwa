@@ -11,7 +11,11 @@ import {
   type ModelArchetype,
   type ModelRigConfig,
 } from "./rig/autoRig";
-import { applyMaterialPreset, type MaterialPresetId } from "./materials/presets";
+import {
+  applyMaterialPreset,
+  type MaterialPresetId,
+  type PartMaterialOverridesMap,
+} from "./materials/presets";
 import { createTheatreCameraRig, type TheatreCameraRig } from "./camera/theatreRig";
 import { LiveScultaDraftRenderer } from "./viewer/liveScultaDraft";
 import { runWebglRigSelfCheck, type WebglRigSelfCheckReport } from "./rig/rigSelfCheck";
@@ -91,7 +95,7 @@ interface SaasJobDto {
   id: string;
   name: string;
   mode: string;
-  status: "queued" | "running" | "waiting_for_input" | "succeeded" | "failed";
+  status: "queued" | "running" | "waiting_for_input" | "succeeded" | "failed" | "cancelled";
   videoStatus?: string;
   preset?: string;
   prompt?: string;
@@ -457,11 +461,14 @@ async function initStudio() {
     skeletonBtn.classList.toggle("active", visible);
   };
 
+  let currentPartMaterials: PartMaterialOverridesMap | null = null;
+  let activeConversationId: string | undefined = undefined;
+
   const setPreset = (preset: MaterialPresetId) => {
     currentPreset = preset;
     clearSelectionHighlight();
     if (autoRig) {
-      applyMaterialPreset(autoRig.root, preset);
+      applyMaterialPreset(autoRig.root, preset, currentPartMaterials);
       if (wireframeEnabled) setMeshWireframe(autoRig.root, true);
     }
     if (selectedMesh) applySelectionHighlight(selectedMesh);
@@ -527,6 +534,20 @@ async function initStudio() {
       jump: "Leap 跃出水面",
       bow: "Dive 俯冲",
       apose: "Rest 基准姿",
+    },
+    prop: {
+      idle: "Turn 展台缓转",
+      wave: "Spin 360° 展示",
+      jump: "Hover 悬浮检视",
+      bow: "Tilt 俯角特写",
+      apose: "Rest 静态基准",
+    },
+    mecha: {
+      idle: "Idle 机甲待机",
+      wave: "Salute 敬礼挥臂",
+      jump: "Boost 推进升空",
+      bow: "Bow 装甲致礼",
+      apose: "A-Pose 基准",
     },
   };
 
@@ -790,21 +811,27 @@ async function initStudio() {
   const loadAsset = async (
     modelUrl: string,
     rigUrl?: string,
-    options?: { animateBuildUp?: boolean },
+    options?: { animateBuildUp?: boolean; materialsUrl?: string },
   ) => {
     if (!webglAvailable) {
       telemetryEl.textContent = "WebGL 不可用 · 安全交互模式";
       return;
     }
     telemetryEl.textContent = "Loading 3D asset...";
-    const [rigConfig, gltf] = await Promise.all([
+    const [rigConfig, gltf, loadedMaterials] = await Promise.all([
       rigUrl
         ? fetch(rigUrl)
             .then((r) => (r.ok ? (r.json() as Promise<ModelRigConfig>) : null))
             .catch(() => null)
         : Promise.resolve(null),
       loader.loadAsync(modelUrl),
+      options?.materialsUrl
+        ? fetch(options.materialsUrl)
+            .then((r) => (r.ok ? (r.json() as Promise<PartMaterialOverridesMap>) : null))
+            .catch(() => null)
+        : Promise.resolve(null),
     ]);
+    currentPartMaterials = loadedMaterials;
 
     if (autoRig) {
       scene.remove(autoRig.root);
@@ -820,7 +847,7 @@ async function initStudio() {
 
     autoRig = buildAutoRig(gltf.scene, rigConfig);
     scene.add(autoRig.root);
-    applyMaterialPreset(autoRig.root, currentPreset);
+    applyMaterialPreset(autoRig.root, currentPreset, currentPartMaterials);
     if (wireframeEnabled) setMeshWireframe(autoRig.root, true);
     autoRig.setSkeletonVisible(skeletonVisible);
     autoRig.applyAction(currentAction, frozenTimeSec ?? 0);
@@ -1139,6 +1166,8 @@ async function initStudio() {
     }
     const entries: Array<[string, string]> = [
       ["model.glb", "GLB"],
+      ["model.stl", "STL 打印"],
+      ["model.usdz", "AR USDZ"],
       ["preview.png", "四视图"],
       ["blueprint.svg", "蓝图"],
       ["source.sculta", "源码"],
@@ -1201,7 +1230,10 @@ async function initStudio() {
     composerForceNewMode = false;
     const modelUrl = withApiKeyQuery(job.artifacts["model.glb"]);
     const rigUrl = job.artifacts["rig.json"] ? withApiKeyQuery(job.artifacts["rig.json"]) : undefined;
-    await loadAsset(modelUrl, rigUrl, { animateBuildUp });
+    const materialsUrl = job.artifacts["materials.json"]
+      ? withApiKeyQuery(job.artifacts["materials.json"])
+      : undefined;
+    await loadAsset(modelUrl, rigUrl, { animateBuildUp, materialsUrl });
     if (job.preset && ["plush", "clay", "cyber-metal", "blueprint"].includes(job.preset)) {
       setPreset(job.preset as MaterialPresetId);
     }
@@ -1937,14 +1969,31 @@ async function initStudio() {
     submitJobBtn.disabled = true;
 
     try {
+      // Capture lightweight viewport snapshot when user asks a visual inspection question
+      let viewportScreenshot: string | undefined;
+      if (
+        webglAvailable &&
+        renderer &&
+        /(看|穿模|比例|好不好|评价|外观|怎么改|哪里|瑕疵|视觉|效果)/.test(rawText)
+      ) {
+        try {
+          renderer.render(scene, camera);
+          viewportScreenshot = canvas.toDataURL("image/jpeg", 0.72);
+        } catch {
+          viewportScreenshot = undefined;
+        }
+      }
+
       const chatRes = await fetch("/api/v1/agent/chat", {
         method: "POST",
         headers: getApiHeaders(),
         body: JSON.stringify({
           message: rawText,
+          conversationId: activeConversationId,
           history: chatHistory.slice(-8),
           activeJobId: canEditBound && activeLoadedJob ? activeLoadedJob.id : undefined,
           selectedPart: partAttachment || undefined,
+          viewportScreenshot,
           rigContext: buildRigChatContext(),
           hasReferenceAttached: Boolean(refAttachment),
           forceAction: composerForceNewMode ? "generate" : "auto",
@@ -1953,6 +2002,7 @@ async function initStudio() {
       const routeData = (await chatRes.json()) as {
         action?: "reply" | "generate" | "edit" | "search_refs" | "tool_executed";
         reply?: string;
+        conversationId?: string;
         refinedPrompt?: string;
         suggestedName?: string;
         references?: CcReferenceDto[];
@@ -1966,6 +2016,9 @@ async function initStudio() {
         suggestedPrompts?: Array<{ label: string; prompt: string }>;
         error?: string;
       };
+      if (routeData.conversationId) {
+        activeConversationId = routeData.conversationId;
+      }
       if (!chatRes.ok || !routeData.action) {
         turn.setReply(`请求出错：${routeData.error || chatRes.statusText}`);
         return;
@@ -2001,6 +2054,23 @@ async function initStudio() {
                 withApiKeyQuery(tr.data.rigUrl),
                 { animateBuildUp: false },
               );
+            } else if (tr.tool === "set_part_material" && tr.ok && tr.data?.materials && autoRig) {
+              currentPartMaterials = tr.data.materials as PartMaterialOverridesMap;
+              applyMaterialPreset(autoRig.root, currentPreset, currentPartMaterials);
+            } else if (tr.tool === "rollback_version" && tr.ok && typeof tr.data?.targetJobId === "string") {
+              const targetId = tr.data.targetJobId;
+              const cached = cachedJobsById.get(targetId);
+              if (cached) {
+                void loadJobIntoViewport(cached, false);
+              } else {
+                void fetch(`/api/v1/jobs/${targetId}`, { headers: getApiHeaders() })
+                  .then((r) => (r.ok ? r.json() : null))
+                  .then((d: { job?: SaasJobDto } | null) => {
+                    if (d?.job) void loadJobIntoViewport(d.job, false);
+                  });
+              }
+            } else if (tr.tool === "cancel_job" && tr.ok) {
+              void refreshJobs();
             } else if (tr.tool === "render_video" && tr.ok && activeLoadedJob) {
               watchJobEvents(activeLoadedJob.id, activeLoadedJob.name, "prompt", turn);
               void refreshJobs();

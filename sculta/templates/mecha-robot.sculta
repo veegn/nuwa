@@ -1,0 +1,128 @@
+# Golden Template — Articulated Stylized Mecha Unit (15-Joint Hard-Surface Robot)
+# Archetype: mecha (chibi designer mecha in A-Pose, beveled armor plates, glowing visor,
+#            thruster pack, 15 articulated joints, flat grounded mecha boots at z = 0)
+#
+# @archetype mecha
+# @joint hips 0.000 0.000 0.440
+# @joint chest 0.000 0.000 0.640
+# @joint head 0.000 0.000 0.905
+# @joint left_shoulder -0.210 0.000 0.790
+# @joint left_elbow -0.310 0.000 0.630
+# @joint left_wrist -0.390 0.000 0.495
+# @joint right_shoulder 0.210 0.000 0.790
+# @joint right_elbow 0.310 0.000 0.630
+# @joint right_wrist 0.390 0.000 0.495
+# @joint left_hip -0.105 0.000 0.420
+# @joint left_knee -0.115 0.000 0.255
+# @joint left_ankle -0.115 0.000 0.095
+# @joint right_hip 0.105 0.000 0.420
+# @joint right_knee 0.115 0.000 0.255
+# @joint right_ankle 0.115 0.000 0.095
+#
+# @bind hips_armor hips
+# @bind torso_chassis chest
+# @bind chest_core chest
+# @bind thruster_pack chest
+# @bind head_helmet head
+# @bind visor_eye head
+# @bind antenna_vfin head
+# @bind ear_pod_left head
+# @bind ear_pod_right head
+# @bind left_upper_arm left_shoulder
+# @bind left_forearm left_elbow
+# @bind left_hand left_wrist
+# @bind right_upper_arm right_shoulder
+# @bind right_forearm right_elbow
+# @bind right_hand right_wrist
+# @bind left_thigh left_hip
+# @bind left_shin left_knee
+# @bind left_foot left_ankle
+# @bind right_thigh right_hip
+# @bind right_shin right_knee
+# @bind right_foot right_ankle
+
+units("m")
+
+# ---- 1. Pelvis Armor & Waist Joint Core ----
+_pelvis_block = box(0.290, 0.200, 0.145) | bevel("all", 0.022, segs=3) | move(0.0, 0.0, 0.445)
+_waist_cyl = cyl(0.095, 0.120, segs=24) | move(0.0, 0.0, 0.515)
+hips_armor = _pelvis_block | add(_waist_cyl) | smooth(25) | mat("frame_graphite", color=(0.22, 0.24, 0.30), metallic=0.62, roughness=0.38)
+
+# ---- 2. Beveled Chest Chassis, Reactor Core & Dual Thruster Backpack ----
+_chest_main = box(0.355, 0.250, 0.310) | bevel("all", 0.028, segs=3) | deform("taper", axis="z", factor=0.14, subdivs=4) | move(0.0, 0.0, 0.680)
+_collar_plate = box(0.220, 0.190, 0.085) | bevel("all", 0.016, segs=2) | move(0.0, 0.0, 0.835)
+torso_chassis = _chest_main | add(_collar_plate) | smooth(28) | vcolor(low=(0.82, 0.85, 0.90), high=(0.96, 0.97, 0.99), axis="z", ao=0.15) | mat("armor_white", color=(1.0, 1.0, 1.0), metallic=0.32, roughness=0.32)
+
+chest_core = cyl(0.056, 0.048, segs=24) | rot(90, 0, 0) | move(0.0, -0.128, 0.705) | smooth(36) | mat("optic_cyan", color=(0.20, 0.86, 0.98), metallic=0.25, roughness=0.12)
+
+_pack_body = box(0.240, 0.130, 0.245) | bevel("all", 0.020, segs=2) | move(0.0, 0.165, 0.695)
+_nozzle_l = cone(0.044, 0.030, 0.090, segs=20) | rot(18, 0, 0) | move(-0.072, 0.215, 0.565)
+_nozzle_r = cone(0.044, 0.030, 0.090, segs=20) | rot(18, 0, 0) | move(0.072, 0.215, 0.565)
+thruster_pack = _pack_body | add(_nozzle_l) | add(_nozzle_r) | smooth(28) | mat("armor_cobalt", color=(0.24, 0.36, 0.64), metallic=0.55, roughness=0.34)
+
+# ---- 3. Mecha Helmet, Glowing Visor, V-Fin Antenna & Ear Sensor Pods ----
+_neck_post = cyl(0.062, 0.105, segs=24) | move(0.0, 0.0, 0.895)
+_helm_shell = box(0.310, 0.300, 0.285) | bevel("all", 0.055, segs=4) | move(0.0, 0.0, 1.065)
+_crest_ridge = box(0.065, 0.260, 0.065) | bevel("all", 0.012, segs=2) | move(0.0, 0.010, 1.205)
+head_helmet = _helm_shell | add(_neck_post) | add(_crest_ridge) | smooth(32) | vcolor(low=(0.84, 0.87, 0.92), high=(0.97, 0.98, 1.0), axis="z", ao=0.14) | mat("armor_white", color=(1.0, 1.0, 1.0), metallic=0.30, roughness=0.30)
+
+visor_eye = box(0.230, 0.065, 0.082) | bevel("all", 0.018, segs=3) | move(0.0, -0.132, 1.065) | smooth(40) | mat("eye_gloss", color=(0.12, 0.84, 0.98), roughness=0.08)
+
+_vfin_l = box(0.155, 0.018, 0.034) | bevel("all", 0.004, segs=2) | rot(0, 26, 0) | move(-0.078, -0.146, 1.192)
+_vfin_r = box(0.155, 0.018, 0.034) | bevel("all", 0.004, segs=2) | rot(0, -26, 0) | move(0.078, -0.146, 1.192)
+_vfin_gem = box(0.044, 0.034, 0.046) | bevel("all", 0.006, segs=2) | move(0.0, -0.150, 1.158)
+antenna_vfin = _vfin_l | add(_vfin_r) | add(_vfin_gem) | smooth(25) | mat("accent_amber", color=(0.95, 0.68, 0.18), metallic=0.72, roughness=0.25)
+
+ear_pod_left = cyl(0.052, 0.056, segs=24) | rot(0, 90, 0) | move(-0.165, 0.0, 1.065) | smooth(32) | mat("armor_cobalt", color=(0.24, 0.36, 0.64), metallic=0.55, roughness=0.34)
+ear_pod_right = cyl(0.052, 0.056, segs=24) | rot(0, 90, 0) | move(0.165, 0.0, 1.065) | smooth(32) | mat("armor_cobalt", color=(0.24, 0.36, 0.64), metallic=0.55, roughness=0.34)
+
+# ---- 4. Articulated Armored Arms (Separable Left & Right in A-Pose) ----
+def make_upper_arm(s=1) = (
+    (box(0.140, 0.145, 0.135) | bevel("all", 0.022, segs=3) | move(s * 0.228, 0.0, 0.805))
+    | add(tube(bezier([(s * 0.210, 0.0, 0.790), (s * 0.310, 0.0, 0.630)], segs=10), r=0.050))
+    | add(sphere(0.054, segs=20, rings=14) | move(s * 0.310, 0.0, 0.630))
+    | smooth(28)
+)
+left_upper_arm = make_upper_arm(-1) | mat("armor_cobalt", color=(0.24, 0.36, 0.64), metallic=0.55, roughness=0.34)
+right_upper_arm = make_upper_arm(1) | mat("armor_cobalt", color=(0.24, 0.36, 0.64), metallic=0.55, roughness=0.34)
+
+def make_forearm(s=1) = (
+    tube(bezier([(s * 0.310, 0.0, 0.630), (s * 0.390, 0.0, 0.495)], segs=10), r=0.056)
+    | add(box(0.105, 0.115, 0.120) | bevel("all", 0.016, segs=2) | rot(0, s * 30, 0) | move(s * 0.352, 0.0, 0.562))
+    | smooth(28)
+)
+left_forearm = make_forearm(-1) | mat("armor_white", color=(0.94, 0.96, 0.98), metallic=0.32, roughness=0.32)
+right_forearm = make_forearm(1) | mat("armor_white", color=(0.94, 0.96, 0.98), metallic=0.32, roughness=0.32)
+
+def make_hand(s=1) = (
+    box(0.082, 0.082, 0.088) | bevel("all", 0.018, segs=3) | move(s * 0.405, 0.0, 0.470) | smooth(30)
+)
+left_hand = make_hand(-1) | mat("frame_graphite", color=(0.22, 0.24, 0.30), metallic=0.65, roughness=0.36)
+right_hand = make_hand(1) | mat("frame_graphite", color=(0.22, 0.24, 0.30), metallic=0.65, roughness=0.36)
+
+# ---- 5. Articulated Armored Legs & Grounded Mecha Boots (strictly z = 0) ----
+def make_thigh(s=1) = (
+    (sphere(0.058, segs=20, rings=14) | move(s * 0.105, 0.0, 0.420))
+    | add(box(0.125, 0.135, 0.185) | bevel("all", 0.020, segs=3) | move(s * 0.110, 0.0, 0.335))
+    | add(sphere(0.055, segs=20, rings=14) | move(s * 0.115, 0.0, 0.255))
+    | smooth(28)
+)
+left_thigh = make_thigh(-1) | mat("armor_white", color=(0.94, 0.96, 0.98), metallic=0.32, roughness=0.32)
+right_thigh = make_thigh(1) | mat("armor_white", color=(0.94, 0.96, 0.98), metallic=0.32, roughness=0.32)
+
+def make_shin(s=1) = (
+    (box(0.145, 0.165, 0.190) | bevel("all", 0.022, segs=3) | deform("taper", axis="z", factor=-0.12, subdivs=4) | move(s * 0.115, 0.0, 0.175))
+    | add(box(0.095, 0.055, 0.085) | bevel("all", 0.010, segs=2) | move(s * 0.115, -0.075, 0.248))
+    | smooth(28)
+)
+left_shin = make_shin(-1) | mat("armor_cobalt", color=(0.24, 0.36, 0.64), metallic=0.55, roughness=0.34)
+right_shin = make_shin(1) | mat("armor_cobalt", color=(0.24, 0.36, 0.64), metallic=0.55, roughness=0.34)
+
+def make_boot(s=1) = (
+    (box(0.155, 0.235, 0.098) | bevel("all", 0.018, segs=3) | move(s * 0.115, -0.025, 0.050))
+    | cut(box(0.6, 0.6, 0.2) | move(s * 0.115, 0.0, -0.100))
+    | align_z0(0.0)
+    | smooth(25)
+)
+left_foot = make_boot(-1) | mat("accent_crimson", color=(0.84, 0.26, 0.24), metallic=0.45, roughness=0.32)
+right_foot = make_boot(1) | mat("accent_crimson", color=(0.84, 0.26, 0.24), metallic=0.45, roughness=0.32)

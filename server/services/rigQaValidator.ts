@@ -16,7 +16,7 @@
 
 import type { RigMetadata, SceneBounds } from "./scultaCompiler.js";
 
-export type RigArchetype = "biped" | "quadruped" | "avian" | "aquatic";
+export type RigArchetype = "biped" | "quadruped" | "avian" | "aquatic" | "prop" | "mecha";
 
 export interface PartBoundsEntry {
   name: string;
@@ -38,6 +38,7 @@ export interface RigQaReport {
   totalParts: number;
   boundParts: number;
   unboundParts: string[];
+  isolatedParts?: string[];
   checks: RigQaCheckItem[];
   warnings: string[];
   severeWarnings: string[];
@@ -71,6 +72,7 @@ export const VALID_AUTORIG_JOINTS = new Set<string>([
 
 const ESSENTIAL_JOINTS_BY_ARCHETYPE: Record<RigArchetype, string[]> = {
   biped: ["hips", "chest", "head", "left_shoulder", "right_shoulder", "left_hip", "right_hip"],
+  mecha: ["hips", "chest", "head", "left_shoulder", "right_shoulder", "left_hip", "right_hip"],
   quadruped: [
     "hips",
     "chest",
@@ -83,6 +85,7 @@ const ESSENTIAL_JOINTS_BY_ARCHETYPE: Record<RigArchetype, string[]> = {
   ],
   avian: ["hips", "chest", "head", "left_shoulder", "right_shoulder", "tail"],
   aquatic: ["hips", "chest", "head", "left_shoulder", "right_shoulder", "tail"],
+  prop: ["hips", "chest"],
 };
 
 const SYMMETRY_JOINT_PAIRS: Array<[string, string]> = [
@@ -100,7 +103,8 @@ const SYMMETRY_JOINT_PAIRS: Array<[string, string]> = [
 const CRANIAL_PART_RE =
   /(eye|pupil|catch|nose|snout|muzzle|beak|bill|mouth|blush|cheek|brow|hat|beret|crown|crest|helmet|glasses|goggle|horn|antler)/i;
 
-const MOVABLE_LIMB_RE = /(wing|arm|forearm|hand|ear|leg|thigh|shin|foot|paw|fin|talon)/i;
+const MOVABLE_LIMB_RE =
+  /(?:^|_)(wing|arm|upper_arm|forearm|hand|ear|leg|thigh|shin|foot|paw|fin|talon)(?:$|_|\d)/i;
 
 /**
  * Parse per-part bounding boxes and instance names directly from `sculta-3d eval --scene` stdout.
@@ -146,6 +150,10 @@ export function parseCompiledPartInventory(stdout: string): {
 
 function suggestJointForPart(partName: string, archetype: RigArchetype): string {
   const n = partName.toLowerCase();
+  if (archetype === "prop") {
+    if (/(base|plinth|pedestal|stand|foot|ground|floor)/.test(n)) return "hips";
+    return "chest";
+  }
   const isLeft = /(^|_)left($|_)|^l_|_l$|left_/.test(n);
   const isRight = /(^|_)right($|_)|^r_|_r$|right_/.test(n);
 
@@ -156,7 +164,9 @@ function suggestJointForPart(partName: string, archetype: RigArchetype): string 
     }
     return "head";
   }
-  if (CRANIAL_PART_RE.test(n) || n.includes("head") || n.includes("neck")) return "head";
+  if (CRANIAL_PART_RE.test(n) || n.includes("head") || n.includes("neck") || n.includes("visor") || n.includes("antenna")) {
+    return "head";
+  }
   if (n.includes("tail") || n.includes("fluke")) return "tail";
   if (n.includes("wing") || n.includes("fin")) {
     if (isLeft) return "left_shoulder";
@@ -192,6 +202,109 @@ function distPointToBox(p: [number, number, number], b: SceneBounds): number {
   const dy = Math.max(b.minY - p[1], 0, p[1] - b.maxY);
   const dz = Math.max(b.minZ - p[2], 0, p[2] - b.maxZ);
   return Math.hypot(dx, dy, dz);
+}
+
+function distBoxToBox(a: SceneBounds, b: SceneBounds): number {
+  const dx = Math.max(a.minX - b.maxX, b.minX - a.maxX, 0);
+  const dy = Math.max(a.minY - b.maxY, b.minY - a.maxY, 0);
+  const dz = Math.max(a.minZ - b.maxZ, b.minZ - a.maxZ, 0);
+  return Math.hypot(dx, dy, dz);
+}
+
+const INTENTIONAL_FLOATING_RE = /(halo|aura|orbit_fx|spark|particle|magic_fx|ring_fx)/i;
+
+/**
+ * Spatial connectivity analysis via bounding-box adjacency graph (BFS from grounded/largest component).
+ * Detects unintended floating disconnected parts so they are caught before WebGL/video rendering.
+ */
+export function analyzePartConnectivity(
+  parts: PartBoundsEntry[],
+  gapThresholdMeters = 0.035,
+): {
+  componentCount: number;
+  isolatedParts: Array<{ name: string; nearestGapMeters: number }>;
+} {
+  if (parts.length <= 1) {
+    return { componentCount: parts.length, isolatedParts: [] };
+  }
+
+  const n = parts.length;
+  const adj: number[][] = Array.from({ length: n }, () => []);
+  const minNeighborDist: number[] = Array(n).fill(Infinity);
+
+  for (let i = 0; i < n; i++) {
+    for (let j = i + 1; j < n; j++) {
+      const d = distBoxToBox(parts[i].bbox, parts[j].bbox);
+      if (d < minNeighborDist[i]) minNeighborDist[i] = d;
+      if (d < minNeighborDist[j]) minNeighborDist[j] = d;
+      if (d <= gapThresholdMeters) {
+        adj[i].push(j);
+        adj[j].push(i);
+      }
+    }
+  }
+
+  const visited = new Array<boolean>(n).fill(false);
+  const components: number[][] = [];
+  for (let i = 0; i < n; i++) {
+    if (visited[i]) continue;
+    const comp: number[] = [];
+    const queue = [i];
+    visited[i] = true;
+    while (queue.length > 0) {
+      const u = queue.shift()!;
+      comp.push(u);
+      for (const v of adj[u]) {
+        if (!visited[v]) {
+          visited[v] = true;
+          queue.push(v);
+        }
+      }
+    }
+    components.push(comp);
+  }
+
+  if (components.length <= 1) {
+    return { componentCount: 1, isolatedParts: [] };
+  }
+
+  // Primary component: prefer the largest component (breaking ties by lowest minZ / groundedness)
+  let primaryIdx = 0;
+  let bestScore = -Infinity;
+  for (let c = 0; c < components.length; c++) {
+    const comp = components[c];
+    const minZ = Math.min(...comp.map((idx) => parts[idx].bbox.minZ));
+    const groundedBonus = minZ <= 0.05 ? 2 : 0;
+    const score = comp.length + groundedBonus;
+    if (score > bestScore) {
+      bestScore = score;
+      primaryIdx = c;
+    }
+  }
+
+  const isolatedParts: Array<{ name: string; nearestGapMeters: number }> = [];
+  for (let c = 0; c < components.length; c++) {
+    if (c === primaryIdx) continue;
+    for (const idx of components[c]) {
+      const p = parts[idx];
+      if (INTENTIONAL_FLOATING_RE.test(p.name)) continue;
+      // Compute shortest gap from this part to the primary component
+      let gapToPrimary = Infinity;
+      for (const pIdx of components[primaryIdx]) {
+        const d = distBoxToBox(p.bbox, parts[pIdx].bbox);
+        if (d < gapToPrimary) gapToPrimary = d;
+      }
+      isolatedParts.push({
+        name: p.name,
+        nearestGapMeters: Number((Number.isFinite(gapToPrimary) ? gapToPrimary : minNeighborDist[idx]).toFixed(3)),
+      });
+    }
+  }
+
+  return {
+    componentCount: components.length,
+    isolatedParts,
+  };
 }
 
 function unionBoxes(boxes: SceneBounds[]): SceneBounds {
@@ -370,12 +483,14 @@ export function runRigQaValidation(options: {
     }
   }
 
-  // Detect mirror-merged movable limb/wing/ear spanning both -X and +X
+  // Detect mirror-merged movable limb/wing/ear spanning both -X and +X (skip for static `prop` archetype)
   const mirroredLimbParts: string[] = [];
-  for (const { name, bbox } of parts) {
-    if (MOVABLE_LIMB_RE.test(name) && !name.toLowerCase().includes("tail")) {
-      if (bbox.minX < -0.14 && bbox.maxX > 0.14) {
-        mirroredLimbParts.push(name);
+  if (archetype !== "prop") {
+    for (const { name, bbox } of parts) {
+      if (MOVABLE_LIMB_RE.test(name) && !name.toLowerCase().includes("tail")) {
+        if (bbox.minX < -0.14 && bbox.maxX > 0.14) {
+          mirroredLimbParts.push(name);
+        }
       }
     }
   }
@@ -463,10 +578,12 @@ export function runRigQaValidation(options: {
 
   // ---- Check 6: Facial / Cranial Cohesion (Zero Detached Eyes/Hat on Head Nod) ----
   const misboundCranial: string[] = [];
-  for (const [partName, jointName] of bindEntries) {
-    if (CRANIAL_PART_RE.test(partName) && jointName !== "head") {
-      misboundCranial.push(`${partName} -> ${jointName} (should be head)`);
-      autoFixHints.push(`# @bind ${partName} head`);
+  if (archetype !== "prop") {
+    for (const [partName, jointName] of bindEntries) {
+      if (CRANIAL_PART_RE.test(partName) && jointName !== "head") {
+        misboundCranial.push(`${partName} -> ${jointName} (should be head)`);
+        autoFixHints.push(`# @bind ${partName} head`);
+      }
     }
   }
 
@@ -496,9 +613,9 @@ export function runRigQaValidation(options: {
   const chestP = rig.joints.chest?.sculta;
   const headP = rig.joints.head?.sculta;
 
-  if (archetype === "biped" && hipsP && chestP && headP) {
-    if (chestP[2] <= hipsP[2]) hierarchyIssues.push("biped chest.z must be above hips.z");
-    if (headP[2] <= chestP[2]) hierarchyIssues.push("biped head.z must be above chest.z");
+  if ((archetype === "biped" || archetype === "mecha") && hipsP && chestP && headP) {
+    if (chestP[2] <= hipsP[2]) hierarchyIssues.push(`${archetype} chest.z must be above hips.z`);
+    if (headP[2] <= chestP[2]) hierarchyIssues.push(`${archetype} head.z must be above chest.z`);
   } else if (archetype === "quadruped" && hipsP && chestP && headP) {
     // Quadruped faces -Y, so chest.y < hips.y and head.y <= chest.y
     if (chestP[1] >= hipsP[1]) hierarchyIssues.push("quadruped chest.y must be in front of (-Y) hips.y");
@@ -540,6 +657,35 @@ export function runRigQaValidation(options: {
     });
   }
 
+  // ---- Check 8: Spatial Part Connectivity (Floating / Disconnected Part Detection) ----
+  const connectivity = analyzePartConnectivity(parts, 0.035);
+  const isolatedPartNames = connectivity.isolatedParts.map((item) => item.name);
+  if (connectivity.isolatedParts.length > 0) {
+    const worst = connectivity.isolatedParts[0];
+    const gapSummary = connectivity.isolatedParts
+      .slice(0, 4)
+      .map((item) => `${item.name} (gap=${item.nearestGapMeters.toFixed(3)}m)`)
+      .join(", ");
+    const isSevere = connectivity.isolatedParts.some((item) => item.nearestGapMeters >= 0.06);
+    const msg = `Rig QA: Detected ${connectivity.isolatedParts.length} floating/disconnected part(s): ${gapSummary}. Overlap adjacent geometry by 15%-30% so all parts connect solidly.`;
+    checks.push({
+      id: "part_connectivity",
+      label: "空间部件连通性检测",
+      status: isSevere ? "fail" : "warn",
+      detail: `发现 ${connectivity.isolatedParts.length} 个悬空孤立件：${worst.name}（间隙 ${worst.nearestGapMeters.toFixed(3)}m）`,
+    });
+    warnings.push(msg);
+    if (isSevere) severeWarnings.push(msg);
+    penalty += isSevere ? 18 : 8;
+  } else if (parts.length > 1) {
+    checks.push({
+      id: "part_connectivity",
+      label: "空间部件连通性检测",
+      status: "pass",
+      detail: `全部 ${parts.length} 个几何部件空间连通无悬空孤立件`,
+    });
+  }
+
   const score = Math.max(0, 100 - penalty);
   const ok = severeWarnings.length === 0;
 
@@ -551,9 +697,87 @@ export function runRigQaValidation(options: {
     totalParts: allCompiledNames.length,
     boundParts: boundPartsCount,
     unboundParts,
+    isolatedParts: isolatedPartNames,
     checks,
     warnings,
     severeWarnings,
     autoFixHints: [...new Set(autoFixHints)],
+  };
+}
+
+/**
+ * Deterministic Rig Auto-Patcher (zero LLM cost):
+ * Automatically applies `# @bind` and `# @joint` auto-fix hints directly to `source.sculta`,
+ * closing the loop on unbound parts, misbound facial parts, and displaced joint pivots.
+ */
+export function applyRigAutoPatch(
+  scultaSource: string,
+  rigQa: RigQaReport,
+): { patched: boolean; source: string; appliedHints: string[] } {
+  if (!rigQa.autoFixHints || rigQa.autoFixHints.length === 0) {
+    return { patched: false, source: scultaSource, appliedHints: [] };
+  }
+
+  const lines = scultaSource.split(/\r?\n/);
+  const appliedHints: string[] = [];
+
+  const findHeaderInsertIdx = (): number => {
+    let insertAt = 0;
+    for (let i = 0; i < lines.length; i++) {
+      if (/^#\s*@(archetype|joint|bind)\b/.test(lines[i].trim())) {
+        insertAt = i + 1;
+      }
+    }
+    return insertAt;
+  };
+
+  for (const hint of rigQa.autoFixHints) {
+    const trimmed = hint.trim();
+    const bindMatch = trimmed.match(/^#\s*@bind\s+([^\s]+)\s+([a-zA-Z0-9_]+)$/);
+    if (bindMatch) {
+      const [, partName, jointName] = bindMatch;
+      const escapedPart = partName.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
+      const existingIdx = lines.findIndex((l) =>
+        new RegExp(`^#\\s*@bind\\s+${escapedPart}\\s+\\S+`).test(l.trim()),
+      );
+      const nextLine = `# @bind ${partName} ${jointName}`;
+      if (existingIdx >= 0) {
+        if (lines[existingIdx].trim() !== nextLine) {
+          lines[existingIdx] = nextLine;
+          appliedHints.push(nextLine);
+        }
+      } else {
+        lines.splice(findHeaderInsertIdx(), 0, nextLine);
+        appliedHints.push(nextLine);
+      }
+      continue;
+    }
+
+    const jointMatch = trimmed.match(
+      /^#\s*@joint\s+([a-zA-Z0-9_]+)\s+(-?\d+(?:\.\d+)?)\s+(-?\d+(?:\.\d+)?)\s+(-?\d+(?:\.\d+)?)$/,
+    );
+    if (jointMatch) {
+      const [, jointName, x, y, z] = jointMatch;
+      const escapedJoint = jointName.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
+      const existingIdx = lines.findIndex((l) =>
+        new RegExp(`^#\\s*@joint\\s+${escapedJoint}\\s+`).test(l.trim()),
+      );
+      const nextLine = `# @joint ${jointName} ${x} ${y} ${z}`;
+      if (existingIdx >= 0) {
+        if (lines[existingIdx].trim() !== nextLine) {
+          lines[existingIdx] = nextLine;
+          appliedHints.push(nextLine);
+        }
+      } else {
+        lines.splice(findHeaderInsertIdx(), 0, nextLine);
+        appliedHints.push(nextLine);
+      }
+    }
+  }
+
+  return {
+    patched: appliedHints.length > 0,
+    source: lines.join("\n"),
+    appliedHints,
   };
 }

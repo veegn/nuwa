@@ -2,9 +2,9 @@ import React from "react";
 import { AbsoluteFill, Audio, interpolate, spring, staticFile, useCurrentFrame, useVideoConfig } from "remotion";
 import { Scene3DStage } from "./Scene3DStage";
 import type { ActionName } from "../rig/autoRig";
-import type { MaterialPresetId } from "../materials/presets";
+import type { MaterialPresetId, PartMaterialOverridesMap } from "../materials/presets";
 
-interface ActSpec {
+export interface ActSpec {
   id: number;
   tag: string;
   title: string;
@@ -15,9 +15,27 @@ interface ActSpec {
   skeleton: boolean;
   bg: string;
   darkText: boolean;
+  durationFrames?: number;
+  secondaryPreset?: MaterialPresetId;
+  secondaryBg?: string;
 }
 
-const ACTS: ActSpec[] = [
+export interface VideoStoryboardPayload {
+  title?: string;
+  acts?: ActSpec[];
+  cover?: {
+    eyebrow?: string;
+    headlineTop?: string;
+    headlineAccent?: string;
+    headlineTail?: string;
+    subtitle?: string;
+    tags?: string[];
+    preset?: MaterialPresetId;
+    action?: ActionName;
+  };
+}
+
+const DEFAULT_ACTS: ActSpec[] = [
   {
     id: 1,
     tag: "PIPELINE A · SCULTA-PIPE",
@@ -29,6 +47,7 @@ const ACTS: ActSpec[] = [
     skeleton: false,
     bg: "radial-gradient(circle at 68% 45%, #f7f2e9 0%, #e4dccf 100%)",
     darkText: true,
+    durationFrames: 120,
   },
   {
     id: 2,
@@ -41,6 +60,7 @@ const ACTS: ActSpec[] = [
     skeleton: true,
     bg: "radial-gradient(circle at 68% 45%, #eef3f0 0%, #d4e0db 100%)",
     darkText: true,
+    durationFrames: 120,
   },
   {
     id: 3,
@@ -53,30 +73,54 @@ const ACTS: ActSpec[] = [
     skeleton: false,
     bg: "radial-gradient(circle at 68% 45%, #1d273b 0%, #0d1320 100%)",
     darkText: false,
+    durationFrames: 120,
+    secondaryPreset: "blueprint",
+    secondaryBg: "radial-gradient(circle at 68% 45%, #112a4a 0%, #071324 100%)",
   },
 ];
 
 export interface KnowledgeVideoProps {
   modelUrl?: string;
   rigUrl?: string;
+  materialsUrl?: string;
+  partMaterials?: PartMaterialOverridesMap;
   title?: string;
+  storyboard?: VideoStoryboardPayload;
 }
 
-export const KnowledgeVideo: React.FC<KnowledgeVideoProps> = ({ modelUrl, rigUrl, title }) => {
+export const KnowledgeVideo: React.FC<KnowledgeVideoProps> = ({
+  modelUrl,
+  rigUrl,
+  materialsUrl,
+  partMaterials,
+  title,
+  storyboard,
+}) => {
   const frame = useCurrentFrame();
   const { fps, durationInFrames } = useVideoConfig();
 
-  const actIndex = frame < 120 ? 0 : frame < 240 ? 1 : 2;
-  const act = ACTS[actIndex];
-  const actLocalFrame = frame - actIndex * 120;
+  const acts = storyboard?.acts && storyboard.acts.length > 0 ? storyboard.acts : DEFAULT_ACTS;
+  let actIndex = acts.length - 1;
+  let actStart = 0;
+  let actDuration = acts[acts.length - 1].durationFrames || 120;
+  let cursor = 0;
+  for (let i = 0; i < acts.length; i++) {
+    const dur = acts[i].durationFrames || 120;
+    if (frame < cursor + dur || i === acts.length - 1) {
+      actIndex = i;
+      actStart = cursor;
+      actDuration = dur;
+      break;
+    }
+    cursor += dur;
+  }
+  const act = acts[actIndex];
+  const actLocalFrame = Math.max(0, frame - actStart);
 
-  // In second half of Act 3, switch seamlessly to Blueprint shader for dramatic technical finale
-  const effectivePreset: MaterialPresetId =
-    actIndex === 2 && actLocalFrame >= 60 ? "blueprint" : act.preset;
-  const effectiveBg =
-    actIndex === 2 && actLocalFrame >= 60
-      ? "radial-gradient(circle at 68% 45%, #112a4a 0%, #071324 100%)"
-      : act.bg;
+  // Switch seamlessly to secondary preset (e.g. Blueprint shader) in second half of finale act
+  const useSecondary = Boolean(act.secondaryPreset && actLocalFrame >= Math.floor(actDuration / 2));
+  const effectivePreset: MaterialPresetId = useSecondary ? act.secondaryPreset! : act.preset;
+  const effectiveBg = useSecondary && act.secondaryBg ? act.secondaryBg : act.bg;
 
   const entrance = spring({
     frame: actLocalFrame,
@@ -85,7 +129,8 @@ export const KnowledgeVideo: React.FC<KnowledgeVideoProps> = ({ modelUrl, rigUrl
   });
 
   const translateY = interpolate(entrance, [0, 1], [28, 0]);
-  const opacity = interpolate(actLocalFrame, [0, 12, 108, 120], [0, 1, 1, 0.25], {
+  const fadeOutStart = Math.max(18, actDuration - 12);
+  const opacity = interpolate(actLocalFrame, [0, 12, fadeOutStart, actDuration], [0, 1, 1, 0.25], {
     extrapolateLeft: "clamp",
     extrapolateRight: "clamp",
   });
@@ -95,6 +140,7 @@ export const KnowledgeVideo: React.FC<KnowledgeVideoProps> = ({ modelUrl, rigUrl
   const secondaryColor = act.darkText ? "#4c5064" : "#b5c2d9";
   const chipBg = act.darkText ? "rgba(24, 26, 36, 0.08)" : "rgba(123, 224, 255, 0.14)";
   const chipBorder = act.darkText ? "rgba(24, 26, 36, 0.16)" : "rgba(123, 224, 255, 0.35)";
+  const effectiveTitle = storyboard?.title || title;
 
   return (
     <AbsoluteFill
@@ -113,6 +159,8 @@ export const KnowledgeVideo: React.FC<KnowledgeVideoProps> = ({ modelUrl, rigUrl
         skeletonVisible={act.skeleton}
         modelUrl={modelUrl}
         rigUrl={rigUrl}
+        materialsUrl={materialsUrl}
+        partMaterials={partMaterials}
         modelOffsetX={0.42}
       />
 
@@ -146,7 +194,7 @@ export const KnowledgeVideo: React.FC<KnowledgeVideoProps> = ({ modelUrl, rigUrl
                 display: "inline-block",
               }}
             />
-            {title ? `NUWA · ${title.toUpperCase()}` : "NUWA · PI 3D AGENT"}
+            {effectiveTitle ? `NUWA · ${effectiveTitle.toUpperCase()}` : "NUWA · PI 3D AGENT"}
           </div>
           <div
             style={{
@@ -156,7 +204,7 @@ export const KnowledgeVideo: React.FC<KnowledgeVideoProps> = ({ modelUrl, rigUrl
               color: secondaryColor,
             }}
           >
-            ACT 0{act.id} / 03 · FRAME {String(frame).padStart(3, "0")}
+            ACT 0{actIndex + 1} / 0{acts.length} · FRAME {String(frame).padStart(3, "0")}
           </div>
         </div>
 

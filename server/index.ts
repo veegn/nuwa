@@ -4,8 +4,8 @@ import http, { type IncomingMessage, type ServerResponse } from "node:http";
 import path from "node:path";
 import { loadConfig, type SaasConfig } from "./config.js";
 import { authenticateRequest, RateLimiter, validateWebhookUrl } from "./auth.js";
-import { getArtifactContentType, SaasJobManager, type JobMode } from "./services/jobManager.js";
-import { getLlmStatus } from "./services/piAgentRunner.js";
+import { getArtifactContentType, SaasJobManager, type JobMode, type PartMaterialOverrideRecord } from "./services/jobManager.js";
+import { getLlmRolesStatus, getLlmStatus } from "./services/piAgentRunner.js";
 import { runAgentChatTurn, type AgentChatTurnInput, type AgentRigContext } from "./services/agentChatService.js";
 import {
   parseIncomingReferenceAsset,
@@ -151,6 +151,7 @@ export function createSaasServer(config: SaasConfig = loadConfig()) {
     // 1. Public Health / Readiness endpoint
     if (req.method === "GET" && (pathname === "/api/health" || pathname === "/healthz")) {
       const llm = getLlmStatus(config);
+      const llmRoles = getLlmRolesStatus(config);
       sendJson(res, 200, {
         status: "ok",
         service: "nuwa-pi-3d-saas",
@@ -160,6 +161,7 @@ export function createSaasServer(config: SaasConfig = loadConfig()) {
         piAgentEnabled: config.enablePiAgent,
         llmConfigured: llm.configured,
         llm,
+        llmRoles,
         queue: jobs.getStats(),
       });
       return;
@@ -168,12 +170,16 @@ export function createSaasServer(config: SaasConfig = loadConfig()) {
     // 2. Public capabilities & starter templates metadata
     if (req.method === "GET" && pathname === "/api/v1/meta") {
       const llm = getLlmStatus(config);
+      const llmRoles = getLlmRolesStatus(config);
       sendJson(res, 200, {
         authRequired: config.authRequired,
         piAgentEnabled: config.enablePiAgent,
         llmConfigured: llm.configured,
         llm,
+        llmRoles,
         rateLimitRpm: config.rateLimitRpm,
+        archetypes: ["biped", "quadruped", "avian", "aquatic", "prop", "mecha"],
+        exportFormats: ["glb", "stl", "usdz", "svg"],
         presets: ["plush", "clay", "cyber-metal", "blueprint"],
         actions: ["idle", "wave", "jump", "bow", "apose"],
         templates: jobs.listTemplates(),
@@ -341,7 +347,32 @@ export function createSaasServer(config: SaasConfig = loadConfig()) {
       return;
     }
 
-    // 2.8 Conversational 3D Agent Router / Multi-turn Chat Endpoint
+    // 2.75 Persistent Conversation History Endpoints (`GET /api/v1/agent/conversations[/:id]`)
+    if (req.method === "GET" && (pathname === "/api/v1/agent/conversations" || pathname.startsWith("/api/v1/agent/conversations/"))) {
+      const auth = authenticateRequest(req, url, config);
+      if (!auth) {
+        sendJson(res, 401, { error: "Unauthorized. Provide a valid API key." });
+        return;
+      }
+      if (pathname === "/api/v1/agent/conversations") {
+        const limit = Math.min(50, Math.max(1, Number(url.searchParams.get("limit") || 20)));
+        sendJson(res, 200, {
+          tenantId: auth.tenantId,
+          conversations: jobs.listConversations(auth.tenantId, limit),
+        });
+        return;
+      }
+      const convId = pathname.slice("/api/v1/agent/conversations/".length);
+      const conv = jobs.getConversation(auth.tenantId, convId);
+      if (!conv) {
+        sendJson(res, 404, { error: "Conversation not found" });
+        return;
+      }
+      sendJson(res, 200, { conversation: conv });
+      return;
+    }
+
+    // 2.8 Conversational 3D Agent Router / Multi-turn Vision Orchestrator Endpoint
     if (req.method === "POST" && pathname === "/api/v1/agent/chat") {
       const auth = authenticateRequest(req, url, config);
       if (!auth) {
@@ -371,7 +402,10 @@ export function createSaasServer(config: SaasConfig = loadConfig()) {
           sendJson(res, 404, { error: "Active job not found for this tenant." });
           return;
         }
-        const history: AgentChatTurnInput[] = Array.isArray(body.history)
+        const conversationId = typeof body.conversationId === "string" ? body.conversationId.trim() : undefined;
+        const storedConv = conversationId ? jobs.getConversation(auth.tenantId, conversationId) : null;
+
+        const bodyHistory: AgentChatTurnInput[] = Array.isArray(body.history)
           ? body.history
               .filter(
                 (h): h is AgentChatTurnInput =>
@@ -379,7 +413,14 @@ export function createSaasServer(config: SaasConfig = loadConfig()) {
               )
               .slice(-10)
           : [];
+        const history: AgentChatTurnInput[] =
+          bodyHistory.length > 0
+            ? bodyHistory
+            : (storedConv?.messages || []).slice(-10).map((m) => ({ role: m.role, text: m.text }));
+
         const selectedPart = typeof body.selectedPart === "string" ? body.selectedPart.trim() : undefined;
+        const viewportScreenshot =
+          typeof body.viewportScreenshot === "string" ? body.viewportScreenshot : undefined;
         const rigContext =
           body.rigContext && typeof body.rigContext === "object"
             ? (body.rigContext as AgentRigContext)
@@ -391,12 +432,17 @@ export function createSaasServer(config: SaasConfig = loadConfig()) {
             ? body.forceAction
             : "auto";
         const rigPath = activeJob ? jobs.resolveArtifactPath(auth.tenantId, activeJob.id, "rig.json") : null;
+        const previewPngPath = activeJob
+          ? jobs.resolveArtifactPath(auth.tenantId, activeJob.id, "preview.png")
+          : null;
         const result = await runAgentChatTurn({
           config,
           message,
           history,
           activeJob,
           rigPath,
+          previewPngPath,
+          viewportScreenshot,
           selectedPart,
           rigContext,
           hasReferenceAttached: Boolean(body.hasReferenceAttached),
@@ -411,6 +457,38 @@ export function createSaasServer(config: SaasConfig = loadConfig()) {
                     rigUrl: `/api/v1/jobs/${activeJob.id}/artifacts/rig.json?t=${Date.now()}`,
                   };
                 },
+                setPartMaterial: (partName, override) => {
+                  const r = jobs.updateJobMaterials(auth.tenantId, activeJob.id, { [partName]: override });
+                  if (r.error) return { ok: false, error: r.error };
+                  return {
+                    ok: true,
+                    materialsUrl: `/api/v1/jobs/${activeJob.id}/artifacts/materials.json?t=${Date.now()}`,
+                    materials: r.materials,
+                  };
+                },
+                cancelJob: () => {
+                  const r = jobs.cancelJob(auth.tenantId, activeJob.id);
+                  return { ok: r.cancelled, status: r.job?.status, error: r.error };
+                },
+                getLineage: () => {
+                  const lineage = jobs.getJobLineage(auth.tenantId, activeJob.id);
+                  return (lineage?.versions || []).map((v) => ({
+                    id: v.id,
+                    name: v.name,
+                    version: v.version ?? 1,
+                    status: v.status,
+                    createdAt: v.createdAt,
+                  }));
+                },
+                editStoryboard: (patch) => {
+                  const r = jobs.updateJobStoryboard(auth.tenantId, activeJob.id, patch);
+                  if (r.error) return { ok: false, error: r.error };
+                  return {
+                    ok: true,
+                    title: r.storyboard?.title,
+                    actCount: r.storyboard?.acts.length,
+                  };
+                },
                 enqueueVideo: () => {
                   const updated = jobs.enqueueVideoRender(auth.tenantId, activeJob.id);
                   if (!updated) return { ok: false, error: "Job must be succeeded to render video." };
@@ -419,7 +497,21 @@ export function createSaasServer(config: SaasConfig = loadConfig()) {
               }
             : undefined,
         });
-        sendJson(res, 200, result);
+
+        const nowIso = new Date().toISOString();
+        const persisted = jobs.appendConversationMessages(auth.tenantId, conversationId, activeJob?.id ?? null, [
+          { role: "user", text: message, ts: nowIso, jobId: activeJob?.id },
+          {
+            role: "assistant",
+            text: result.reply,
+            ts: nowIso,
+            action: result.action,
+            jobId: activeJob?.id,
+            tools: result.toolResults?.map((t) => t.tool),
+          },
+        ]);
+
+        sendJson(res, 200, { ...result, conversationId: persisted.id });
         return;
       } catch (err) {
         sendJson(res, 400, { error: err instanceof Error ? err.message : String(err) });
@@ -688,7 +780,9 @@ export function createSaasServer(config: SaasConfig = loadConfig()) {
               archetypeRaw === "biped" ||
               archetypeRaw === "quadruped" ||
               archetypeRaw === "avian" ||
-              archetypeRaw === "aquatic"
+              archetypeRaw === "aquatic" ||
+              archetypeRaw === "prop" ||
+              archetypeRaw === "mecha"
                 ? archetypeRaw
                 : undefined;
 
@@ -781,6 +875,117 @@ export function createSaasServer(config: SaasConfig = loadConfig()) {
               return;
             }
             sendJson(res, 200, { ok: true, modelUrl: result.modelUrl, job: result.job });
+            return;
+          } catch (err) {
+            sendJson(res, 400, { error: err instanceof Error ? err.message : String(err) });
+            return;
+          }
+        }
+
+        // POST /api/v1/jobs/:jobId/cancel -> abort running or queued model/video task immediately
+        if (req.method === "POST" && subPath === "cancel") {
+          try {
+            const body = await readJsonBody(req, config.maxRequestBodyBytes);
+            const kind = body.kind === "model" || body.kind === "video" ? body.kind : undefined;
+            const result = jobs.cancelJob(tenantId, jobId, kind);
+            if (!result.cancelled) {
+              sendJson(res, result.statusCode || 400, {
+                ok: false,
+                error: result.error || "Unable to cancel job",
+                job: result.job,
+              });
+              return;
+            }
+            sendJson(res, 200, { ok: true, job: result.job });
+            return;
+          } catch (err) {
+            sendJson(res, 400, { error: err instanceof Error ? err.message : String(err) });
+            return;
+          }
+        }
+
+        // GET /api/v1/jobs/:jobId/lineage -> immutable version tree (`v1 -> v2 -> v3...`)
+        if (req.method === "GET" && subPath === "lineage") {
+          const lineage = jobs.getJobLineage(tenantId, jobId);
+          if (!lineage) {
+            sendJson(res, 404, { error: "Job not found" });
+            return;
+          }
+          sendJson(res, 200, lineage);
+          return;
+        }
+
+        // GET/POST /api/v1/jobs/:jobId/materials -> per-part PBR material overrides (`materials.json`)
+        if (req.method === "GET" && subPath === "materials") {
+          const materials = jobs.getJobMaterials(tenantId, jobId);
+          if (materials === null) {
+            sendJson(res, 404, { error: "Job not found" });
+            return;
+          }
+          sendJson(res, 200, { jobId, materials });
+          return;
+        }
+
+        if (req.method === "POST" && subPath === "materials") {
+          try {
+            const body = await readJsonBody(req, config.maxRequestBodyBytes);
+            let overrides: Record<string, PartMaterialOverrideRecord | null> = {};
+            if (body.materials && typeof body.materials === "object") {
+              overrides = body.materials as Record<string, PartMaterialOverrideRecord | null>;
+            } else if (typeof body.partName === "string") {
+              overrides[body.partName] =
+                body.override === null
+                  ? null
+                  : ((body.override && typeof body.override === "object"
+                      ? body.override
+                      : body) as PartMaterialOverrideRecord);
+            }
+            const result = jobs.updateJobMaterials(tenantId, jobId, overrides);
+            if (!result.job) {
+              sendJson(res, result.statusCode || 400, { error: result.error || "Unable to update materials" });
+              return;
+            }
+            sendJson(res, 200, { ok: true, job: result.job, materials: result.materials });
+            return;
+          } catch (err) {
+            sendJson(res, 400, { error: err instanceof Error ? err.message : String(err) });
+            return;
+          }
+        }
+
+        // GET/POST /api/v1/jobs/:jobId/storyboard -> dynamic subject-aware Remotion storyboard
+        if (req.method === "GET" && subPath === "storyboard") {
+          const regenerate = url.searchParams.get("regenerate") === "true";
+          const resSb = await jobs.getOrCreateStoryboard(tenantId, jobId, { regenerate });
+          if (!resSb.storyboard) {
+            sendJson(res, resSb.statusCode || 404, { error: resSb.error || "Job not found" });
+            return;
+          }
+          sendJson(res, 200, { jobId, storyboard: resSb.storyboard });
+          return;
+        }
+
+        if (req.method === "POST" && subPath === "storyboard") {
+          try {
+            const body = await readJsonBody(req, config.maxRequestBodyBytes);
+            if (body.regenerate === true) {
+              const resSb = await jobs.getOrCreateStoryboard(tenantId, jobId, {
+                regenerate: true,
+                customInstruction: typeof body.instruction === "string" ? body.instruction : undefined,
+              });
+              if (!resSb.storyboard) {
+                sendJson(res, resSb.statusCode || 404, { error: resSb.error || "Job not found" });
+                return;
+              }
+              sendJson(res, 200, { ok: true, storyboard: resSb.storyboard });
+              return;
+            }
+            const result = jobs.updateJobStoryboard(tenantId, jobId, body);
+            if (!result.job) {
+              sendJson(res, result.statusCode || 400, { error: result.error || "Unable to update storyboard" });
+              return;
+            }
+            sendJson(res, 200, { ok: true, job: result.job, storyboard: result.storyboard });
             return;
           } catch (err) {
             sendJson(res, 400, { error: err instanceof Error ? err.message : String(err) });

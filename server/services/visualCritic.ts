@@ -3,8 +3,14 @@ import path from "node:path";
 import { completeSimple, type ImageContent, type TextContent } from "@mariozechner/pi-ai";
 import type { SaasConfig } from "../config.js";
 import type { ModelArchetype } from "./archetypeRouter.js";
-import { resolveLlmRuntime } from "./llmConfig.js";
+import { resolveLlmRuntimeForRole } from "./llmConfig.js";
 import type { ScultaCompileResult } from "./scultaCompiler.js";
+
+export interface TokenUsageBucket {
+  input: number;
+  output: number;
+  total: number;
+}
 
 export interface VisualCritiqueScores {
   silhouette: number;
@@ -24,6 +30,7 @@ export interface VisualCritiqueResult {
   summary: string;
   issues: string[];
   elapsedMs: number;
+  tokenUsage?: TokenUsageBucket;
 }
 
 function clampScore(value: unknown, fallback: number): number {
@@ -283,6 +290,7 @@ export async function runIndependentVisualCritique(options: {
   archetype: ModelArchetype;
   compileResult: ScultaCompileResult | null;
   previewPngPath?: string;
+  parentPreviewPngPath?: string;
   referenceThumbPath?: string;
   editInstruction?: string;
   timeoutMs?: number;
@@ -304,7 +312,7 @@ export async function runIndependentVisualCritique(options: {
     };
   }
 
-  const runtime = resolveLlmRuntime(options.config.llm);
+  const runtime = resolveLlmRuntimeForRole(options.config, "critic");
   const previewBlock = options.previewPngPath ? readImageAsBase64Block(options.previewPngPath) : null;
 
   if (!runtime.model || !runtime.summary.supportsVision || !previewBlock) {
@@ -339,11 +347,18 @@ export async function runIndependentVisualCritique(options: {
   }
 
   const refBlock = options.referenceThumbPath ? readImageAsBase64Block(options.referenceThumbPath) : null;
+  const parentBlock =
+    !refBlock && options.parentPreviewPngPath ? readImageAsBase64Block(options.parentPreviewPngPath) : null;
 
   const systemPrompt = [
     "You are an INDEPENDENT 3D Toy / Designer Maquette Art Director & QA Critic (NOT the model author).",
     "Your job is to objectively critique the rendered 4-view orthographic quad preview (Front F, Right R, Top T, Isometric ISO) against the user's request and target archetype.",
-    "Be honest and constructive, NOT lenient: penalize disconnected floating parts, raw unblended sphere/cylinder snowman stacks, wrong species posture (e.g. quadruped standing like a human), missing iconic features, backwards facing orientation (front must face viewer in F view), or ungrounded floating feet.",
+    "Be honest and constructive, NOT lenient: penalize disconnected floating parts, raw unblended sphere/cylinder snowman stacks, wrong species posture (e.g. quadruped standing like a human, or prop given humanoid limbs), missing iconic features, backwards facing orientation (front must face viewer in F view), or ungrounded floating feet.",
+    ...(parentBlock
+      ? [
+          "EDIT COMPARISON MODE: Image 1 is the BEFORE version and Image 2 is the AFTER edited version. Verify that the requested edit instruction was visibly fulfilled AND that untouched parts were cleanly preserved without regressions.",
+        ]
+      : []),
     "Return ONLY valid JSON (no markdown fence, no extra prose) matching this exact schema:",
     '{"silhouette":0-100,"proportion":0-100,"partSeparation":0-100,"grounding":0-100,"palette":0-100,"pass":true|false,"summary":"1 concise sentence","issues":["concrete actionable Sculta geometry/color fix 1", "..."]}',
     `Set "pass": true ONLY when the model clearly satisfies the request with no glaring structural/posture defects and overall quality >= ${threshold}/100. If pass is true, keep issues empty or minor.`,
@@ -362,11 +377,14 @@ export async function runIndependentVisualCritique(options: {
           : []),
         refBlock
           ? "Image 1 is the target 4-view reference sheet; Image 2 is the compiled 3D model 4-view preview (F/R/T/ISO). Score faithfulness & craftsmanship."
-          : "Image 1 is the compiled 3D model 4-view preview (F/R/T/ISO). Inspect all four panels carefully.",
+          : parentBlock
+            ? "Image 1 is the previous version 4-view preview; Image 2 is the newly edited 4-view preview (F/R/T/ISO). Evaluate edit faithfulness and preservation."
+            : "Image 1 is the compiled 3D model 4-view preview (F/R/T/ISO). Inspect all four panels carefully.",
       ].join("\n"),
     },
   ];
   if (refBlock) userContent.push(refBlock);
+  else if (parentBlock) userContent.push(parentBlock);
   userContent.push(previewBlock);
 
   const controller = new AbortController();
@@ -404,13 +422,24 @@ export async function runIndependentVisualCritique(options: {
       throw new Error(response.errorMessage || "Empty VLM critic response");
     }
 
-    return parseVisualCritiqueJson(
+    const parsed = parseVisualCritiqueJson(
       rawText,
       deterministic,
       threshold,
       runtime.model.id,
       Date.now() - startedAt,
     );
+    const usage = response.usage;
+    if (usage) {
+      const inp = Number(usage.input || 0);
+      const out = Number(usage.output || 0);
+      parsed.tokenUsage = {
+        input: inp,
+        output: out,
+        total: Number(usage.totalTokens || inp + out),
+      };
+    }
+    return parsed;
   } catch (err) {
     const pass = deterministic.hardIssues.length === 0 && deterministic.scores.overall >= threshold;
     return {

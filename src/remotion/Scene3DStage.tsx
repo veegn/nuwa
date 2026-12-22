@@ -10,7 +10,11 @@ import {
   type AutoRigInstance,
   type ModelRigConfig,
 } from "../rig/autoRig";
-import { applyMaterialPreset, type MaterialPresetId } from "../materials/presets";
+import {
+  applyMaterialPreset,
+  type MaterialPresetId,
+  type PartMaterialOverridesMap,
+} from "../materials/presets";
 import { createTheatreCameraRig } from "../camera/theatreRig";
 
 export interface Scene3DStageProps {
@@ -21,6 +25,9 @@ export interface Scene3DStageProps {
   modelUrl?: string;
   /** Optional dynamic Rig JSON URL (used by SaaS video renderer for per-job joints) */
   rigUrl?: string;
+  /** Optional per-part material overrides URL or inline map */
+  materialsUrl?: string;
+  partMaterials?: PartMaterialOverridesMap;
   /** Optional static camera override (used for covers); when omitted, Theatre.js timeline drives camera */
   staticCamera?: {
     position: [number, number, number];
@@ -36,6 +43,7 @@ export interface Scene3DStageProps {
 interface LoadedAssets {
   rig: AutoRigInstance;
   theatreState?: Record<string, unknown>;
+  partMaterials?: PartMaterialOverridesMap;
 }
 
 const StageContent: React.FC<Scene3DStageProps> = ({
@@ -44,6 +52,8 @@ const StageContent: React.FC<Scene3DStageProps> = ({
   skeletonVisible = false,
   modelUrl,
   rigUrl,
+  materialsUrl,
+  partMaterials,
   staticCamera,
   modelOffsetX = 0,
   fixedTimeSec,
@@ -53,7 +63,7 @@ const StageContent: React.FC<Scene3DStageProps> = ({
   const { camera } = useThree();
   const [assets, setAssets] = useState<LoadedAssets | null>(null);
   const handleRef = useRef<number | null>(null);
-  const appliedPresetRef = useRef<MaterialPresetId | null>(null);
+  const appliedPresetKeyRef = useRef<string | null>(null);
 
   useEffect(() => {
     const handle = delayRender("Loading Sculta GLB, Rig JSON & Theatre state");
@@ -72,11 +82,16 @@ const StageContent: React.FC<Scene3DStageProps> = ({
       fetch(staticFile("theatre-state.json"))
         .then((r) => (r.ok ? (r.json() as Promise<Record<string, unknown>>) : undefined))
         .catch(() => undefined),
+      materialsUrl
+        ? fetch(materialsUrl)
+            .then((r) => (r.ok ? (r.json() as Promise<PartMaterialOverridesMap>) : undefined))
+            .catch(() => undefined)
+        : Promise.resolve(undefined),
     ])
-      .then(([gltf, rigConfig, theatreState]) => {
+      .then(([gltf, rigConfig, theatreState, loadedMaterials]) => {
         if (cancelled) return;
         const rig = buildAutoRig(gltf.scene, rigConfig);
-        setAssets({ rig, theatreState });
+        setAssets({ rig, theatreState, partMaterials: loadedMaterials });
         continueRender(handle);
       })
       .catch((err) => {
@@ -87,7 +102,7 @@ const StageContent: React.FC<Scene3DStageProps> = ({
     return () => {
       cancelled = true;
     };
-  }, [modelUrl, rigUrl]);
+  }, [modelUrl, rigUrl, materialsUrl]);
 
   const theatreRig = useMemo(() => {
     if (!assets) return null;
@@ -96,9 +111,11 @@ const StageContent: React.FC<Scene3DStageProps> = ({
 
   // Synchronously apply material preset & deterministic pose BEFORE Three.js renders this frame
   if (assets) {
-    if (appliedPresetRef.current !== preset) {
-      applyMaterialPreset(assets.rig.root, preset);
-      appliedPresetRef.current = preset;
+    const effectiveOverrides = partMaterials || assets.partMaterials;
+    const presetKey = `${preset}:${effectiveOverrides ? JSON.stringify(effectiveOverrides) : ""}`;
+    if (appliedPresetKeyRef.current !== presetKey) {
+      applyMaterialPreset(assets.rig.root, preset, effectiveOverrides);
+      appliedPresetKeyRef.current = presetKey;
     }
     const timeSec = typeof fixedTimeSec === "number" ? fixedTimeSec : frame / fps;
     assets.rig.root.position.set(modelOffsetX, 0, 0);

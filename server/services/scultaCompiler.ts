@@ -60,7 +60,7 @@ export interface ScultaCompileResult {
 
 export interface RigMetadata {
   name: string;
-  archetype?: "biped" | "quadruped" | "avian" | "aquatic";
+  archetype?: "biped" | "quadruped" | "avian" | "aquatic" | "prop" | "mecha";
   source: string;
   exportedAt: string;
   watertight: boolean;
@@ -83,7 +83,7 @@ export function parseRigMetadata(sourceText: string, name: string): RigMetadata 
 
   for (const rawLine of sourceText.split(/\r?\n/)) {
     const line = rawLine.trim();
-    const archMatch = line.match(/^#\s*@archetype\s+(biped|quadruped|avian|aquatic)\b/i);
+    const archMatch = line.match(/^#\s*@archetype\s+(biped|quadruped|avian|aquatic|prop|mecha)\b/i);
     if (archMatch) {
       archetype = archMatch[1].toLowerCase() as RigMetadata["archetype"];
       continue;

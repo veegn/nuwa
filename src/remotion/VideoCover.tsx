@@ -1,16 +1,40 @@
 import React from "react";
 import { AbsoluteFill, useVideoConfig } from "remotion";
 import { Scene3DStage } from "./Scene3DStage";
+import type { VideoStoryboardPayload } from "./KnowledgeVideo";
+import type { PartMaterialOverridesMap } from "../materials/presets";
 
 export interface VideoCoverProps {
   modelUrl?: string;
   rigUrl?: string;
+  materialsUrl?: string;
+  partMaterials?: PartMaterialOverridesMap;
   title?: string;
+  storyboard?: VideoStoryboardPayload;
 }
 
-export const VideoCover: React.FC<VideoCoverProps> = ({ modelUrl, rigUrl }) => {
+export const VideoCover: React.FC<VideoCoverProps> = ({
+  modelUrl,
+  rigUrl,
+  materialsUrl,
+  partMaterials,
+  title,
+  storyboard,
+}) => {
   const { width, height } = useVideoConfig();
   const isPortrait = height > width;
+  const cover = storyboard?.cover;
+  const eyebrow = cover?.eyebrow || "PI CODING AGENT · 3D PIPELINE";
+  const headlineTop = cover?.headlineTop || (title ? title.slice(0, 12) : "代码生成");
+  const headlineAccent = cover?.headlineAccent || "3D 建模";
+  const headlineTail = cover?.headlineTail ?? "与动画";
+  const subtitle =
+    cover?.subtitle || "Sculta 水密建模 · Three.js 15 关节自动绑骨 · Remotion 视觉自检闭环";
+  const tags = cover?.tags?.length
+    ? cover.tags
+    : ["WT=ok 严格水密", "15-Joint AutoRig", "Visual Self-QA"];
+  const preset = cover?.preset || "plush";
+  const action = cover?.action || "wave";
 
   return (
     <AbsoluteFill
@@ -20,11 +44,13 @@ export const VideoCover: React.FC<VideoCoverProps> = ({ modelUrl, rigUrl }) => {
       }}
     >
       <Scene3DStage
-        preset="plush"
-        action="wave"
+        preset={preset}
+        action={action}
         fixedTimeSec={0.22}
         modelUrl={modelUrl}
         rigUrl={rigUrl}
+        materialsUrl={materialsUrl}
+        partMaterials={partMaterials}
         modelOffsetX={isPortrait ? 0 : 0.44}
         staticCamera={
           isPortrait
@@ -64,7 +90,7 @@ export const VideoCover: React.FC<VideoCoverProps> = ({ modelUrl, rigUrl }) => {
                 background: "#e07a5f",
               }}
             />
-            PI CODING AGENT · 3D PIPELINE
+            {eyebrow}
           </div>
 
           <h1
@@ -77,9 +103,10 @@ export const VideoCover: React.FC<VideoCoverProps> = ({ modelUrl, rigUrl }) => {
               marginBottom: 24,
             }}
           >
-            代码生成
+            {headlineTop}
             <br />
-            <span style={{ color: "#e07a5f" }}>3D 建模</span>与动画
+            <span style={{ color: "#e07a5f" }}>{headlineAccent}</span>
+            {headlineTail}
           </h1>
 
           <p
@@ -91,7 +118,7 @@ export const VideoCover: React.FC<VideoCoverProps> = ({ modelUrl, rigUrl }) => {
               maxWidth: 660,
             }}
           >
-            Sculta 水密建模 · Three.js 15 关节自动绑骨 · Remotion 视觉自检闭环
+            {subtitle}
           </p>
         </div>
 
@@ -104,7 +131,7 @@ export const VideoCover: React.FC<VideoCoverProps> = ({ modelUrl, rigUrl }) => {
               flexWrap: "wrap",
             }}
           >
-            {["WT=ok 严格水密", "15-Joint AutoRig", "Visual Self-QA"].map((tag) => (
+            {tags.map((tag) => (
               <span
                 key={tag}
                 style={{

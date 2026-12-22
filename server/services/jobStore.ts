@@ -21,6 +21,25 @@ export interface RecoverySummary {
   requeuedOrphanJobs: number;
 }
 
+export interface PersistedConversationMessage {
+  role: "user" | "assistant";
+  text: string;
+  ts: string;
+  action?: string;
+  jobId?: string;
+  tools?: string[];
+}
+
+export interface PersistedConversationRecord {
+  id: string;
+  tenantId: string;
+  activeJobId?: string | null;
+  title?: string;
+  createdAt: string;
+  updatedAt: string;
+  messages: PersistedConversationMessage[];
+}
+
 /**
  * Lightweight ACID SQLite store (built on Node's native `node:sqlite`, zero external native deps)
  * persisting both multi-tenant `JobRecord` snapshots and the durable FIFO `task_queue`.
@@ -81,6 +100,22 @@ export class SqliteJobStore<TJob extends {
 
       CREATE INDEX IF NOT EXISTS idx_task_queue_state_seq
         ON task_queue (state, seq ASC);
+
+      CREATE INDEX IF NOT EXISTS idx_task_queue_kind_state_seq
+        ON task_queue (kind, state, seq ASC);
+
+      CREATE TABLE IF NOT EXISTS conversations (
+        id TEXT PRIMARY KEY,
+        tenant_id TEXT NOT NULL,
+        active_job_id TEXT,
+        title TEXT,
+        created_at TEXT NOT NULL,
+        updated_at TEXT NOT NULL,
+        messages_json TEXT NOT NULL
+      );
+
+      CREATE INDEX IF NOT EXISTS idx_conversations_tenant_updated
+        ON conversations (tenant_id, updated_at DESC);
     `);
   }
 
@@ -189,20 +224,33 @@ export class SqliteJobStore<TJob extends {
   }
 
   /**
-   * Atomically claim the next FIFO queued task and transition it to `running`.
+   * Atomically claim the next FIFO queued task (optionally scoped to a specific TaskKind for queue isolation)
+   * and transition it to `running`.
    */
-  claimNextTask(): PersistentQueuedTask | null {
+  claimNextTask(kind?: TaskKind): PersistentQueuedTask | null {
     this.db.exec("BEGIN IMMEDIATE");
     try {
-      const row = this.db
-        .prepare(
-          `SELECT seq, kind, tenant_id, job_id, state, attempts, enqueued_at, started_at
-           FROM task_queue
-           WHERE state = 'queued'
-           ORDER BY seq ASC
-           LIMIT 1`,
-        )
-        .get() as
+      const row = (
+        kind
+          ? this.db
+              .prepare(
+                `SELECT seq, kind, tenant_id, job_id, state, attempts, enqueued_at, started_at
+                 FROM task_queue
+                 WHERE state = 'queued' AND kind = ?
+                 ORDER BY seq ASC
+                 LIMIT 1`,
+              )
+              .get(kind)
+          : this.db
+              .prepare(
+                `SELECT seq, kind, tenant_id, job_id, state, attempts, enqueued_at, started_at
+                 FROM task_queue
+                 WHERE state = 'queued'
+                 ORDER BY seq ASC
+                 LIMIT 1`,
+              )
+              .get()
+      ) as
         | {
             seq: number;
             kind: TaskKind;
@@ -246,18 +294,139 @@ export class SqliteJobStore<TJob extends {
       .run(kind, tenantId, jobId);
   }
 
-  countQueuedTasks(): number {
-    const row = this.db
-      .prepare(`SELECT COUNT(*) AS cnt FROM task_queue WHERE state = 'queued'`)
-      .get() as { cnt?: number } | undefined;
+  cancelQueuedTask(tenantId: string, jobId: string, kind?: TaskKind): number {
+    const res = kind
+      ? this.db
+          .prepare(`DELETE FROM task_queue WHERE tenant_id = ? AND job_id = ? AND kind = ? AND state = 'queued'`)
+          .run(tenantId, jobId, kind)
+      : this.db
+          .prepare(`DELETE FROM task_queue WHERE tenant_id = ? AND job_id = ? AND state = 'queued'`)
+          .run(tenantId, jobId);
+    return Number(res.changes || 0);
+  }
+
+  countQueuedTasks(kind?: TaskKind): number {
+    const row = (
+      kind
+        ? this.db
+            .prepare(`SELECT COUNT(*) AS cnt FROM task_queue WHERE state = 'queued' AND kind = ?`)
+            .get(kind)
+        : this.db.prepare(`SELECT COUNT(*) AS cnt FROM task_queue WHERE state = 'queued'`).get()
+    ) as { cnt?: number } | undefined;
     return Number(row?.cnt || 0);
   }
 
-  countRunningTasks(): number {
-    const row = this.db
-      .prepare(`SELECT COUNT(*) AS cnt FROM task_queue WHERE state = 'running'`)
-      .get() as { cnt?: number } | undefined;
+  countRunningTasks(kind?: TaskKind): number {
+    const row = (
+      kind
+        ? this.db
+            .prepare(`SELECT COUNT(*) AS cnt FROM task_queue WHERE state = 'running' AND kind = ?`)
+            .get(kind)
+        : this.db.prepare(`SELECT COUNT(*) AS cnt FROM task_queue WHERE state = 'running'`).get()
+    ) as { cnt?: number } | undefined;
     return Number(row?.cnt || 0);
+  }
+
+  listJobsByTenantAll(tenantId: string, limit = 200): TJob[] {
+    return this.listJobs(tenantId, limit);
+  }
+
+  saveConversation(conv: PersistedConversationRecord): void {
+    const trimmedMessages = conv.messages.slice(-40);
+    this.db
+      .prepare(
+        `INSERT INTO conversations (id, tenant_id, active_job_id, title, created_at, updated_at, messages_json)
+         VALUES (?, ?, ?, ?, ?, ?, ?)
+         ON CONFLICT(id) DO UPDATE SET
+           active_job_id = excluded.active_job_id,
+           title = excluded.title,
+           updated_at = excluded.updated_at,
+           messages_json = excluded.messages_json`,
+      )
+      .run(
+        conv.id,
+        conv.tenantId,
+        conv.activeJobId ?? null,
+        conv.title ?? null,
+        conv.createdAt,
+        conv.updatedAt,
+        JSON.stringify(trimmedMessages),
+      );
+  }
+
+  getConversation(tenantId: string, conversationId: string): PersistedConversationRecord | null {
+    const row = this.db
+      .prepare(
+        `SELECT id, tenant_id, active_job_id, title, created_at, updated_at, messages_json
+         FROM conversations
+         WHERE id = ? AND tenant_id = ?`,
+      )
+      .get(conversationId, tenantId) as
+      | {
+          id: string;
+          tenant_id: string;
+          active_job_id: string | null;
+          title: string | null;
+          created_at: string;
+          updated_at: string;
+          messages_json: string;
+        }
+      | undefined;
+    if (!row) return null;
+    let messages: PersistedConversationMessage[] = [];
+    try {
+      const parsed = JSON.parse(row.messages_json);
+      if (Array.isArray(parsed)) messages = parsed;
+    } catch {
+      messages = [];
+    }
+    return {
+      id: row.id,
+      tenantId: row.tenant_id,
+      activeJobId: row.active_job_id,
+      title: row.title ?? undefined,
+      createdAt: row.created_at,
+      updatedAt: row.updated_at,
+      messages,
+    };
+  }
+
+  listConversations(tenantId: string, limit = 20): PersistedConversationRecord[] {
+    const rows = this.db
+      .prepare(
+        `SELECT id, tenant_id, active_job_id, title, created_at, updated_at, messages_json
+         FROM conversations
+         WHERE tenant_id = ?
+         ORDER BY updated_at DESC
+         LIMIT ?`,
+      )
+      .all(tenantId, Math.max(1, limit)) as Array<{
+      id: string;
+      tenant_id: string;
+      active_job_id: string | null;
+      title: string | null;
+      created_at: string;
+      updated_at: string;
+      messages_json: string;
+    }>;
+    return rows.map((row) => {
+      let messages: PersistedConversationMessage[] = [];
+      try {
+        const parsed = JSON.parse(row.messages_json);
+        if (Array.isArray(parsed)) messages = parsed;
+      } catch {
+        messages = [];
+      }
+      return {
+        id: row.id,
+        tenantId: row.tenant_id,
+        activeJobId: row.active_job_id,
+        title: row.title ?? undefined,
+        createdAt: row.created_at,
+        updatedAt: row.updated_at,
+        messages,
+      };
+    });
   }
 
   /**

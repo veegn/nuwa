@@ -2,6 +2,18 @@ import * as THREE from "three";
 
 export type MaterialPresetId = "plush" | "clay" | "cyber-metal" | "blueprint";
 
+export interface PartMaterialOverride {
+  preset?: MaterialPresetId;
+  color?: string;
+  roughness?: number;
+  metalness?: number;
+  emissive?: string;
+  emissiveIntensity?: number;
+  opacity?: number;
+}
+
+export type PartMaterialOverridesMap = Record<string, PartMaterialOverride>;
+
 export interface MaterialPresetInfo {
   id: MaterialPresetId;
   label: string;
@@ -229,7 +241,25 @@ function isMetallicAccent(mesh: THREE.Mesh, snap: OriginalMaterialSnapshot): boo
 /**
  * Upgrade all meshes in a loaded Sculta GLB scene to the selected Three.js material preset.
  */
-export function applyMaterialPreset(root: THREE.Object3D, preset: MaterialPresetId): void {
+function resolvePartOverride(
+  mesh: THREE.Mesh,
+  overrides?: PartMaterialOverridesMap | null,
+): PartMaterialOverride | undefined {
+  if (!overrides) return undefined;
+  if (overrides[mesh.name]) return overrides[mesh.name];
+  let cur: THREE.Object3D | null = mesh.parent;
+  while (cur) {
+    if (cur.name && overrides[cur.name]) return overrides[cur.name];
+    cur = cur.parent;
+  }
+  return undefined;
+}
+
+export function applyMaterialPreset(
+  root: THREE.Object3D,
+  preset: MaterialPresetId,
+  partOverrides?: PartMaterialOverridesMap | null,
+): void {
   const plushBump = getMicrofiberBumpTexture();
   const clayBump = getClayGrainBumpTexture();
   const brushedBump = getBrushedMetalBumpTexture();
@@ -252,17 +282,24 @@ export function applyMaterialPreset(root: THREE.Object3D, preset: MaterialPreset
     }
 
     const snap = snapshotMeshMaterial(obj);
+    const partOv = resolvePartOverride(obj, partOverrides);
+    const effectivePreset: MaterialPresetId = partOv?.preset || preset;
     const glossy = isGlossyEyeOrNose(obj, snap);
     const accent = isMetallicAccent(obj, snap);
-    const useVColor = snap.hasVertexColors;
-    const baseColor = useVColor ? new THREE.Color(0xffffff) : snap.color.clone();
+    const overrideColor = partOv?.color ? new THREE.Color(partOv.color) : null;
+    const useVColor = overrideColor ? false : snap.hasVertexColors;
+    const baseColor = overrideColor
+      ? overrideColor
+      : useVColor
+        ? new THREE.Color(0xffffff)
+        : snap.color.clone();
 
     obj.castShadow = true;
     obj.receiveShadow = true;
 
     let nextMat: THREE.Material;
 
-    if (preset === "plush") {
+    if (effectivePreset === "plush") {
       if (glossy) {
         nextMat = new THREE.MeshPhysicalMaterial({
           name: `${snap.name}_plush_gloss`,
@@ -287,7 +324,7 @@ export function applyMaterialPreset(root: THREE.Object3D, preset: MaterialPreset
       } else {
         const sheenColor = useVColor
           ? new THREE.Color(0xfff5e8)
-          : snap.color.clone().lerp(new THREE.Color(0xffffff), 0.38);
+          : baseColor.clone().lerp(new THREE.Color(0xffffff), 0.38);
         nextMat = new THREE.MeshPhysicalMaterial({
           name: `${snap.name}_plush`,
           color: baseColor,
@@ -302,7 +339,7 @@ export function applyMaterialPreset(root: THREE.Object3D, preset: MaterialPreset
           bumpScale: 0.0085,
         });
       }
-    } else if (preset === "clay") {
+    } else if (effectivePreset === "clay") {
       if (glossy) {
         nextMat = new THREE.MeshPhysicalMaterial({
           name: `${snap.name}_clay_gloss`,
@@ -316,7 +353,7 @@ export function applyMaterialPreset(root: THREE.Object3D, preset: MaterialPreset
       } else {
         nextMat = new THREE.MeshPhysicalMaterial({
           name: `${snap.name}_clay`,
-          color: useVColor ? new THREE.Color(0xffffff) : snap.color.clone().lerp(new THREE.Color(0xfff7ec), 0.08),
+          color: useVColor ? new THREE.Color(0xffffff) : baseColor.clone().lerp(new THREE.Color(0xfff7ec), 0.08),
           vertexColors: useVColor,
           map: snap.map,
           roughness: 0.74,
@@ -327,7 +364,7 @@ export function applyMaterialPreset(root: THREE.Object3D, preset: MaterialPreset
           bumpScale: 0.0042,
         });
       }
-    } else if (preset === "cyber-metal") {
+    } else if (effectivePreset === "cyber-metal") {
       if (glossy) {
         nextMat = new THREE.MeshPhysicalMaterial({
           name: `${snap.name}_cyber_optic`,
@@ -341,7 +378,7 @@ export function applyMaterialPreset(root: THREE.Object3D, preset: MaterialPreset
       } else {
         const tinted = useVColor
           ? new THREE.Color(0xc8dcf0)
-          : snap.color.clone().lerp(new THREE.Color(0x88b4d8), 0.35);
+          : baseColor.clone().lerp(new THREE.Color(0x88b4d8), 0.35);
         nextMat = new THREE.MeshPhysicalMaterial({
           name: `${snap.name}_cyber`,
           color: tinted,
@@ -380,6 +417,24 @@ export function applyMaterialPreset(root: THREE.Object3D, preset: MaterialPreset
       edges.userData.__isBlueprintOverlay = true;
       edges.userData.__isRigHelper = true;
       obj.add(edges);
+    }
+
+    if (partOv && nextMat instanceof THREE.MeshStandardMaterial) {
+      if (typeof partOv.roughness === "number") {
+        nextMat.roughness = Math.max(0.02, Math.min(1.0, partOv.roughness));
+      }
+      if (typeof partOv.metalness === "number") {
+        nextMat.metalness = Math.max(0.0, Math.min(1.0, partOv.metalness));
+      }
+      if (partOv.emissive) {
+        nextMat.emissive = new THREE.Color(partOv.emissive);
+        nextMat.emissiveIntensity =
+          typeof partOv.emissiveIntensity === "number" ? partOv.emissiveIntensity : 0.85;
+      }
+      if (typeof partOv.opacity === "number" && partOv.opacity < 0.99) {
+        nextMat.transparent = true;
+        nextMat.opacity = Math.max(0.1, Math.min(1.0, partOv.opacity));
+      }
     }
 
     const oldMat = obj.material;
