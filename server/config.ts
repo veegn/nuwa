@@ -288,11 +288,11 @@ export function loadConfig(cwd = process.cwd(), options?: { skipDotEnv?: boolean
       cloudflareAccountId: (process.env.CLOUDFLARE_ACCOUNT_ID || "").trim() || undefined,
       cloudflareApiToken: (process.env.CLOUDFLARE_API_TOKEN || "").trim() || undefined,
       cloudflareModel:
-        (process.env.CLOUDFLARE_IMAGE_MODEL || "@cf/black-forest-labs/flux-1-schnell").trim() ||
-        "@cf/black-forest-labs/flux-1-schnell",
+        (process.env.CLOUDFLARE_IMAGE_MODEL || "@cf/black-forest-labs/flux-2-dev").trim() ||
+        "@cf/black-forest-labs/flux-2-dev",
       cloudflareSteps: Math.min(
         50,
-        Math.max(1, Number(process.env.CLOUDFLARE_IMAGE_STEPS || 4) || 4),
+        Math.max(1, Number(process.env.CLOUDFLARE_IMAGE_STEPS || 20) || 20),
       ),
       cloudflareBaseUrl:
         (process.env.CLOUDFLARE_API_BASE_URL || "https://api.cloudflare.com/client/v4")

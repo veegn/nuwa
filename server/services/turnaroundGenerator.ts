@@ -1,8 +1,10 @@
 import crypto from "node:crypto";
 import fs from "node:fs";
 import path from "node:path";
+import { completeSimple, type TextContent } from "@mariozechner/pi-ai";
 import type { SaasConfig } from "../config.js";
 import { validateWebhookUrl } from "../auth.js";
+import { resolveLlmRuntime } from "./llmConfig.js";
 import { extractSearchQueryEn, isPropKeywordQuery, type CcReferenceAsset } from "./referenceSearch.js";
 
 const SAFE_LOCAL_IMAGE_PATH_RE =
@@ -84,7 +86,7 @@ export function resolveImageLlmEndpoint(config: SaasConfig): ResolvedImageEndpoi
   if (useCloudflare) {
     return {
       provider: "cloudflare-ai",
-      model: img.cloudflareModel || "@cf/black-forest-labs/flux-1-schnell",
+      model: img.cloudflareModel || "@cf/black-forest-labs/flux-2-dev",
       baseUrl: img.cloudflareBaseUrl || "https://api.cloudflare.com/client/v4",
       apiKey: img.cloudflareApiToken,
       cloudflareAccountId: img.cloudflareAccountId,
@@ -109,11 +111,11 @@ export function isImageLlmConfigured(config: SaasConfig): boolean {
 }
 
 /**
- * Build a crisp orthographic 4-view turnaround prompt tuned for 3D Sculta modeling.
+ * Build a crisp full-color 4-view orthographic turnaround prompt tuned for FLUX.2 / Image LLMs & 3D Sculta modeling.
  */
 export function buildTurnaroundImagePrompt(
   rawPrompt: string,
-  options?: { archetype?: string },
+  options?: { archetype?: string; translatedSubjectEn?: string },
 ): { subjectEn: string; prompt: string } {
   const subjectEn = extractSearchQueryEn(rawPrompt);
   const cleanedRaw = rawPrompt
@@ -121,8 +123,10 @@ export function buildTurnaroundImagePrompt(
     .replace(/^(请|帮我)?(生成|画一下|绘制|创建|制作|生成一个|来一个)?/i, "")
     .replace(/(的四视图参考图|的四视图|的三视图|四视图|三视图|参考图)$/i, "")
     .trim();
-  const subjectDescriptor =
-    cleanedRaw && cleanedRaw.toLowerCase() !== subjectEn.toLowerCase() && /[^\x00-\x7f]/.test(cleanedRaw)
+  const translated = options?.translatedSubjectEn?.trim();
+  const subjectDescriptor = translated
+    ? translated
+    : cleanedRaw && cleanedRaw.toLowerCase() !== subjectEn.toLowerCase() && /[^\x00-\x7f]/.test(cleanedRaw)
       ? `${subjectEn} (${cleanedRaw})`
       : cleanedRaw.length > subjectEn.length && /[a-z]/i.test(cleanedRaw)
         ? cleanedRaw
@@ -131,24 +135,72 @@ export function buildTurnaroundImagePrompt(
     options?.archetype || (isPropKeywordQuery(subjectEn) ? "object" : undefined);
   const archetypeHint =
     inferredArchetype === "quadruped"
-      ? "neutral standing quadruped pose on level ground, distinct snout, ears, torso, four legs, and tail"
+      ? "neutral standing quadruped or cute toy stance on level ground, distinct snout, ears, torso, legs, and tail"
       : inferredArchetype === "bird" || inferredArchetype === "winged" || inferredArchetype === "avian"
         ? "neutral standing silhouette with neatly folded or symmetrical wings, visible beak, crest, claws, and tail"
         : inferredArchetype === "mecha"
           ? "neutral symmetrical standing A-pose hard-surface mecha robot with crisp beveled armor panels, glowing visor, thruster backpack, and flat grounded boots"
           : inferredArchetype === "object" || inferredArchetype === "prop"
             ? "upright centered product orthographic silhouette on flat base, crisp beveled hard-surface details"
-            : "neutral symmetrical standing A-pose/T-pose (if character) or clear neutral stance, level feet on ground plane";
+            : "neutral symmetrical standing A-pose with level feet on ground plane";
 
   const prompt = [
-    `Clean 4-view orthographic 3D modeling turnaround reference sheet of ${subjectDescriptor}.`,
-    "Show exactly four clearly separated orthographic views in one crisp 2x2 grid or horizontal row with matching scale and ground alignment:",
-    "1) Front view, 2) Left side profile view, 3) Back view, 4) Three-quarter / top structural view.",
-    `Pose & anatomy: ${archetypeHint}.`,
-    "Style: stylized matte vinyl designer toy / sculpted 3D maquette concept art with clean geometric silhouette boundaries, smooth simplified forms, subtle panel/joint readability, solid neutral light warm-gray background (#ece8df), even soft studio lighting, zero text watermarks, zero cropping.",
+    `Full-color 4-view orthographic 3D modeling turnaround reference sheet of ${subjectDescriptor}.`,
+    "Four clearly separated full-body views of the exact same character arranged in a neat 2x2 grid with identical proportions and colors on a clean solid light cream background (#f7f4ec):",
+    "top-left: Front view, top-right: Right side profile view, bottom-left: Back view, bottom-right: Left side profile view.",
+    `Pose & anatomy: ${archetypeHint}, complete intact head, body, limbs, clothing, and accessories in every single panel.`,
+    "Style: vibrant stylized designer vinyl collectible toy / Pop Mart 3D render with rich painted colors, clean geometric silhouette boundaries, soft even studio lighting, zero text, zero watermarks, zero cropping.",
   ].join(" ");
 
   return { subjectEn, prompt };
+}
+
+/**
+ * Translate non-ASCII (e.g. Chinese) visual descriptions into rich English so FLUX / diffusion models
+ * accurately render clothing, colors, species, and props instead of dropping non-English tokens.
+ */
+async function translateVisualSubjectToEnglish(rawText: string, config: SaasConfig): Promise<string | undefined> {
+  if (!/[^\x00-\x7f]/.test(rawText)) return undefined;
+  const roleCfg = config.llmRoles?.orchestrator || config.llm;
+  const runtime = resolveLlmRuntime(roleCfg);
+  if (!runtime.model) return undefined;
+  try {
+    const apiKey = await runtime.modelRegistry.getApiKeyForProvider(runtime.model.provider);
+    if (!apiKey) return undefined;
+    const controller = new AbortController();
+    const timer = setTimeout(() => controller.abort(), 8000);
+    try {
+      const res = await completeSimple(
+        runtime.model,
+        {
+          systemPrompt:
+            "Translate the user's 3D character/object description into one concise, vivid English visual phrase (10-35 words) suitable for a text-to-image model. Preserve species, breed, outfit, colors, materials, and accessories accurately. Output ONLY the English phrase with no quotes or explanation.",
+          messages: [{ role: "user", content: rawText, timestamp: Date.now() }],
+        },
+        {
+          apiKey,
+          maxTokens: 120,
+          reasoning: "minimal",
+          signal: controller.signal,
+        },
+      );
+      const out = res.content
+        .filter((c): c is TextContent => c.type === "text")
+        .map((c) => c.text)
+        .join(" ")
+        .replace(/^["'`]+|["'`]+$/g, "")
+        .replace(/\s+/g, " ")
+        .trim();
+      if (out && res.stopReason !== "error" && /[a-zA-Z]{3,}/.test(out)) {
+        return out.slice(0, 260);
+      }
+    } finally {
+      clearTimeout(timer);
+    }
+  } catch {
+    // Non-fatal: fall back cleanly to raw descriptor
+  }
+  return undefined;
 }
 
 /**
@@ -568,8 +620,14 @@ export async function generateTurnaroundReference(
 ): Promise<GenerateTurnaroundResult> {
   const t0 = Date.now();
   const trimmed = rawQuery.trim();
-  const { subjectEn, prompt } = buildTurnaroundImagePrompt(trimmed, options);
   const ep = resolveImageLlmEndpoint(config);
+  const translatedSubjectEn = ep.configured
+    ? await translateVisualSubjectToEnglish(trimmed, config)
+    : undefined;
+  const { subjectEn, prompt } = buildTurnaroundImagePrompt(trimmed, {
+    archetype: options?.archetype,
+    translatedSubjectEn,
+  });
 
   if (!ep.configured) {
     const setupHint =
