@@ -29,6 +29,7 @@ import {
 } from "../dist-server/services/referenceSearch.js";
 import {
   buildTurnaroundImagePrompt,
+  parseCloudflareImagePayload,
   parseImageGenerationResponse,
   resolveLocalReferenceSheetPath,
 } from "../dist-server/services/turnaroundGenerator.js";
@@ -531,6 +532,87 @@ async function main() {
       config.imageLlm.apiKey = prevImgKey;
       await new Promise((resolve) => mockImgServer.close(resolve));
       fs.rmSync(mockSheetsDataDir, { recursive: true, force: true });
+    }
+
+    // 9.6 Verify Cloudflare Workers AI direct adapter (FLUX.1 JSON + FLUX.2 multipart + payload parser)
+    const parsedCfOk = parseCloudflareImagePayload({
+      success: true,
+      result: { image: tinyPngB64 },
+      errors: [],
+    });
+    assert.equal(parsedCfOk.b64Json, tinyPngB64);
+    const parsedCfErr = parseCloudflareImagePayload({
+      success: false,
+      errors: [{ code: 7003, message: "Invalid account" }],
+    });
+    assert.match(parsedCfErr.errorMessage || "", /7003/);
+
+    let capturedCfUrl = "";
+    let capturedCfContentType = "";
+    let capturedCfSteps = 0;
+    const mockCfServer = http.createServer((cReq, cRes) => {
+      capturedCfUrl = cReq.url || "";
+      capturedCfContentType = String(cReq.headers["content-type"] || "");
+      const chunks = [];
+      cReq.on("data", (c) => chunks.push(c));
+      cReq.on("end", () => {
+        if (capturedCfContentType.includes("application/json")) {
+          const bodyObj = JSON.parse(Buffer.concat(chunks).toString("utf8") || "{}");
+          capturedCfSteps = Number(bodyObj.steps || 0);
+        }
+        cRes.writeHead(200, { "content-type": "application/json" });
+        cRes.end(JSON.stringify({ success: true, result: { image: tinyPngB64 }, errors: [] }));
+      });
+    });
+    await new Promise((resolve) => mockCfServer.listen(0, "127.0.0.1", resolve));
+    const mockCfPort = mockCfServer.address().port;
+    const prevCfAcct = config.imageLlm.cloudflareAccountId;
+    const prevCfTok = config.imageLlm.cloudflareApiToken;
+    const prevCfBase = config.imageLlm.cloudflareBaseUrl;
+    const prevCfModel = config.imageLlm.cloudflareModel;
+    const prevImgProv = config.imageLlm.provider;
+    try {
+      config.imageLlm.provider = "auto";
+      config.imageLlm.cloudflareAccountId = "acct_test_123";
+      config.imageLlm.cloudflareApiToken = "cf_token_test";
+      config.imageLlm.cloudflareBaseUrl = `http://127.0.0.1:${mockCfPort}/client/v4`;
+      config.imageLlm.cloudflareModel = "@cf/black-forest-labs/flux-1-schnell";
+      config.imageLlm.cloudflareSteps = 4;
+
+      const cfGenRes = await fetch(`${baseUrl}/api/v1/references/generate`, {
+        method: "POST",
+        headers: { "Content-Type": "application/json", "X-API-Key": "sk_test_tenant_a" },
+        body: JSON.stringify({ query: "一只赛博柴犬", archetype: "quadruped" }),
+      });
+      assert.equal(cfGenRes.status, 200);
+      const cfGenJson = await cfGenRes.json();
+      assert.equal(cfGenJson.provider, "cloudflare-ai");
+      assert.equal(cfGenJson.backendUsed, "cloudflare-ai");
+      assert.equal(cfGenJson.model, "@cf/black-forest-labs/flux-1-schnell");
+      assert.equal(capturedCfUrl, "/client/v4/accounts/acct_test_123/ai/run/@cf/black-forest-labs/flux-1-schnell");
+      assert.equal(capturedCfSteps, 4);
+      assert.equal(cfGenJson.results.length, 1);
+      assert.equal(cfGenJson.results[0].author, "flux-1-schnell");
+
+      // Verify FLUX.2 uses multipart/form-data cleanly
+      config.imageLlm.cloudflareModel = "@cf/black-forest-labs/flux-2-dev";
+      const cfFlux2Res = await fetch(`${baseUrl}/api/v1/references/generate`, {
+        method: "POST",
+        headers: { "Content-Type": "application/json", "X-API-Key": "sk_test_tenant_a" },
+        body: JSON.stringify({ query: "机甲战士", archetype: "mecha" }),
+      });
+      assert.equal(cfFlux2Res.status, 200);
+      const cfFlux2Json = await cfFlux2Res.json();
+      assert.equal(cfFlux2Json.backendUsed, "cloudflare-ai");
+      assert.match(capturedCfContentType, /multipart\/form-data/i);
+      assert.equal(capturedCfUrl, "/client/v4/accounts/acct_test_123/ai/run/@cf/black-forest-labs/flux-2-dev");
+    } finally {
+      config.imageLlm.provider = prevImgProv;
+      config.imageLlm.cloudflareAccountId = prevCfAcct;
+      config.imageLlm.cloudflareApiToken = prevCfTok;
+      config.imageLlm.cloudflareBaseUrl = prevCfBase;
+      config.imageLlm.cloudflareModel = prevCfModel;
+      await new Promise((resolve) => mockCfServer.close(resolve));
     }
 
     // Verify unconfigured state returns helpful setupHint instead of crashing
@@ -1114,6 +1196,7 @@ async function main() {
             "dynamic_storyboard_and_per_part_materials_ok",
             "stl_and_usdz_binary_exporters_ok",
             "persistent_conversations_lineage_cancel_queue_isolation_ok",
+            "cloudflare_workers_ai_image_ok",
           ],
         },
         null,

@@ -34,12 +34,20 @@ export interface LlmRoleConfigs {
   critic: LlmConfig;
 }
 
+export type ImageLlmProvider = "auto" | "cloudflare-ai" | "openai-compat";
+
 export interface ImageLlmConfig {
+  provider: ImageLlmProvider;
   model: string;
   baseUrl: string | undefined;
   apiKey: string | undefined;
   size: string;
   timeoutMs: number;
+  cloudflareAccountId: string | undefined;
+  cloudflareApiToken: string | undefined;
+  cloudflareModel: string;
+  cloudflareSteps: number;
+  cloudflareBaseUrl: string;
 }
 
 export interface SaasConfig {
@@ -259,6 +267,12 @@ export function loadConfig(cwd = process.cwd(), options?: { skipDotEnv?: boolean
     polyPizzaApiKey: (process.env.POLY_PIZZA_API_KEY || "").trim() || undefined,
     sketchfabApiToken: (process.env.SKETCHFAB_API_TOKEN || "").trim() || undefined,
     imageLlm: {
+      provider: (() => {
+        const raw = (process.env.IMAGE_LLM_PROVIDER || "auto").trim().toLowerCase();
+        if (raw === "cloudflare-ai" || raw === "cloudflare" || raw === "workers-ai") return "cloudflare-ai";
+        if (raw === "openai-compat" || raw === "openai") return "openai-compat";
+        return "auto";
+      })(),
       model: (process.env.IMAGE_LLM_MODEL || "gpt-image-2.6").trim() || "gpt-image-2.6",
       baseUrl:
         (process.env.IMAGE_LLM_BASE_URL || "")
@@ -271,6 +285,19 @@ export function loadConfig(cwd = process.cwd(), options?: { skipDotEnv?: boolean
         300_000,
         Math.max(10_000, Number(process.env.IMAGE_LLM_TIMEOUT_MS || 90_000) || 90_000),
       ),
+      cloudflareAccountId: (process.env.CLOUDFLARE_ACCOUNT_ID || "").trim() || undefined,
+      cloudflareApiToken: (process.env.CLOUDFLARE_API_TOKEN || "").trim() || undefined,
+      cloudflareModel:
+        (process.env.CLOUDFLARE_IMAGE_MODEL || "@cf/black-forest-labs/flux-1-schnell").trim() ||
+        "@cf/black-forest-labs/flux-1-schnell",
+      cloudflareSteps: Math.min(
+        50,
+        Math.max(1, Number(process.env.CLOUDFLARE_IMAGE_STEPS || 4) || 4),
+      ),
+      cloudflareBaseUrl:
+        (process.env.CLOUDFLARE_API_BASE_URL || "https://api.cloudflare.com/client/v4")
+          .trim()
+          .replace(/\/+$/, "") || "https://api.cloudflare.com/client/v4",
     },
     maxReferenceGlbBytes: Math.max(
       512 * 1024,

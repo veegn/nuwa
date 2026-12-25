@@ -16,6 +16,7 @@ import {
 import {
   generateTurnaroundReference,
   isImageLlmConfigured,
+  resolveImageLlmEndpoint,
   resolveLocalReferenceSheetPath,
 } from "./services/turnaroundGenerator.js";
 
@@ -171,6 +172,7 @@ export function createSaasServer(config: SaasConfig = loadConfig()) {
     if (req.method === "GET" && pathname === "/api/v1/meta") {
       const llm = getLlmStatus(config);
       const llmRoles = getLlmRolesStatus(config);
+      const imgEp = resolveImageLlmEndpoint(config);
       sendJson(res, 200, {
         authRequired: config.authRequired,
         piAgentEnabled: config.enablePiAgent,
@@ -184,8 +186,12 @@ export function createSaasServer(config: SaasConfig = loadConfig()) {
         actions: ["idle", "wave", "jump", "bow", "apose"],
         templates: jobs.listTemplates(),
         referenceProviders: {
-          imageLlm: isImageLlmConfigured(config),
-          imageLlmModel: config.imageLlm.model,
+          imageLlm: imgEp.configured,
+          imageLlmProvider: imgEp.provider,
+          imageLlmModel: imgEp.model,
+          cloudflareWorkersAi: Boolean(
+            config.imageLlm.cloudflareAccountId && config.imageLlm.cloudflareApiToken,
+          ),
           directImageUrl: true,
           sketchfab: true,
           sketchfabKitbashDownload: Boolean(config.sketchfabApiToken),
@@ -243,12 +249,14 @@ export function createSaasServer(config: SaasConfig = loadConfig()) {
             polyPizzaApiKey: config.polyPizzaApiKey,
             sketchfabApiToken: config.sketchfabApiToken,
           });
+          const imgEp = resolveImageLlmEndpoint(config);
           sendJson(res, 200, {
             query,
             queryEn: directRes.queryEn,
             promptUsed: query,
-            model: config.imageLlm.model,
-            imageLlmConfigured: isImageLlmConfigured(config),
+            provider: imgEp.provider,
+            model: imgEp.model,
+            imageLlmConfigured: imgEp.configured,
             backendUsed: "direct-url",
             elapsedMs: 0,
             allowedLicenses: ["VISUAL-REF", "CC0", "CC-BY"],
@@ -261,6 +269,7 @@ export function createSaasServer(config: SaasConfig = loadConfig()) {
           query,
           queryEn: genRes.queryEn,
           promptUsed: genRes.promptUsed,
+          provider: genRes.provider,
           model: genRes.model,
           imageLlmConfigured: genRes.imageLlmConfigured,
           backendUsed: genRes.backendUsed,

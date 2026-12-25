@@ -390,7 +390,7 @@ export function createAssistantTurnView(initialReply = ""): AgentTurnView {
               ? "Image Ref"
               : `${item.license}${item.supportsKitbash ? " · GLB" : ""}`;
         const providerTag =
-          item.provider === "image-llm" ? item.author || "gpt-image-2.6" : item.provider;
+          item.provider === "image-llm" ? item.author || "AI Image" : item.provider;
         const rawThumb = item.thumbnailUrl || "";
         const thumbUrl = rawThumb && resolveUrl ? resolveUrl(rawThumb) : rawThumb;
         div.innerHTML = `

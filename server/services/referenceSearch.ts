@@ -550,7 +550,7 @@ export async function searchCcReferences(
     queryEn: subjectEn,
     searchQuery: subjectEn,
     backendUsed: "none",
-    setupHint: "请点击「生成四视图」调用图像 LLM（gpt-image-2.6），或直接粘贴图片 URL。",
+    setupHint: "请点击「生成四视图」调用图像模型（Workers AI / Image LLM），或直接粘贴图片 URL。",
     results: [],
   };
 }

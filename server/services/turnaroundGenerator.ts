@@ -16,12 +16,23 @@ export interface ParsedImageGenOutput {
   errorMessage?: string;
 }
 
+export interface ResolvedImageEndpoint {
+  provider: "cloudflare-ai" | "openai-compat";
+  model: string;
+  baseUrl: string | undefined;
+  apiKey: string | undefined;
+  cloudflareAccountId: string | undefined;
+  configured: boolean;
+  openaiFallbackConfigured: boolean;
+}
+
 export interface GenerateTurnaroundResult {
   queryEn: string;
   promptUsed: string;
   model: string;
+  provider?: "cloudflare-ai" | "openai-compat";
   imageLlmConfigured: boolean;
-  backendUsed: "image-llm" | "none";
+  backendUsed: "cloudflare-ai" | "image-llm" | "none";
   setupHint?: string;
   error?: string;
   elapsedMs: number;
@@ -56,22 +67,40 @@ export function resolveLocalReferenceSheetPath(dataDir: string, rawUrlOrName: st
 }
 
 /**
- * Resolve the effective OpenAI-compatible base URL & key for the Image LLM.
+ * Resolve the active Image LLM provider (Cloudflare Workers AI or OpenAI-compatible gateway).
+ * In `"auto"` mode, Cloudflare Workers AI takes priority whenever `CLOUDFLARE_ACCOUNT_ID` +
+ * `CLOUDFLARE_API_TOKEN` are configured, preserving free daily Neurons quota.
  */
-export function resolveImageLlmEndpoint(config: SaasConfig): {
-  model: string;
-  baseUrl: string | undefined;
-  apiKey: string | undefined;
-  configured: boolean;
-} {
-  const model = config.imageLlm.model || "gpt-image-2.6";
-  const apiKey = config.imageLlm.apiKey;
-  const baseUrl = config.imageLlm.baseUrl || (apiKey ? "https://api.openai.com/v1" : undefined);
+export function resolveImageLlmEndpoint(config: SaasConfig): ResolvedImageEndpoint {
+  const img = config.imageLlm;
+  const cfConfigured = Boolean(img.cloudflareAccountId && img.cloudflareApiToken);
+  const openaiModel = img.model || "gpt-image-2.6";
+  const openaiBase = img.baseUrl || (img.apiKey ? "https://api.openai.com/v1" : undefined);
+  const openaiConfigured = Boolean(openaiModel && img.apiKey && openaiBase);
+
+  const useCloudflare =
+    img.provider === "cloudflare-ai" || (img.provider === "auto" && cfConfigured);
+
+  if (useCloudflare) {
+    return {
+      provider: "cloudflare-ai",
+      model: img.cloudflareModel || "@cf/black-forest-labs/flux-1-schnell",
+      baseUrl: img.cloudflareBaseUrl || "https://api.cloudflare.com/client/v4",
+      apiKey: img.cloudflareApiToken,
+      cloudflareAccountId: img.cloudflareAccountId,
+      configured: cfConfigured,
+      openaiFallbackConfigured: img.provider === "auto" && openaiConfigured,
+    };
+  }
+
   return {
-    model,
-    baseUrl,
-    apiKey,
-    configured: Boolean(model && apiKey && baseUrl),
+    provider: "openai-compat",
+    model: openaiModel,
+    baseUrl: openaiBase,
+    apiKey: img.apiKey,
+    cloudflareAccountId: undefined,
+    configured: openaiConfigured,
+    openaiFallbackConfigured: false,
   };
 }
 
@@ -120,6 +149,43 @@ export function buildTurnaroundImagePrompt(
   ].join(" ");
 
   return { subjectEn, prompt };
+}
+
+/**
+ * Parse Cloudflare Workers AI JSON responses (`{ success: true, result: { image: "<base64>" } }`).
+ */
+export function parseCloudflareImagePayload(payload: unknown): ParsedImageGenOutput {
+  if (!payload || typeof payload !== "object") {
+    return { errorMessage: "Empty or non-object response from Cloudflare Workers AI." };
+  }
+  const obj = payload as Record<string, unknown>;
+  if (obj.success === false || (Array.isArray(obj.errors) && obj.errors.length > 0)) {
+    const errs = Array.isArray(obj.errors)
+      ? obj.errors
+          .map((e) => {
+            if (e && typeof e === "object") {
+              const rec = e as Record<string, unknown>;
+              const code = rec.code !== undefined ? `[${rec.code}] ` : "";
+              return `${code}${String(rec.message || JSON.stringify(e))}`;
+            }
+            return String(e);
+          })
+          .join("; ")
+      : "Unknown Cloudflare Workers AI error";
+    return { errorMessage: errs };
+  }
+  if (obj.result && typeof obj.result === "object") {
+    const res = obj.result as Record<string, unknown>;
+    if (typeof res.image === "string" && res.image.trim()) {
+      const cleaned = res.image.trim().replace(/^data:image\/[a-z0-9+.-]+;base64,/i, "");
+      const mimeMatch = res.image.match(/^data:(image\/[a-z0-9+.-]+);base64,/i);
+      return {
+        b64Json: cleaned,
+        mimeType: mimeMatch?.[1]?.toLowerCase() || "image/jpeg",
+      };
+    }
+  }
+  return { errorMessage: "Cloudflare Workers AI JSON response did not contain result.image." };
 }
 
 /**
@@ -224,6 +290,17 @@ function detectMimeAndExtension(buffer: Buffer, hintedMime?: string): { mime: st
   return { mime: "image/png", ext: "png" };
 }
 
+function parseSizeDimensions(sizeStr: string): { width: number; height: number } {
+  const m = sizeStr.match(/^(\d{3,4})x(\d{3,4})$/i);
+  if (m) {
+    return {
+      width: Math.min(2048, Math.max(256, Number(m[1]))),
+      height: Math.min(2048, Math.max(256, Number(m[2]))),
+    };
+  }
+  return { width: 1024, height: 1024 };
+}
+
 async function fetchGeneratedImageBytes(imageUrl: string, timeoutMs: number): Promise<{ buffer: Buffer; mime?: string }> {
   const ssrf = validateWebhookUrl(imageUrl);
   if (!ssrf.valid) {
@@ -246,9 +323,243 @@ async function fetchGeneratedImageBytes(imageUrl: string, timeoutMs: number): Pr
   };
 }
 
+async function callCloudflareWorkersAiImage(
+  prompt: string,
+  config: SaasConfig,
+): Promise<{
+  ok: boolean;
+  buffer?: Buffer;
+  mimeType?: string;
+  status?: number;
+  error?: string;
+  setupHint?: string;
+}> {
+  const img = config.imageLlm;
+  const accountId = img.cloudflareAccountId;
+  const token = img.cloudflareApiToken;
+  const model = img.cloudflareModel || "@cf/black-forest-labs/flux-1-schnell";
+  const cfBase = (img.cloudflareBaseUrl || "https://api.cloudflare.com/client/v4").replace(/\/+$/, "");
+
+  if (!accountId || !token) {
+    return {
+      ok: false,
+      setupHint:
+        "已启用 Cloudflare Workers AI 生图，但尚未配置 CLOUDFLARE_ACCOUNT_ID 或 CLOUDFLARE_API_TOKEN。请在服务端 .env 填写后重启服务；目前也可直接粘贴图片直链 URL 使用。",
+    };
+  }
+
+  const endpointUrl = `${cfBase}/accounts/${encodeURIComponent(accountId)}/ai/run/${model}`;
+  const isFlux2 = /flux-2/i.test(model);
+  const isFlux1Schnell = /flux-1-schnell/i.test(model);
+  const steps = isFlux1Schnell
+    ? Math.min(8, Math.max(1, img.cloudflareSteps || 4))
+    : Math.min(50, Math.max(1, img.cloudflareSteps || 20));
+  const { width, height } = parseSizeDimensions(img.size || "1024x1024");
+
+  let fetchInit: RequestInit;
+  if (isFlux2) {
+    const form = new FormData();
+    form.set("prompt", prompt);
+    form.set("steps", String(steps));
+    form.set("width", String(width));
+    form.set("height", String(height));
+    fetchInit = {
+      method: "POST",
+      headers: { authorization: `Bearer ${token}` },
+      body: form,
+      signal: AbortSignal.timeout(img.timeoutMs),
+    };
+  } else {
+    const bodyPayload: Record<string, unknown> = { prompt, steps };
+    if (!isFlux1Schnell) {
+      bodyPayload.width = width;
+      bodyPayload.height = height;
+    }
+    fetchInit = {
+      method: "POST",
+      headers: {
+        authorization: `Bearer ${token}`,
+        "content-type": "application/json",
+      },
+      body: JSON.stringify(bodyPayload),
+      signal: AbortSignal.timeout(img.timeoutMs),
+    };
+  }
+
+  const res = await fetch(endpointUrl, fetchInit);
+  const contentType = (res.headers.get("content-type") || "").toLowerCase();
+
+  // SDXL / DreamShaper models return raw binary image bytes directly
+  if (res.ok && contentType.startsWith("image/")) {
+    const buf = Buffer.from(await res.arrayBuffer());
+    if (buf.length < 64) {
+      return { ok: false, status: res.status, error: `Cloudflare returned empty image (${buf.length} bytes)` };
+    }
+    return { ok: true, buffer: buf, mimeType: contentType };
+  }
+
+  const rawText = await res.text();
+  let payload: unknown = null;
+  try {
+    payload = JSON.parse(rawText);
+  } catch {
+    // Non-JSON error body
+  }
+
+  const parsed = parseCloudflareImagePayload(payload);
+  if (res.ok && parsed.b64Json) {
+    const buf = Buffer.from(parsed.b64Json, "base64");
+    if (buf.length < 64) {
+      return { ok: false, status: res.status, error: `Cloudflare decoded image too small (${buf.length} bytes)` };
+    }
+    return { ok: true, buffer: buf, mimeType: parsed.mimeType };
+  }
+
+  const errDetail = parsed.errorMessage || rawText.slice(0, 240) || `HTTP ${res.status}`;
+  let setupHint = `Cloudflare Workers AI (${model}) 生图失败（HTTP ${res.status}）：${errDetail}`;
+  if (res.status === 401 || res.status === 403) {
+    setupHint = `Cloudflare API Token 权限不足或无效（HTTP ${res.status}：${errDetail}）。请确认 Token 具备 Account -> Workers AI -> Read/Edit 权限且 CLOUDFLARE_ACCOUNT_ID 正确。`;
+  } else if (res.status === 429) {
+    setupHint = `Cloudflare Workers AI 免费每日 10,000 Neurons 额度已用尽或触发限流（HTTP 429：${errDetail}）。明日 UTC 00:00 重置，或可直接粘贴参考图 URL。`;
+  }
+  return { ok: false, status: res.status, error: errDetail, setupHint };
+}
+
+async function callOpenAiCompatImage(
+  prompt: string,
+  config: SaasConfig,
+): Promise<{
+  ok: boolean;
+  buffer?: Buffer;
+  mimeType?: string;
+  model: string;
+  error?: string;
+  setupHint?: string;
+}> {
+  const model = config.imageLlm.model || "gpt-image-2.6";
+  const apiKey = config.imageLlm.apiKey;
+  const baseUrl = config.imageLlm.baseUrl || (apiKey ? "https://api.openai.com/v1" : undefined);
+
+  if (!apiKey || !baseUrl) {
+    return {
+      ok: false,
+      model,
+      setupHint:
+        "尚未配置图像 LLM 密钥。请在服务端 .env 配置 CLOUDFLARE_ACCOUNT_ID + CLOUDFLARE_API_TOKEN（推荐，每日免费 10,000 Neurons）或 IMAGE_LLM_BASE_URL + IMAGE_LLM_API_KEY；也可直接粘贴图片直链 URL。",
+    };
+  }
+
+  const endpointUrl = `${baseUrl.replace(/\/+$/, "")}/images/generations`;
+  const res = await fetch(endpointUrl, {
+    method: "POST",
+    headers: {
+      authorization: `Bearer ${apiKey}`,
+      "content-type": "application/json",
+    },
+    body: JSON.stringify({
+      model,
+      prompt,
+      n: 1,
+      size: config.imageLlm.size || "1024x1024",
+    }),
+    signal: AbortSignal.timeout(config.imageLlm.timeoutMs),
+  });
+
+  const rawText = await res.text();
+  let payload: unknown = null;
+  try {
+    payload = JSON.parse(rawText);
+  } catch {
+    // Non-JSON upstream body
+  }
+
+  let parsed = parseImageGenerationResponse(payload);
+
+  // Optional fallback to /chat/completions ONLY when gateway indicates /images/generations route is unsupported (404/405)
+  if (!res.ok && (res.status === 404 || res.status === 405)) {
+    const chatRes = await fetch(`${baseUrl.replace(/\/+$/, "")}/chat/completions`, {
+      method: "POST",
+      headers: {
+        authorization: `Bearer ${apiKey}`,
+        "content-type": "application/json",
+      },
+      body: JSON.stringify({
+        model,
+        messages: [{ role: "user", content: prompt }],
+      }),
+      signal: AbortSignal.timeout(config.imageLlm.timeoutMs),
+    });
+    if (chatRes.ok) {
+      const chatJson = (await chatRes.json()) as unknown;
+      parsed = parseImageGenerationResponse(chatJson);
+    }
+  }
+
+  if (!parsed.b64Json && !parsed.imageUrl) {
+    const errDetail = parsed.errorMessage || rawText.slice(0, 240) || `HTTP ${res.status}`;
+    const isAuthPoolMissing = /auth_not_found|no auth available/i.test(errDetail);
+    const setupHint = isAuthPoolMissing
+      ? `当前网关 ${baseUrl} 对 ${model} 暂无可用上游授权（${errDetail}）。可在服务端 .env 配置 CLOUDFLARE_ACCOUNT_ID + CLOUDFLARE_API_TOKEN 使用 Workers AI 免费额度，或更换 IMAGE_LLM_BASE_URL。`
+      : `图像模型 ${model} 生成四视图失败（HTTP ${res.status}）：${errDetail}`;
+    return { ok: false, model, error: errDetail, setupHint };
+  }
+
+  let imageBuffer: Buffer;
+  let hintedMime = parsed.mimeType;
+  if (parsed.b64Json) {
+    imageBuffer = Buffer.from(parsed.b64Json, "base64");
+  } else {
+    const downloaded = await fetchGeneratedImageBytes(parsed.imageUrl!, config.imageLlm.timeoutMs);
+    imageBuffer = downloaded.buffer;
+    hintedMime = downloaded.mime;
+  }
+
+  if (imageBuffer.length < 64) {
+    return { ok: false, model, error: `Generated image payload too small (${imageBuffer.length} bytes)` };
+  }
+
+  return { ok: true, buffer: imageBuffer, mimeType: hintedMime, model };
+}
+
+function persistGeneratedTurnaround(options: {
+  dataDir: string;
+  imageBuffer: Buffer;
+  hintedMime?: string;
+  subjectEn: string;
+  model: string;
+  providerLabel: string;
+}): CcReferenceAsset {
+  const { ext } = detectMimeAndExtension(options.imageBuffer, options.hintedMime);
+  const idToken = `${Date.now().toString(36)}_${crypto.randomBytes(4).toString("hex")}`;
+  const filename = `ref_${idToken}.${ext}`;
+  const sheetsDir = getReferenceSheetsDir(options.dataDir);
+  fs.mkdirSync(sheetsDir, { recursive: true });
+  const filePath = path.join(sheetsDir, filename);
+  fs.writeFileSync(filePath, options.imageBuffer);
+
+  const localApiUrl = `/api/v1/references/images/${filename}`;
+  const displaySubject = options.subjectEn.slice(0, 48);
+  const shortModel = options.model.split("/").pop() || options.model;
+  return {
+    id: `imgllm:${idToken}`,
+    provider: "image-llm",
+    title: `${displaySubject} 四视图 (${shortModel})`,
+    author: shortModel,
+    license: "VISUAL-REF",
+    licenseLabel: `AI Turnaround (${shortModel})`,
+    attribution: `AI 4-View Turnaround generated via ${options.providerLabel} (${options.model}) — "${options.subjectEn}"`,
+    sourceUrl: localApiUrl,
+    thumbnailUrl: localApiUrl,
+    imageUrl: localApiUrl,
+    tags: ["4-view", "turnaround", shortModel, options.providerLabel, "ai-generated"],
+    supportsKitbash: false,
+  };
+}
+
 /**
- * Call the configured Image LLM (`gpt-image-2.6` by default) to generate a 4-view orthographic
- * turnaround sheet, persist it under `<dataDir>/reference-sheets/`, and wrap it as a VISUAL-REF asset.
+ * Call the configured Image LLM provider (Cloudflare Workers AI or OpenAI-compatible gateway)
+ * to generate a 4-view orthographic turnaround sheet, persist it under `<dataDir>/reference-sheets/`,
+ * and wrap it as a VISUAL-REF asset.
  */
 export async function generateTurnaroundReference(
   rawQuery: string,
@@ -260,133 +571,121 @@ export async function generateTurnaroundReference(
   const { subjectEn, prompt } = buildTurnaroundImagePrompt(trimmed, options);
   const ep = resolveImageLlmEndpoint(config);
 
-  if (!ep.configured || !ep.baseUrl || !ep.apiKey) {
+  if (!ep.configured) {
+    const setupHint =
+      ep.provider === "cloudflare-ai"
+        ? "已选择 Cloudflare Workers AI 生图，但尚未配置 CLOUDFLARE_ACCOUNT_ID 或 CLOUDFLARE_API_TOKEN。请在服务端 .env 填写后重启服务；也可直接粘贴图片直链 URL。"
+        : "尚未配置图像模型密钥。请在服务端 .env 配置 CLOUDFLARE_ACCOUNT_ID + CLOUDFLARE_API_TOKEN（推荐，每日免费 10,000 Neurons）或 IMAGE_LLM_BASE_URL + IMAGE_LLM_API_KEY；也可直接粘贴图片直链 URL。";
     return {
       queryEn: subjectEn,
       promptUsed: prompt,
       model: ep.model,
+      provider: ep.provider,
       imageLlmConfigured: false,
       backendUsed: "none",
-      setupHint:
-        "尚未配置图像 LLM 密钥。请在服务端 .env 配置 LLM_BASE_URL + LLM_API_KEY（或单独设置 IMAGE_LLM_BASE_URL / IMAGE_LLM_API_KEY），默认使用 gpt-image-2.6 生成四视图；也可直接粘贴图片直链 URL。",
+      setupHint,
       elapsedMs: Date.now() - t0,
       assets: [],
     };
   }
 
   try {
-    const endpointUrl = `${ep.baseUrl.replace(/\/+$/, "")}/images/generations`;
-    const res = await fetch(endpointUrl, {
-      method: "POST",
-      headers: {
-        authorization: `Bearer ${ep.apiKey}`,
-        "content-type": "application/json",
-      },
-      body: JSON.stringify({
-        model: ep.model,
-        prompt,
-        n: 1,
-        size: config.imageLlm.size || "1024x1024",
-      }),
-      signal: AbortSignal.timeout(config.imageLlm.timeoutMs),
-    });
-
-    const rawText = await res.text();
-    let payload: unknown = null;
-    try {
-      payload = JSON.parse(rawText);
-    } catch {
-      // Non-JSON upstream body handled below
-    }
-
-    let parsed = parseImageGenerationResponse(payload);
-
-    // Optional fallback to /chat/completions ONLY when gateway indicates /images/generations route is unsupported (404/405)
-    if (!res.ok && (res.status === 404 || res.status === 405)) {
-      const chatRes = await fetch(`${ep.baseUrl.replace(/\/+$/, "")}/chat/completions`, {
-        method: "POST",
-        headers: {
-          authorization: `Bearer ${ep.apiKey}`,
-          "content-type": "application/json",
-        },
-        body: JSON.stringify({
+    if (ep.provider === "cloudflare-ai") {
+      const cfRes = await callCloudflareWorkersAiImage(prompt, config);
+      if (cfRes.ok && cfRes.buffer) {
+        const asset = persistGeneratedTurnaround({
+          dataDir: config.dataDir,
+          imageBuffer: cfRes.buffer,
+          hintedMime: cfRes.mimeType,
+          subjectEn,
           model: ep.model,
-          messages: [{ role: "user", content: prompt }],
-        }),
-        signal: AbortSignal.timeout(config.imageLlm.timeoutMs),
-      });
-      if (chatRes.ok) {
-        const chatJson = (await chatRes.json()) as unknown;
-        parsed = parseImageGenerationResponse(chatJson);
+          providerLabel: "cloudflare-ai",
+        });
+        return {
+          queryEn: subjectEn,
+          promptUsed: prompt,
+          model: ep.model,
+          provider: "cloudflare-ai",
+          imageLlmConfigured: true,
+          backendUsed: "cloudflare-ai",
+          elapsedMs: Date.now() - t0,
+          assets: [asset],
+        };
       }
-    }
 
-    if (!parsed.b64Json && !parsed.imageUrl) {
-      const errDetail = parsed.errorMessage || rawText.slice(0, 240) || `HTTP ${res.status}`;
-      const isAuthPoolMissing = /auth_not_found|no auth available/i.test(errDetail);
-      const setupHint = isAuthPoolMissing
-        ? `当前网关 ${ep.baseUrl} 对 ${ep.model} 暂无可用上游授权（${errDetail}）。请在网关补充对应授权池，或在服务端 .env 单独配置 IMAGE_LLM_BASE_URL / IMAGE_LLM_API_KEY；目前也可继续直接粘贴图片 URL 使用。`
-        : `图像模型 ${ep.model} 生成四视图失败（HTTP ${res.status}）：${errDetail}`;
+      // In `auto` mode, if Cloudflare failed (e.g., daily free quota exhausted) and OpenAI-compat is configured, try fallback
+      if (ep.openaiFallbackConfigured) {
+        const oaFallback = await callOpenAiCompatImage(prompt, config);
+        if (oaFallback.ok && oaFallback.buffer) {
+          const asset = persistGeneratedTurnaround({
+            dataDir: config.dataDir,
+            imageBuffer: oaFallback.buffer,
+            hintedMime: oaFallback.mimeType,
+            subjectEn,
+            model: oaFallback.model,
+            providerLabel: "openai-compat",
+          });
+          return {
+            queryEn: subjectEn,
+            promptUsed: prompt,
+            model: oaFallback.model,
+            provider: "openai-compat",
+            imageLlmConfigured: true,
+            backendUsed: "image-llm",
+            elapsedMs: Date.now() - t0,
+            assets: [asset],
+          };
+        }
+      }
+
       return {
         queryEn: subjectEn,
         promptUsed: prompt,
         model: ep.model,
+        provider: "cloudflare-ai",
         imageLlmConfigured: true,
         backendUsed: "none",
-        setupHint,
-        error: errDetail,
+        setupHint: cfRes.setupHint,
+        error: cfRes.error,
         elapsedMs: Date.now() - t0,
         assets: [],
       };
     }
 
-    let imageBuffer: Buffer;
-    let hintedMime = parsed.mimeType;
-    if (parsed.b64Json) {
-      imageBuffer = Buffer.from(parsed.b64Json, "base64");
-    } else {
-      const downloaded = await fetchGeneratedImageBytes(parsed.imageUrl!, config.imageLlm.timeoutMs);
-      imageBuffer = downloaded.buffer;
-      hintedMime = downloaded.mime;
+    // OpenAI-compatible image endpoint
+    const oaRes = await callOpenAiCompatImage(prompt, config);
+    if (oaRes.ok && oaRes.buffer) {
+      const asset = persistGeneratedTurnaround({
+        dataDir: config.dataDir,
+        imageBuffer: oaRes.buffer,
+        hintedMime: oaRes.mimeType,
+        subjectEn,
+        model: oaRes.model,
+        providerLabel: "openai-compat",
+      });
+      return {
+        queryEn: subjectEn,
+        promptUsed: prompt,
+        model: oaRes.model,
+        provider: "openai-compat",
+        imageLlmConfigured: true,
+        backendUsed: "image-llm",
+        elapsedMs: Date.now() - t0,
+        assets: [asset],
+      };
     }
-
-    if (imageBuffer.length < 64) {
-      throw new Error(`Generated image payload too small (${imageBuffer.length} bytes)`);
-    }
-
-    const { ext } = detectMimeAndExtension(imageBuffer, hintedMime);
-    const idToken = `${Date.now().toString(36)}_${crypto.randomBytes(4).toString("hex")}`;
-    const filename = `ref_${idToken}.${ext}`;
-    const sheetsDir = getReferenceSheetsDir(config.dataDir);
-    fs.mkdirSync(sheetsDir, { recursive: true });
-    const filePath = path.join(sheetsDir, filename);
-    fs.writeFileSync(filePath, imageBuffer);
-
-    const localApiUrl = `/api/v1/references/images/${filename}`;
-    const displaySubject = subjectEn.slice(0, 48);
-    const asset: CcReferenceAsset = {
-      id: `imgllm:${idToken}`,
-      provider: "image-llm",
-      title: `${displaySubject} 四视图 (${ep.model})`,
-      author: ep.model,
-      license: "VISUAL-REF",
-      licenseLabel: `AI Turnaround (${ep.model})`,
-      attribution: `AI 4-View Turnaround generated by ${ep.model} — "${subjectEn}"`,
-      sourceUrl: localApiUrl,
-      thumbnailUrl: localApiUrl,
-      imageUrl: localApiUrl,
-      tags: ["4-view", "turnaround", ep.model, "ai-generated"],
-      supportsKitbash: false,
-    };
 
     return {
       queryEn: subjectEn,
       promptUsed: prompt,
-      model: ep.model,
+      model: oaRes.model,
+      provider: "openai-compat",
       imageLlmConfigured: true,
-      backendUsed: "image-llm",
+      backendUsed: "none",
+      setupHint: oaRes.setupHint,
+      error: oaRes.error,
       elapsedMs: Date.now() - t0,
-      assets: [asset],
+      assets: [],
     };
   } catch (err) {
     const errMsg = err instanceof Error ? err.message : String(err);
@@ -394,6 +693,7 @@ export async function generateTurnaroundReference(
       queryEn: subjectEn,
       promptUsed: prompt,
       model: ep.model,
+      provider: ep.provider,
       imageLlmConfigured: true,
       backendUsed: "none",
       setupHint: `调用图像模型 ${ep.model} 生成四视图异常：${errMsg}`,

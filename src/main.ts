@@ -1816,7 +1816,7 @@ async function initStudio() {
     if (!saasApiAvailable) await detectSaasBackend();
     const q = (refQueryInput.value.trim() || promptInput.value.trim()).slice(0, 300);
     if (!q) {
-      showNoticeMessage("请输入主体描述（将通过 gpt-image-2.6 生成四视图）或直接粘贴图片 URL。");
+      showNoticeMessage("请输入主体描述（将通过图像模型生成四视图）或直接粘贴图片 URL。");
       return;
     }
     refSearchBtn.disabled = true;
@@ -1845,7 +1845,7 @@ async function initStudio() {
       if (list.length === 0) {
         const hint =
           data.setupHint ||
-          `图像模型（${data.model || "gpt-image-2.6"}）暂未能生成四视图参考图，可检查服务配置或直接粘贴图片 URL。`;
+          `图像模型（${data.model || "Workers AI"}）暂未能生成四视图参考图，可检查服务配置或直接粘贴图片 URL。`;
         refResultsGrid.innerHTML = `<div class="jobs-empty" style="grid-column:span 2;line-height:1.45">${hint}</div>`;
         return;
       }
@@ -1861,7 +1861,7 @@ async function initStudio() {
               ? "Image Ref"
               : `${item.license}${item.supportsKitbash ? " · GLB" : ""}`;
         const providerLabel =
-          item.provider === "image-llm" ? item.author || data.model || "gpt-image-2.6" : item.provider;
+          item.provider === "image-llm" ? item.author || data.model || "AI Image" : item.provider;
         const thumbUrl = withApiKeyQuery(item.thumbnailUrl || item.imageUrl || "");
         card.innerHTML = `
           <img src="${thumbUrl}" alt="${item.title}" loading="lazy" />
@@ -1879,7 +1879,12 @@ async function initStudio() {
         });
         refResultsGrid.appendChild(card);
       }
-      if ((data.backendUsed === "direct-url" || data.backendUsed === "image-llm") && list.length === 1) {
+      if (
+        (data.backendUsed === "direct-url" ||
+          data.backendUsed === "image-llm" ||
+          data.backendUsed === "cloudflare-ai") &&
+        list.length === 1
+      ) {
         selectedReference = list[0];
       }
       updateSelectedReferenceUi();
