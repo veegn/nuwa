@@ -1359,10 +1359,18 @@ async function main() {
     assert.equal(cancelApiData.ok, true);
     assert.equal(cancelApiData.job.status, "cancelled");
 
-    // Verify new `prop` and `mecha` Golden Templates compile watertight & pass Rig Self-QA via SaaS API
+    // Verify spread-wings avian prompt preserves user pose instead of forcing "neatly folded"
+    const spreadPrompt = buildTurnaroundImagePrompt("一只展翅停栖在黑曜石底座上的火焰金色凤凰雕塑", {
+      archetype: "avian",
+    });
+    assert.match(spreadPrompt.prompt, /outstretched spread wings/i, "Spread-wings avian prompt must NOT force folded wings");
+    assert.match(spreadPrompt.prompt, /NO tiny engraved feather noise/i, "Turnaround prompt must guide Sculta-friendly smooth blocks");
+
+    // Verify new `prop`, `mecha`, and upgraded `avian` Golden Templates compile watertight & pass Rig Self-QA via SaaS API
     for (const [tplName, tplPath, expectedArch] of [
       ["prop-lantern", "sculta/templates/prop-object.sculta", "prop"],
       ["mecha-unit", "sculta/templates/mecha-robot.sculta", "mecha"],
+      ["avian-phoenix", "sculta/templates/avian-creature.sculta", "avian"],
     ]) {
       const tplSource = fs.readFileSync(path.resolve(process.cwd(), tplPath), "utf8");
       const subRes = await fetch(`${baseUrl}/api/v1/jobs/generate`, {

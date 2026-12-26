@@ -1597,7 +1597,9 @@ export class SaasJobManager {
           archetypeOverride: job.hitlArchetypeOverride,
           pauseForPlanConfirm: shouldPauseForPlan,
           pauseForHumanVisualQa: shouldPauseForVisualQa,
-          referenceAsset: job.mode === "edit" || isVisualFeedbackResume ? undefined : job.referenceAsset,
+          // Preserve referenceAsset metadata across HITL resume & secondary edits so VLM keeps
+          // accurate `referenceKind` (4-view vs single-view) and Pi continues referencing `ref_thumb.*`.
+          referenceAsset: job.referenceAsset,
           autoSearchReference:
             job.mode === "edit" || isVisualFeedbackResume || job.hitlPlanConfirmed
               ? false

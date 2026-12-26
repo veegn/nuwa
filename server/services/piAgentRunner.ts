@@ -289,19 +289,34 @@ function buildAuthoringPrompt(
   scultaSpecBundle: string,
   goldenTemplateSource?: string,
 ): string {
-  const { editContext, prompt } = ctx.options;
+  const { editContext, prompt, jobDir } = ctx.options;
   const referenceBlock: string[] = [];
 
-  if (ctx.preparedRef) {
-    referenceBlock.push(
-      "",
-      `=== REFERENCE ASSET (${ctx.preparedRef.asset.license} · ${ctx.preparedRef.asset.provider}) ===`,
-      `Title: ${ctx.preparedRef.asset.title} | Author: ${ctx.preparedRef.asset.author} | License: ${ctx.preparedRef.asset.licenseLabel}`,
-      `Attribution: ${ctx.preparedRef.asset.attribution}`,
-    );
-    if (ctx.preparedRef.thumbFilename) {
+  const diskRefThumbFilename = (() => {
+    if (ctx.preparedRef?.thumbFilename) return ctx.preparedRef.thumbFilename;
+    for (const ext of ["jpg", "png", "webp"]) {
+      if (fs.existsSync(path.join(jobDir, `ref_thumb.${ext}`))) {
+        return `ref_thumb.${ext}`;
+      }
+    }
+    return undefined;
+  })();
+
+  const refMeta = ctx.preparedRef?.asset || ctx.selectedRef;
+  if (ctx.preparedRef || diskRefThumbFilename) {
+    if (refMeta) {
       referenceBlock.push(
-        `4-View / Turnaround Reference Image in workspace: \`${ctx.preparedRef.thumbFilename}\` — CALL \`read("${ctx.preparedRef.thumbFilename}")\` FIRST!`,
+        "",
+        `=== REFERENCE ASSET (${refMeta.license} · ${refMeta.provider}) ===`,
+        `Title: ${refMeta.title} | Author: ${refMeta.author} | License: ${refMeta.licenseLabel}`,
+        `Attribution: ${refMeta.attribution}`,
+      );
+    } else {
+      referenceBlock.push("", "=== REFERENCE IMAGE IN WORKSPACE ===");
+    }
+    if (diskRefThumbFilename) {
+      referenceBlock.push(
+        `Reference Image in workspace: \`${diskRefThumbFilename}\` — CALL \`read("${diskRefThumbFilename}")\` FIRST!`,
       );
     }
 
@@ -316,7 +331,9 @@ function buildAuthoringPrompt(
       );
     } else {
       referenceBlock.push(
-        "REMIX MODE: **4-VIEW / TURNAROUND VISUAL REBUILD** — Inspect ALL orthographic views visible in `ref_thumb.*` (Front, Side, Back, Top / 3/4) to match exact head-to-body ratio, side-profile spine & snout depth, limb attachments, outfit layers, and color palette cleanly inside `source.sculta` (Sculta Z-up, `-Y` front, watertight + rigged)!",
+        "REMIX MODE: **4-VIEW / REFERENCE VISUAL REBUILD (SINGLE SOURCE OF TRUTH)** — Inspect ALL views visible in `ref_thumb.*` (Front, Side, Back) FIRST. The reference image's silhouette, wing/limb pose, head-to-body ratio, pedestal shape, crest/tail volume, and color palette OVERRIDE the Golden Template defaults!",
+        "- **ANTI-SWALLOWING CHECK**: When placing folded wings, sleeves, armor plates, or accessories beside the torso, verify their X/Y coordinates sit cleanly OUTSIDE the torso half-width so the torso NEVER swallows them (double-check in BOTH `preview.png` and `preview_back.png`).",
+        "- **ANTI-STICK CHECK**: NEVER model feathers, wings, crests, tails, ears, or blades with crude 4-point diamond sticks (`[(-w,0),(0,h),(w,0),(0,-h)]`); use smooth 8+ point cambered airfoil/teardrop cross-sections or sculpted `revolve`/`remesh` volumes.",
       );
     }
   }
@@ -325,10 +342,14 @@ function buildAuthoringPrompt(
     editContext && fs.existsSync(ctx.sourcePath) ? fs.readFileSync(ctx.sourcePath, "utf8") : "";
 
   if (editContext) {
+    const isConsistencyRebuildRequest =
+      Boolean(diskRefThumbFilename) &&
+      /(一致性|参考图|四视图|重做|重构|太差|偏差|差异|mismatch|consistency|rebuild|align)/i.test(prompt);
     return [
-      "You are the Nuwa SaaS 3D Modeling Agent performing an **INCREMENTAL SECONDARY EDIT** on an already-compiled, watertight 3D model.",
+      "You are the Nuwa SaaS 3D Modeling Agent performing a **TARGETED SECONDARY EDIT** on an already-compiled, watertight 3D model.",
       `Editing lineage: \`${editContext.parentName}\` (v${editContext.parentVersion}) -> **v${editContext.nextVersion}**.`,
       ...(editContext.parentPrompt ? [`Original model description: ${editContext.parentPrompt}`] : []),
+      ...referenceBlock,
       ...(ctx.kitbashBaseGlbPath && ctx.refBounds
         ? [
             "",
@@ -343,13 +364,20 @@ function buildAuthoringPrompt(
       existingEditSource,
       "```",
       "",
-      "=== STRICT INCREMENTAL EDIT RULES (MUST FOLLOW) ===",
-      "1. **SURGICAL DIFF FIRST**: Go straight to calling `edit` on `source.sculta` to modify ONLY the specific parts, colors, sizes, poses, or accessories requested by the user! Preserve ALL untouched body parts, proportions, materials, and grounding (`z = 0`).",
+      isConsistencyRebuildRequest
+        ? "=== REFERENCE CONSISTENCY REBUILD RULES (MUST FOLLOW) ==="
+        : "=== STRICT INCREMENTAL EDIT RULES (MUST FOLLOW) ===",
+      ...(diskRefThumbFilename
+        ? [`0. FIRST call \`read("${diskRefThumbFilename}")\` to inspect the reference image side-by-side with the current geometry.`]
+        : []),
+      isConsistencyRebuildRequest
+        ? "1. **STRUCTURAL REBUILD AUTHORIZED**: The user explicitly flagged poor reference consistency. Do NOT timidly nudge a few numbers on crude sphere/stick primitives! Reshape defective core silhouettes (use `revolve` for streamlined bodies, smooth 8-point sculpted profiles for wings/crests/tails, ensure wings/accessories sit OUTSIDE the torso bounding box and are clearly visible from Front, Side, and Back, and seat feet/claws firmly onto the perch/floor)."
+        : "1. **SURGICAL DIFF FIRST**: Go straight to calling `edit` on `source.sculta` to modify ONLY the specific parts, colors, sizes, poses, or accessories requested by the user! Preserve ALL untouched body parts, proportions, materials, and grounding (`z = 0`).",
       "2. **PRESERVE & EXTEND RIGGING**: Keep existing `# @archetype`, `# @joint`, and `# @bind` lines intact. Whenever you add a new named part, add a matching `# @bind <part_name> <nearest_joint>` comment.",
       "3. **USE `#` COMMENTS ONLY**: Never write `//` comments in Sculta-Pipe 0.4.7 (`//` is integer division). Keep movable left/right limbs/ears/wings as separate named parts.",
       "4. Call `sculta_build_and_qa` to compile and verify `WT=ok NM=0 B=0` and zero `severeWarnings`.",
-      `5. Call \`read("preview.png")\` to visually verify the NEW v${editContext.nextVersion} quad views (Front/Right/Top/ISO).`,
-      "6. End your final reply with `QA_VERDICT: PASS` only after the new `preview.png` passes visual QA.",
+      `5. Call \`read("preview.png")\` (and \`read("preview_back.png")\` if present) to visually verify the NEW v${editContext.nextVersion} views (Front/Right/Top/ISO/Back).`,
+      "6. End your final reply with `QA_VERDICT: PASS` ONLY if `preview.png` genuinely matches the request and reference with zero glaring defects; otherwise state remaining gaps honestly and end with `QA_VERDICT: NEEDS_REFINEMENT`.",
       "",
       "=== SCULTA-PIPE 0.4.7 SYNTAX REFERENCE ===",
       scultaSpecBundle,
@@ -377,9 +405,9 @@ function buildAuthoringPrompt(
           "",
         ]),
     "=== ORGANIC SCULPTING & CRAFTSMANSHIP RULES (ANTI-PRIMITIVE QUALITY BAR) ===",
-    "- **NEVER stack raw spheres & cylinders!** Melt organic body clusters (cranium + cheeks + snout, chest + waist + haunch, upper leg + paw) seamlessly via `| add(...) | remesh(voxel_size=0.011) | smooth(55)` so silhouettes read like sculpted vinyl/clay toys.",
+    "- **NEVER stack raw spheres & cylinders!** Melt organic body clusters (cranium + cheeks + snout, chest + waist + haunch, upper leg + paw) seamlessly via `revolve([...])` or `| add(...) | remesh(voxel_size=0.011) | smooth(55)` so silhouettes read like sculpted vinyl/clay toys.",
     "- **Use expressive curves & deformations**: use `deform(\"bend\", axis=\"x\", angle=16, subdivs=8)` and `deform(\"taper\", axis=\"z\", factor=...)` for curved ears, bushy teardrop tails (`revolve(...) | deform(\"bend\", ...)`), scarves, capes, horns, and hair tufts.",
-    "- **Use `extrude2d` + `bevel` or `sweep` for crisp props/clothing** (goggles, badges, collars, swords, shields, pedestals, belts) instead of crude cylinders.",
+    "- **Use smooth 8+ point cross-sections for `sweep(...)`** (never crude 4-point diamond sticks) and `extrude2d` + `bevel` for crisp props/clothing/pedestals.",
     "- **Bake smooth fur/color gradients & subtle crevice AO** on major organic parts via `| vcolor(low=(r,g,b), high=(r,g,b), axis=\"z\", ao=0.16) | mat(\"name\", color=(1.0, 1.0, 1.0), roughness=0.88)` (ALWAYS use `color=(1.0, 1.0, 1.0)` on `mat(...)` when `vcolor` is applied).",
     "- **Expressive faces**: give eyes tiny bright white catchlight spheres (`eye_catch_left` / `eye_catch_right`) and sculpted brows/muzzle contours; note `capsule()` does NOT exist in Sculta 0.4.7 (use `tube(...)` or scaled `sphere(...)` instead).",
     "",
@@ -387,14 +415,14 @@ function buildAuthoringPrompt(
     scultaSpecBundle,
     "",
     "=== FAST EXECUTION & VISUAL SELF-QA PROTOCOL ===",
-    ...(ctx.preparedRef?.thumbFilename
-      ? [`0. FIRST call \`read("${ctx.preparedRef.thumbFilename}")\` to inspect the 4-view reference sheet.`]
+    ...(diskRefThumbFilename
+      ? [`0. FIRST call \`read("${diskRefThumbFilename}")\` to inspect the reference sheet and extract exact proportions, wing/limb pose, and colors.`]
       : []),
-    "1. Write a refined, clay-sculpted, multi-part `source.sculta` using `remesh`, `deform`, `nurbs`/`sweep`, and `vcolor` gradients (use `#` comments, never `//`; keep movable left/right limbs, wings, ears, and legs as separate named parts).",
+    "1. Write a refined, clay-sculpted, multi-part `source.sculta` using `revolve`, `remesh`, `deform`, `nurbs`/`sweep`, and `vcolor` gradients (use `#` comments, never `//`; keep movable left/right limbs, wings, ears, and legs as separate named parts).",
     "2. Call `sculta_build_and_qa` and verify `WT=ok NM=0 B=0` and zero `severeWarnings`.",
-    "3. Call `read` on `preview.png` to inspect Front (F), Right (R), Top (T), and ISO views.",
-    "4. If ANY visual flaw exists, edit `source.sculta`, re-run `sculta_build_and_qa`, and re-read `preview.png` before finishing.",
-    "5. End your final reply with `QA_VERDICT: PASS` only after the latest `preview.png` passes visual inspection.",
+    "3. Call `read` on `preview.png` (and `preview_back.png` if available) to inspect Front (F), Right (R), Top (T), ISO, and Back views.",
+    "4. If ANY visual flaw or reference mismatch exists, edit `source.sculta`, re-run `sculta_build_and_qa`, and re-read `preview.png` before finishing.",
+    "5. End your final reply with `QA_VERDICT: PASS` ONLY if the latest `preview.png` genuinely matches the request & reference; otherwise state remaining issues honestly and end with `QA_VERDICT: NEEDS_REFINEMENT`.",
     "",
     `User Request: ${prompt}`,
   ].join("\n");
@@ -1094,7 +1122,7 @@ export async function runSandboxedPiModelingAgent(
             );
             c.visualCritique = await runIndependentVisualCritique({
               config,
-              prompt,
+              prompt: editContext?.parentPrompt || prompt,
               archetype: c.route.archetype,
               compileResult: c.latestCompile,
               previewPngPath: c.latestCompile.files.previewPng || path.join(jobDir, "preview.png"),
@@ -1199,7 +1227,7 @@ export async function runSandboxedPiModelingAgent(
         );
         const critique = await runIndependentVisualCritique({
           config,
-          prompt,
+          prompt: editContext?.parentPrompt || prompt,
           archetype: c.route.archetype,
           compileResult: c.latestCompile,
           previewPngPath: c.latestCompile?.files.previewPng || path.join(jobDir, "preview.png"),
@@ -1292,34 +1320,49 @@ export async function runSandboxedPiModelingAgent(
           );
 
           const refThumbFile = c.preparedRef?.thumbFilename || (findExistingRefThumb() ? path.basename(findExistingRefThumb()!) : undefined);
+          const hasBackPreview = fs.existsSync(path.join(jobDir, "preview_back.png"));
           const rcObj = c.visualCritique?.referenceComparison;
+          const refScore = c.visualCritique?.scores.referenceConsistency;
+          const needsStructuralRebuild =
+            (typeof refScore === "number" && refScore < 55) ||
+            (c.visualCritique?.scores.overall ?? 100) < 55;
           const scoreLine = c.visualCritique
-            ? `Rubric Scores — Silhouette: ${c.visualCritique.scores.silhouette}, Proportion: ${c.visualCritique.scores.proportion}, Part Separation: ${c.visualCritique.scores.partSeparation}, Grounding: ${c.visualCritique.scores.grounding}, Palette: ${c.visualCritique.scores.palette}${c.visualCritique.scores.referenceConsistency !== undefined ? `, 4-View Reference Consistency: ${c.visualCritique.scores.referenceConsistency}/100 (Front=${rcObj?.frontMatch}, Side=${rcObj?.sideMatch}, Back=${rcObj?.backMatch})` : ""} (Overall: ${c.visualCritique.scores.overall}/${c.visualCritique.threshold}).`
+            ? `Rubric Scores — Silhouette: ${c.visualCritique.scores.silhouette}, Proportion: ${c.visualCritique.scores.proportion}, Part Separation: ${c.visualCritique.scores.partSeparation}, Grounding: ${c.visualCritique.scores.grounding}, Palette: ${c.visualCritique.scores.palette}${refScore !== undefined ? `, Reference Consistency: ${refScore}/100 (Front=${rcObj?.frontMatch}, Side=${rcObj?.sideMatch}, Back=${rcObj?.backMatch})` : ""} (Overall: ${c.visualCritique.scores.overall}/${c.visualCritique.threshold}).`
             : "";
 
           const fixPrompt = [
             `Independent Visual Critic Refinement Round ${round}/${config.maxRefinementRounds} — DO NOT STOP YET.`,
             scoreLine,
+            ...(needsStructuralRebuild
+              ? [
+                  "CRITICAL — **STRUCTURAL REBUILD REQUIRED (Score < 55)**: Small coordinate tweaks on crude sphere/stick primitives will NOT fix this! Rewrite the weak anatomy in `source.sculta` cleanly:",
+                  "  • Sculpt streamlined bodies with `revolve([...])` or `remesh` (NOT bloated spheres with cylinder necks).",
+                  "  • Ensure wings, sleeves, armor, crests, and tails sit cleanly OUTSIDE the torso X/Y bounding box (NEVER swallowed inside the torso!).",
+                  "  • Use smooth 8-point sculpted airfoil/teardrop sweep cross-sections (NEVER thin 4-point diamond sticks).",
+                  "  • Seat feet/claws firmly onto the perch or floor with zero floating gap.",
+                ]
+              : []),
             ...(refThumbFile
               ? [
-                  `CRITICAL 4-VIEW CONSISTENCY ALIGNMENT: Re-read \`${refThumbFile}\` AND \`preview.png\` side-by-side right now! Every silhouette proportion, outfit layer, accessory, ear/tail shape, and color block in your 3D model MUST match \`${refThumbFile}\`.`,
+                  `CRITICAL REFERENCE CONSISTENCY ALIGNMENT: Re-read \`${refThumbFile}\`, \`preview.png\`${hasBackPreview ? ", AND `preview_back.png`" : ""} side-by-side right now! Every silhouette proportion, wing/limb pose, outfit layer, accessory, ear/crest/tail shape, and color block in your 3D model MUST match \`${refThumbFile}\`.`,
                 ]
               : []),
             ...(rcObj?.mismatchedFeatures?.length
               ? [
-                  "Specific mismatches vs the original 4-view reference sheet:",
+                  "Specific mismatches vs the reference image:",
                   ...rcObj.mismatchedFeatures.map((m, idx) => `  - Mismatch ${idx + 1}: ${m}`),
                 ]
               : []),
-            "An independent art-director visual review of your latest `preview.png` identified these concrete issues to fix:",
+            "An independent art-director visual review of your latest renders identified these concrete issues to fix:",
             ...issues.map((item, idx) => `${idx + 1}. ${item}`),
             "",
             "Required actions right now:",
             ...(refThumbFile ? [`- Call \`read("${refThumbFile}")\` to double-check the exact Front/Side/Back reference details.`] : []),
-            "- Edit `source.sculta` to resolve EVERY defect above (deeply overlap connected body parts, ground cleanly to z = 0, use sculpted `revolve`/`bezier + sweep`/`remesh`/`deform`, and keep multi-material named parts).",
+            ...(hasBackPreview ? ['- Call `read("preview_back.png")` to check for missing/swallowed wings, tail, or back details.'] : []),
+            "- Edit or rewrite weak sections of `source.sculta` to resolve EVERY defect above (keep valid `# @archetype`, `# @joint`, `# @bind` headers and multi-material named parts).",
             "- Call `sculta_build_and_qa` and verify `WT=ok NM=0 B=0` with zero `severeWarnings` and passing Rig QA.",
-            "- Call `read` on the newly generated `preview.png` to confirm the fix visually.",
-            "- Finish with a concise summary ending with `QA_VERDICT: PASS`.",
+            `- Call \`read("preview.png")\`${hasBackPreview ? ' and `read("preview_back.png")`' : ""} to confirm the fix visually.`,
+            "- End your reply with `QA_VERDICT: PASS` ONLY if the new renders genuinely resolve the mismatches; otherwise state remaining gaps honestly and end with `QA_VERDICT: NEEDS_REFINEMENT`.",
           ].join("\n");
 
           const handle = await c.getOrCreateSession();
@@ -1339,7 +1382,7 @@ export async function runSandboxedPiModelingAgent(
             const refKindRound = resolveReferenceViewKind(c.selectedRef);
             c.visualCritique = await runIndependentVisualCritique({
               config,
-              prompt,
+              prompt: editContext?.parentPrompt || prompt,
               archetype: c.route.archetype,
               compileResult: c.latestCompile,
               previewPngPath: c.latestCompile?.files.previewPng || path.join(jobDir, "preview.png"),

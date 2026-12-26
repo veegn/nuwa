@@ -133,11 +133,18 @@ export function buildTurnaroundImagePrompt(
         : subjectEn;
   const inferredArchetype =
     options?.archetype || (isPropKeywordQuery(subjectEn) ? "object" : undefined);
+  const combinedPoseText = `${rawPrompt} ${translated || ""}`;
+  const wantsSpreadWings =
+    /(展翅|张开翅膀|翼展|飞翔|腾飞|翱翔|spread\s*wings|open\s*wings|outstretched\s*wings|wings\s*wide|soaring|flying)/i.test(
+      combinedPoseText,
+    );
   const archetypeHint =
     inferredArchetype === "quadruped"
       ? "neutral standing quadruped or cute toy stance on level ground, distinct snout, ears, torso, legs, and tail"
       : inferredArchetype === "bird" || inferredArchetype === "winged" || inferredArchetype === "avian"
-        ? "neutral standing silhouette with neatly folded or symmetrical wings, visible beak, crest, claws, and tail"
+        ? wantsSpreadWings
+          ? "majestic symmetrical perched silhouette with wide outstretched spread wings clearly visible in every view, distinct sculpted wing layers, beak, flame crest, claws gripping the perch, and flowing fan tail"
+          : "symmetrical standing silhouette with distinct smooth layered wings, visible beak, crest, claws, and tail"
         : inferredArchetype === "mecha"
           ? "neutral symmetrical standing A-pose hard-surface mecha robot with crisp beveled armor panels, glowing visor, thruster backpack, and flat grounded boots"
           : inferredArchetype === "object" || inferredArchetype === "prop"
@@ -149,7 +156,7 @@ export function buildTurnaroundImagePrompt(
     "Four clearly separated full-body views of the exact same character arranged in a neat 2x2 grid with identical proportions and colors on a clean solid light cream background (#f7f4ec):",
     "top-left: Front view, top-right: Right side profile view, bottom-left: Back view, bottom-right: Left side profile view.",
     `Pose & anatomy: ${archetypeHint}, complete intact head, body, limbs, clothing, and accessories in every single panel.`,
-    "Style: vibrant stylized designer vinyl collectible toy / Pop Mart 3D render with rich painted colors, clean geometric silhouette boundaries, soft even studio lighting, zero text, zero watermarks, zero cropping.",
+    "Style: clean minimalist designer vinyl collectible toy / Pop Mart 3D render made of smooth sculpted geometric volumes and bold simplified color blocks (NO tiny engraved feather noise, NO fine fur hatching, NO busy photorealistic micro-textures), crisp silhouette boundaries, soft even studio lighting, zero text, zero watermarks, zero cropping.",
   ].join(" ");
 
   return { subjectEn, prompt };
