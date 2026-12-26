@@ -62,16 +62,22 @@ interface JobStreamDto {
 
 interface ReferenceConsistencyDto {
   hasReference: boolean;
+  referenceKind?: "turnaround-4view" | "single-view";
+  hasBackView?: boolean;
   consistencyScore: number;
-  frontMatch: "high" | "medium" | "low";
-  sideMatch: "high" | "medium" | "low";
-  backMatch: "high" | "medium" | "low";
+  frontMatch: "high" | "medium" | "low" | "na";
+  sideMatch: "high" | "medium" | "low" | "na";
+  backMatch: "high" | "medium" | "low" | "na";
   matchedFeatures: string[];
   mismatchedFeatures: string[];
 }
 
 interface VisualCritiqueDto {
-  mode: "vlm" | "deterministic";
+  mode: "vlm" | "deterministic_fallback" | "deterministic";
+  verificationStatus?: "verified" | "unverified";
+  unverifiedReason?: string;
+  referenceKind?: "turnaround-4view" | "single-view";
+  hasBackView?: boolean;
   model?: string;
   pass: boolean;
   threshold: number;
@@ -1017,6 +1023,9 @@ async function initStudio() {
   const refLightboxRightPane = document.getElementById("ref-lightbox-right-pane") as HTMLElement;
   const refLightboxRightLabel = document.getElementById("ref-lightbox-right-label") as HTMLElement;
   const refLightboxRightImg = document.getElementById("ref-lightbox-right-img") as HTMLImageElement;
+  const refCompareViewToggle = document.getElementById("ref-compare-view-toggle") as HTMLElement;
+  const compareViewQuadBtn = document.getElementById("btn-compare-view-quad") as HTMLButtonElement;
+  const compareViewBackBtn = document.getElementById("btn-compare-view-back") as HTMLButtonElement;
   const refLightboxConsistency = document.getElementById("ref-lightbox-consistency") as HTMLElement;
   const refConsistencyScores = document.getElementById("ref-consistency-scores") as HTMLElement;
   const verifyRefConsistencyBtn = document.getElementById("btn-verify-ref-consistency") as HTMLButtonElement;
@@ -1026,6 +1035,7 @@ async function initStudio() {
 
   let activeLightboxJob: SaasJobDto | null = null;
   let activeLightboxCritique: VisualCritiqueDto | null = null;
+  let activeLightboxRightView: "quad" | "back" = "quad";
 
   let activeTab: "prompt" | "sculta" = "prompt";
   let activeEventSource: EventSource | null = null;
@@ -1153,9 +1163,11 @@ async function initStudio() {
     if (!selectedReference) return;
     const rawUrl = selectedReference.imageUrl || selectedReference.thumbnailUrl;
     if (!rawUrl) return;
+    const refKindTitle =
+      selectedReference.provider === "image-llm" ? "原 4 视图参考图" : "原参考图";
     openSingleImageLightbox(
       withApiKeyQuery(rawUrl),
-      `${selectedReference.title} · 原 4 视图参考图`,
+      `${selectedReference.title} · ${refKindTitle}`,
       selectedReference.attribution,
     );
   });
@@ -1215,7 +1227,19 @@ async function initStudio() {
 
   const withApiKeyQuery = (url: string): string => {
     const key = apiKeyInput.value.trim();
-    if (!key) return url;
+    if (!key || !url) return url;
+    // Security (P1): NEVER append tenant API Key to external third-party URLs!
+    const isInternalApi =
+      url.startsWith("/api/") ||
+      (() => {
+        try {
+          const parsed = new URL(url, window.location.origin);
+          return parsed.origin === window.location.origin && parsed.pathname.startsWith("/api/");
+        } catch {
+          return false;
+        }
+      })();
+    if (!isInternalApi) return url;
     const sep = url.includes("?") ? "&" : "?";
     return `${url}${sep}apiKey=${encodeURIComponent(key)}`;
   };
@@ -1226,6 +1250,21 @@ async function initStudio() {
       .replace(/</g, "&lt;")
       .replace(/>/g, "&gt;")
       .replace(/"/g, "&quot;");
+
+  const isFourViewAsset = (asset?: CcReferenceDto | null): boolean => {
+    if (!asset) return false;
+    if (asset.provider === "image-llm") return true;
+    const txt = `${asset.title || ""} ${(asset.tags || []).join(" ")}`.toLowerCase();
+    return /(4-view|four-view|turnaround|orthographic|四视图|三视图)/.test(txt);
+  };
+
+  const isJobFourViewReference = (job: SaasJobDto): boolean => {
+    const vcKind =
+      job.telemetry?.visualCritique?.referenceKind ||
+      job.checkpoint?.visualQa?.visualCritique?.referenceKind;
+    if (vcKind) return vcKind === "turnaround-4view";
+    return isFourViewAsset(job.referenceAsset);
+  };
 
   const getJobReferenceThumbUrl = (job: SaasJobDto): string | null => {
     return (
@@ -1239,11 +1278,43 @@ async function initStudio() {
     );
   };
 
-  const formatMatchBadge = (label: string, level: "high" | "medium" | "low"): string => {
+  const formatMatchBadge = (
+    label: string,
+    level: "high" | "medium" | "low" | "na",
+  ): string => {
+    if (level === "na") return "";
     const cls = level === "high" ? "pass" : level === "medium" ? "warn" : "fail";
     const text = level === "high" ? "高" : level === "medium" ? "中" : "低";
     return `<span class="consistency-badge ${cls}">${label}: ${text}</span>`;
   };
+
+  const syncCompareRightView = (job: SaasJobDto, view: "quad" | "back") => {
+    const quadRaw = job.artifacts["preview.png"] || job.checkpoint?.visualQa?.previewUrl || "";
+    const backRaw = job.artifacts["preview_back.png"] || "";
+    const hasBack = Boolean(backRaw);
+    activeLightboxRightView = view === "back" && hasBack ? "back" : "quad";
+
+    refCompareViewToggle.classList.toggle("hidden", !hasBack);
+    compareViewQuadBtn.classList.toggle("active", activeLightboxRightView === "quad");
+    compareViewBackBtn.classList.toggle("active", activeLightboxRightView === "back");
+
+    if (activeLightboxRightView === "back" && backRaw) {
+      refLightboxRightLabel.textContent = `🧊 3D 模型正交背面图 (v${job.version ?? 1} · Back)`;
+      refLightboxRightImg.src = withApiKeyQuery(backRaw);
+      refLightboxRightImg.alt = "3D 模型正交背面图";
+    } else if (quadRaw) {
+      refLightboxRightLabel.textContent = `🧊 3D 模型四视图预览 (v${job.version ?? 1} · F / R / T / ISO)`;
+      refLightboxRightImg.src = withApiKeyQuery(quadRaw);
+      refLightboxRightImg.alt = "3D 模型四视图预览";
+    }
+  };
+
+  compareViewQuadBtn.addEventListener("click", () => {
+    if (activeLightboxJob) syncCompareRightView(activeLightboxJob, "quad");
+  });
+  compareViewBackBtn.addEventListener("click", () => {
+    if (activeLightboxJob) syncCompareRightView(activeLightboxJob, "back");
+  });
 
   const closeRefLightbox = () => {
     refLightboxModal.classList.add("hidden");
@@ -1254,7 +1325,7 @@ async function initStudio() {
   const openSingleImageLightbox = (url: string, title: string, subtitle?: string) => {
     activeLightboxJob = null;
     activeLightboxCritique = null;
-    refLightboxTitle.textContent = title || "原 4 视图参考图";
+    refLightboxTitle.textContent = title || "原参考图";
     refLightboxSub.textContent = subtitle || "";
     refLightboxOpenRaw.href = url;
     refLightboxOpenRaw.classList.remove("hidden");
@@ -1262,8 +1333,9 @@ async function initStudio() {
     refLightboxBody.classList.remove("compare-mode");
     refLightboxLeftLabel.textContent = title || "高清原图";
     refLightboxLeftImg.src = url;
-    refLightboxLeftImg.alt = title || "原 4 视图参考图";
+    refLightboxLeftImg.alt = title || "原参考图";
     refLightboxRightPane.classList.add("hidden");
+    refCompareViewToggle.classList.add("hidden");
     refLightboxConsistency.classList.add("hidden");
     refLightboxModal.classList.remove("hidden");
   };
@@ -1273,41 +1345,63 @@ async function initStudio() {
     refConsistencyScores.innerHTML = "";
     refConsistencyLists.innerHTML = "";
 
+    const isFourView = isJobFourViewReference(job);
+    const refTypeText = isFourView ? "四视图" : "参考图";
     const canFix = Boolean(job.artifacts["source.sculta"] && job.status === "succeeded");
+    verifyRefConsistencyBtn.textContent = `🔍 校验${refTypeText}一致性`;
 
     if (!critique) {
       refConsistencyScores.innerHTML = `<span class="consistency-badge">尚未校验</span>`;
-      refConsistencySummary.textContent =
-        "点击右侧「🔍 校验四视图一致性」，由独立视觉评审（VLM）逐视角比对 3D 模型与原 4 视图的一致度并列出差异清单。";
+      refConsistencySummary.textContent = `点击右侧「🔍 校验${refTypeText}一致性」，由独立视觉评审（VLM）比对 3D 模型与原${refTypeText}的一致度并列出差异清单。`;
       fixRefMismatchesBtn.classList.add("hidden");
       return;
     }
 
-    const overallCls = critique.pass ? "pass" : "fail";
-    const badges: string[] = [
-      `<span class="consistency-badge ${overallCls}">${critique.pass ? "✓ 通过" : "✗ 存在偏差"} · 总分 ${critique.scores.overall}/100</span>`,
-    ];
-    const rc = critique.scores.referenceConsistency ?? critique.referenceComparison?.consistencyScore;
-    if (typeof rc === "number") {
-      const rcCls = rc >= 75 ? "pass" : rc >= 60 ? "warn" : "fail";
-      badges.push(`<span class="consistency-badge ${rcCls}">🎯 四视图一致 ${rc}/100</span>`);
+    const isUnverified =
+      critique.verificationStatus === "unverified" ||
+      (critique.mode !== "vlm" && Boolean(getJobReferenceThumbUrl(job)));
+
+    const badges: string[] = [];
+    if (isUnverified) {
+      badges.push(`<span class="consistency-badge warn">⚠ 一致性未校验</span>`);
+      badges.push(`<span class="consistency-badge">独立几何分 ${critique.scores.overall}/100</span>`);
+    } else {
+      const overallCls = critique.pass ? "pass" : "fail";
+      badges.push(
+        `<span class="consistency-badge ${overallCls}">${critique.pass ? "✓ 通过" : "✗ 存在偏差"} · 总分 ${critique.scores.overall}/100</span>`,
+      );
     }
-    if (critique.referenceComparison) {
-      badges.push(formatMatchBadge("正面", critique.referenceComparison.frontMatch));
-      badges.push(formatMatchBadge("侧面", critique.referenceComparison.sideMatch));
-      badges.push(formatMatchBadge("背面", critique.referenceComparison.backMatch));
+
+    const rc = critique.scores.referenceConsistency ?? critique.referenceComparison?.consistencyScore;
+    if (!isUnverified && typeof rc === "number") {
+      const rcCls = rc >= 75 ? "pass" : rc >= 60 ? "warn" : "fail";
+      badges.push(`<span class="consistency-badge ${rcCls}">🎯 ${refTypeText}一致 ${rc}/100</span>`);
+    }
+    if (!isUnverified && critique.referenceComparison) {
+      const fb = formatMatchBadge("正面", critique.referenceComparison.frontMatch);
+      const sb = formatMatchBadge("侧面", critique.referenceComparison.sideMatch);
+      const bb = formatMatchBadge("背面", critique.referenceComparison.backMatch);
+      if (fb) badges.push(fb);
+      if (sb) badges.push(sb);
+      if (bb) badges.push(bb);
+    }
+    if (!isUnverified && (critique.hasBackView || critique.referenceComparison?.hasBackView)) {
+      badges.push(`<span class="consistency-badge">含背面图校验</span>`);
     }
     badges.push(
-      `<span class="consistency-badge">${critique.mode === "vlm" ? `VLM: ${escapeHtmlInline(critique.model || "vision")}` : "规则预检"}</span>`,
+      `<span class="consistency-badge">${critique.mode === "vlm" ? `VLM: ${escapeHtmlInline(critique.model || "vision")}` : "规则预检（未对比原图）"}</span>`,
     );
     refConsistencyScores.innerHTML = badges.join("");
-    refConsistencySummary.textContent = critique.summary || "校验完成。";
+    refConsistencySummary.textContent =
+      (isUnverified && critique.unverifiedReason ? `⚠ ${critique.unverifiedReason}` : "") ||
+      critique.summary ||
+      "校验完成。";
 
     const matched = critique.referenceComparison?.matchedFeatures || [];
     const mismatched = critique.referenceComparison?.mismatchedFeatures || [];
     const fallbackIssues = mismatched.length > 0 ? mismatched : critique.issues || [];
 
-    if (matched.length > 0 || fallbackIssues.length > 0) {
+    if (!isUnverified && (matched.length > 0 || fallbackIssues.length > 0)) {
       const matchedHtml =
         matched.length > 0
           ? matched.map((m) => `<li>${escapeHtmlInline(m)}</li>`).join("")
@@ -1328,11 +1422,13 @@ async function initStudio() {
       `;
     }
 
-    const showFix = canFix && (fallbackIssues.length > 0 || !critique.pass);
+    const showFix = canFix && !isUnverified && (fallbackIssues.length > 0 || !critique.pass);
     fixRefMismatchesBtn.classList.toggle("hidden", !showFix);
   };
 
   const openReferenceCompareLightbox = (job: SaasJobDto, overrideCritique?: VisualCritiqueDto) => {
+    const isFourView = isJobFourViewReference(job);
+    const refLabel = isFourView ? "原 4 视图参考图" : "参考图";
     const refRaw = getJobReferenceThumbUrl(job);
     const previewRaw = job.artifacts["preview.png"] || job.checkpoint?.visualQa?.previewUrl;
     if (!refRaw && previewRaw) {
@@ -1345,7 +1441,7 @@ async function initStudio() {
     if (refRaw && !previewRaw) {
       openSingleImageLightbox(
         withApiKeyQuery(refRaw),
-        `${job.name} · 原 4 视图参考图`,
+        `${job.name} · ${refLabel}`,
         job.referenceAsset?.attribution,
       );
       return;
@@ -1354,23 +1450,26 @@ async function initStudio() {
 
     activeLightboxJob = job;
     const refUrl = withApiKeyQuery(refRaw);
-    const previewUrl = withApiKeyQuery(previewRaw);
     const critique =
       overrideCritique || job.telemetry?.visualCritique || job.checkpoint?.visualQa?.visualCritique || null;
 
-    refLightboxTitle.textContent = `⚖️ 四视图一致性比对 · ${job.name} (v${job.version ?? 1})`;
-    refLightboxSub.textContent = job.referenceAsset?.attribution || "左侧：图像模型生成的原 4 视图 · 右侧：Sculta 编译的 3D 四视图";
+    refLightboxTitle.textContent = `⚖️ ${isFourView ? "四视图" : "参考图"}一致性比对 · ${job.name} (v${job.version ?? 1})`;
+    refLightboxSub.textContent =
+      job.referenceAsset?.attribution ||
+      (isFourView
+        ? "左侧：图像模型生成的原 4 视图 · 右侧：Sculta 编译的 3D 四视图 / 背面图"
+        : "左侧：原始参考图 · 右侧：Sculta 编译的 3D 四视图 / 背面图");
     refLightboxOpenRaw.href = refUrl;
     refLightboxOpenRaw.classList.remove("hidden");
 
     refLightboxBody.classList.add("compare-mode");
-    refLightboxLeftLabel.textContent = "🎨 原 4 视图参考图 (AI Reference)";
+    refLightboxLeftLabel.textContent = isFourView
+      ? "🎨 原 4 视图参考图 (AI Turnaround)"
+      : "🖼 原始参考图 (Reference)";
     refLightboxLeftImg.src = refUrl;
-    refLightboxLeftImg.alt = "原 4 视图参考图";
+    refLightboxLeftImg.alt = refLabel;
     refLightboxRightPane.classList.remove("hidden");
-    refLightboxRightLabel.textContent = `🧊 3D 模型四视图预览 (v${job.version ?? 1} · F / R / T / ISO)`;
-    refLightboxRightImg.src = previewUrl;
-    refLightboxRightImg.alt = "3D 模型四视图预览";
+    syncCompareRightView(job, "quad");
 
     refLightboxConsistency.classList.remove("hidden");
     renderCompareConsistency(job, critique);
@@ -1389,6 +1488,7 @@ async function initStudio() {
       return;
     }
     const targetJob = activeLightboxJob;
+    const refTypeText = isJobFourViewReference(targetJob) ? "四视图" : "参考图";
     verifyRefConsistencyBtn.disabled = true;
     verifyRefConsistencyBtn.textContent = "⏳ 正在校验一致性...";
     try {
@@ -1403,7 +1503,7 @@ async function initStudio() {
         error?: string;
       };
       if (!res.ok || !data.critique) {
-        refConsistencySummary.textContent = `校验失败：${data.error || res.statusText}`;
+        refConsistencySummary.textContent = `${data.error || `校验失败：${res.statusText}`}`;
         return;
       }
       const updatedJob = data.job || targetJob;
@@ -1412,16 +1512,20 @@ async function initStudio() {
         activeLoadedJob = updatedJob;
       }
       activeLightboxJob = updatedJob;
+      syncCompareRightView(updatedJob, activeLightboxRightView);
       renderCompareConsistency(updatedJob, data.critique);
       const turn = jobTurnMap.get(updatedJob.id);
       if (turn) {
         const rc = data.critique.scores.referenceConsistency;
+        const isUnv = data.critique.verificationStatus === "unverified";
         turn.upsertToolPill(
           "vlm_critic",
-          typeof rc === "number"
-            ? `🎯 四视图一致 ${rc}/100`
-            : `🎨 视觉评分 ${data.critique.scores.overall}/100`,
-          data.critique.pass ? "done" : "active",
+          isUnv
+            ? "⚠ 一致性未校验"
+            : typeof rc === "number"
+              ? `🎯 ${refTypeText}一致 ${rc}/100`
+              : `🎨 视觉评分 ${data.critique.scores.overall}/100`,
+          !isUnv && data.critique.pass ? "done" : "active",
         );
         renderArtifactsOnTurn(turn, updatedJob);
       }
@@ -1429,14 +1533,20 @@ async function initStudio() {
       refConsistencySummary.textContent = `校验请求出错：${String(err)}`;
     } finally {
       verifyRefConsistencyBtn.disabled = false;
-      verifyRefConsistencyBtn.textContent = "🔍 校验四视图一致性";
+      verifyRefConsistencyBtn.textContent = `🔍 校验${refTypeText}一致性`;
     }
   });
 
+  // Direct deterministic `/edit` submission (P2): never relies on conversational router guessing!
   fixRefMismatchesBtn.addEventListener("click", async () => {
     if (!activeLightboxJob) return;
+    if (!saasApiAvailable) {
+      refConsistencySummary.textContent = "当前处于离线静态预览模式，无法提交云端精修任务。";
+      return;
+    }
     const targetJob = activeLightboxJob;
     const critique = activeLightboxCritique;
+    const isFourView = isJobFourViewReference(targetJob);
     const diffs = [
       ...(critique?.referenceComparison?.mismatchedFeatures || []),
       ...(critique?.issues || []),
@@ -1444,16 +1554,42 @@ async function initStudio() {
     const dedup = Array.from(new Set(diffs)).slice(0, 6);
     const fixInstruction =
       dedup.length > 0
-        ? `请对照原 4 视图参考图（ref_thumb）精修当前 3D 模型，重点修复以下一致性偏差：\n${dedup.map((d, i) => `${i + 1}. ${d}`).join("\n")}`
-        : "请对照原 4 视图参考图（ref_thumb）进一步对齐 3D 模型的剪影、比例、配色与关键配件细节。";
+        ? `请对照${isFourView ? "原 4 视图参考图" : "参考图"}（ref_thumb）精修当前 3D 模型，重点修复以下一致性偏差：\n${dedup.map((d, i) => `${i + 1}. ${d}`).join("\n")}`
+        : `请对照${isFourView ? "原 4 视图参考图" : "参考图"}（ref_thumb）进一步对齐 3D 模型的剪影、比例、配色与关键配件细节。`;
 
     closeRefLightbox();
-    if (activeLoadedJob?.id !== targetJob.id) {
-      await loadJobIntoViewport(targetJob, false);
+    activateRailPanel("create", true);
+    setSaasTab("prompt");
+    chatWelcomeEl.classList.add("hidden");
+    chatThreadEl.appendChild(
+      createUserBubbleElement(fixInstruction, [`🎯 一致性定向精修 · 基于 v${targetJob.version ?? 1}`]),
+    );
+    const turn = createAssistantTurnView("正在直接提交一致性定向精修任务...");
+    chatThreadEl.appendChild(turn.el);
+    scrollChatToBottom();
+
+    try {
+      const editRes = await fetch(`/api/v1/jobs/${targetJob.id}/edit`, {
+        method: "POST",
+        headers: getApiHeaders(),
+        body: JSON.stringify({
+          instruction: fixInstruction,
+          interactive: hitlModeChk.checked,
+          preset: currentPreset,
+        }),
+      });
+      const editData = (await editRes.json()) as { job?: SaasJobDto; error?: string };
+      if (!editRes.ok || !editData.job) {
+        turn.setReply(`提交一致性精修失败：${editData.error || editRes.statusText}`);
+        return;
+      }
+      composerForceNewMode = false;
+      syncComposerContextUi();
+      watchJobEvents(editData.job.id, editData.job.name, "prompt", turn);
+      void refreshJobs();
+    } catch (err) {
+      turn.setReply(`提交一致性精修网络错误：${String(err)}`);
     }
-    composerForceNewMode = false;
-    syncComposerContextUi();
-    await sendConversationalMessage(fixInstruction);
   });
 
   const buildArtifactsForJob = (job: SaasJobDto): { actions: AgentArtifactAction[]; note?: string } => {
@@ -1466,24 +1602,32 @@ async function initStudio() {
         },
       });
     }
+    const isFourView = isJobFourViewReference(job);
+    const refShortLabel = isFourView ? "原 4 视图" : "原参考图";
     const refThumbRaw = getJobReferenceThumbUrl(job);
     if (refThumbRaw) {
       actions.push({
-        label: "🖼 原 4 视图",
+        label: `🖼 ${refShortLabel}`,
         testId: "btn-open-ref-image",
         onClick: () => {
           openSingleImageLightbox(
             withApiKeyQuery(refThumbRaw),
-            `${job.name} · 原 4 视图参考图`,
+            `${job.name} · ${isFourView ? "原 4 视图参考图" : "参考图"}`,
             job.referenceAsset?.attribution,
           );
         },
       });
     }
     if (refThumbRaw && (job.artifacts["preview.png"] || job.checkpoint?.visualQa?.previewUrl)) {
-      const rc = job.telemetry?.visualCritique?.scores.referenceConsistency;
+      const vc = job.telemetry?.visualCritique;
+      const rc = vc?.scores.referenceConsistency;
+      const isUnv = vc?.verificationStatus === "unverified";
       actions.push({
-        label: typeof rc === "number" ? `⚖️ 一致性 ${rc}/100` : "⚖️ 四视图一致比对",
+        label: isUnv
+          ? "⚠ 一致性未校验"
+          : typeof rc === "number"
+            ? `⚖️ 一致性 ${rc}/100`
+            : `⚖️ ${isFourView ? "四视图" : "参考图"}一致比对`,
         testId: "btn-compare-ref-3d",
         onClick: () => {
           openReferenceCompareLightbox(job);
@@ -1495,6 +1639,7 @@ async function initStudio() {
       ["model.stl", "STL 打印"],
       ["model.usdz", "AR USDZ"],
       ["preview.png", "3D 四视图"],
+      ["preview_back.png", "3D 背面图"],
       ["blueprint.svg", "蓝图"],
       ["source.sculta", "源码"],
       ["video.mp4", "1080p 视频"],
@@ -1900,18 +2045,21 @@ async function initStudio() {
         turn.upsertToolPill("vlm_critic", "VLM 四视图一致性校验", "active");
       } else if (ev.stage === "visual_critique_done") {
         turn.setStep("qa");
+        const isUnv = ev.data?.verificationStatus === "unverified";
         const rc =
           typeof ev.data?.referenceConsistency === "number"
             ? ev.data.referenceConsistency
             : null;
         const overall = typeof ev.data?.overall === "number" ? ev.data.overall : null;
-        const pillText =
-          rc !== null
-            ? `🎯 四视图一致 ${rc}/100`
+        const refLbl = ev.data?.referenceKind === "single-view" ? "参考图一致" : "四视图一致";
+        const pillText = isUnv
+          ? "⚠ 一致性未校验"
+          : rc !== null
+            ? `🎯 ${refLbl} ${rc}/100`
             : overall !== null
               ? `🎨 视觉评分 ${overall}/100`
               : "视觉校验完成";
-        turn.upsertToolPill("vlm_critic", pillText, ev.data?.pass ? "done" : "active");
+        turn.upsertToolPill("vlm_critic", pillText, !isUnv && ev.data?.pass ? "done" : "active");
       } else if (ev.stage === "visual_refinement") {
         turn.setStep("code");
         turn.upsertToolPill("qa", "进入多轮视觉精修", "active");
@@ -2287,7 +2435,11 @@ async function initStudio() {
         `;
         card.querySelector<HTMLButtonElement>('[data-role="zoom-ref"]')?.addEventListener("click", (ev) => {
           ev.stopPropagation();
-          openSingleImageLightbox(fullImgUrl, `${item.title} · 原 4 视图参考图`, item.attribution);
+          openSingleImageLightbox(
+            fullImgUrl,
+            `${item.title} · ${isFourViewAsset(item) ? "原 4 视图参考图" : "原参考图"}`,
+            item.attribution,
+          );
         });
         card.addEventListener("click", () => {
           selectedReference = selectedReference?.id === item.id ? null : item;
@@ -2530,7 +2682,11 @@ async function initStudio() {
             (item) => {
               const fullUrl = withApiKeyQuery(item.imageUrl || item.thumbnailUrl || "");
               if (fullUrl) {
-                openSingleImageLightbox(fullUrl, `${item.title} · 原 4 视图参考图`, item.attribution);
+                openSingleImageLightbox(
+                  fullUrl,
+                  `${item.title} · ${isFourViewAsset(item) ? "原 4 视图参考图" : "原参考图"}`,
+                  item.attribution,
+                );
               }
             },
           );
@@ -3054,15 +3210,16 @@ async function initStudio() {
           const candFull = withApiKeyQuery(cand.imageUrl || cand.thumbnailUrl || "");
           c.innerHTML = `<img src="${candThumb}" alt="${cand.title}" /><span class="ref-zoom-btn" role="button" tabindex="0" data-role="zoom-cand" title="查看高清原图">🔍 原图</span><div class="hitl-cand-meta">${tag} · ${cand.title}</div>`;
           const zoomCandEl = c.querySelector<HTMLElement>('[data-role="zoom-cand"]');
+          const candTitle = `${cand.title} · ${isFourViewAsset(cand) ? "原 4 视图参考图" : "原参考图"}`;
           zoomCandEl?.addEventListener("click", (ev) => {
             ev.stopPropagation();
-            openSingleImageLightbox(candFull, `${cand.title} · 原 4 视图参考图`, cand.attribution);
+            openSingleImageLightbox(candFull, candTitle, cand.attribution);
           });
           zoomCandEl?.addEventListener("keydown", (ev) => {
             if (ev.key === "Enter" || ev.key === " ") {
               ev.preventDefault();
               ev.stopPropagation();
-              openSingleImageLightbox(candFull, `${cand.title} · 原 4 视图参考图`, cand.attribution);
+              openSingleImageLightbox(candFull, candTitle, cand.attribution);
             }
           });
           c.addEventListener("click", () => {
@@ -3177,25 +3334,32 @@ async function initStudio() {
 
       if (vq.visualCritique) {
         const vc = vq.visualCritique;
+        const isUnv = vc.verificationStatus === "unverified";
+        const refLbl = isJobFourViewReference(job) ? "四视图" : "参考图";
         const banner = document.createElement("div");
         banner.className = "hitl-consistency-banner";
-        const scoreBadges: string[] = [
-          `<span class="consistency-badge ${vc.pass ? "pass" : "fail"}">${vc.pass ? "✓ 通过" : "⚠ 建议精修"} · 总分 ${vc.scores.overall}/100</span>`,
-        ];
-        if (typeof vc.scores.referenceConsistency === "number") {
+        const scoreBadges: string[] = isUnv
+          ? [
+              `<span class="consistency-badge warn">⚠ 一致性未校验</span>`,
+              `<span class="consistency-badge">独立几何分 ${vc.scores.overall}/100</span>`,
+            ]
+          : [
+              `<span class="consistency-badge ${vc.pass ? "pass" : "fail"}">${vc.pass ? "✓ 通过" : "⚠ 建议精修"} · 总分 ${vc.scores.overall}/100</span>`,
+            ];
+        if (!isUnv && typeof vc.scores.referenceConsistency === "number") {
           const rc = vc.scores.referenceConsistency;
           scoreBadges.push(
-            `<span class="consistency-badge ${rc >= 75 ? "pass" : rc >= 60 ? "warn" : "fail"}">🎯 四视图一致 ${rc}/100</span>`,
+            `<span class="consistency-badge ${rc >= 75 ? "pass" : rc >= 60 ? "warn" : "fail"}">🎯 ${refLbl}一致 ${rc}/100</span>`,
           );
         }
         const mismatches = vc.referenceComparison?.mismatchedFeatures || vc.issues || [];
         const mismatchLine =
-          mismatches.length > 0
+          !isUnv && mismatches.length > 0
             ? `<div style="color:#f8d99a">偏差提示：${escapeHtmlInline(mismatches.slice(0, 3).join("；"))}</div>`
             : "";
         banner.innerHTML = `
           <div class="hitl-consistency-row">${scoreBadges.join("")}</div>
-          <div>${escapeHtmlInline(vc.summary || "")}</div>
+          <div>${escapeHtmlInline((isUnv && vc.unverifiedReason ? `⚠ ${vc.unverifiedReason}` : vc.summary) || "")}</div>
           ${mismatchLine}
         `;
         slot.appendChild(banner);
@@ -3214,7 +3378,7 @@ async function initStudio() {
         compareBtn.type = "button";
         compareBtn.className = "btn btn-compact";
         compareBtn.dataset.testid = "btn-hitl-compare-ref";
-        compareBtn.textContent = "⚖️ 对比原四视图";
+        compareBtn.textContent = isJobFourViewReference(job) ? "⚖️ 对比原四视图" : "⚖️ 对比原参考图";
         compareBtn.addEventListener("click", () => {
           openReferenceCompareLightbox(job, vq.visualCritique);
         });

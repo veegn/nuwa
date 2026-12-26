@@ -2849,6 +2849,23 @@ button:disabled {
   min-width: 0;
 }
 
+.ref-lightbox-pane-head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  min-height: 24px;
+}
+
+.ref-lightbox-pane-head .seg-group {
+  flex-shrink: 0;
+}
+
+.ref-lightbox-pane-head .seg-btn {
+  padding: 2px 8px;
+  font-size: 10.5px;
+}
+
 .ref-lightbox-pane-label {
   font-size: 11.5px;
   font-weight: 600;

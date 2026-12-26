@@ -43,7 +43,11 @@ import { parseRigMetadata } from "../dist-server/services/scultaCompiler.js";
 import { SqliteJobStore } from "../dist-server/services/jobStore.js";
 import { SaasJobManager } from "../dist-server/services/jobManager.js";
 import { markStageResumed, runStagePipeline } from "../dist-server/services/modelingPipeline.js";
-import { buildDeterministicCritique, parseVisualCritiqueJson } from "../dist-server/services/visualCritic.js";
+import {
+  buildDeterministicCritique,
+  parseVisualCritiqueJson,
+  resolveReferenceViewKind,
+} from "../dist-server/services/visualCritic.js";
 import { ORCHESTRATOR_TOOLS } from "../dist-server/services/agentChatService.js";
 import { selectBestSnapshot } from "../dist-server/services/piAgentRunner.js";
 import { convertGlbBufferToBinaryStl, convertGlbBufferToUsdz } from "../dist-server/services/meshExporter.js";
@@ -1035,7 +1039,56 @@ async function main() {
       "Mismatched features must be merged into actionable issues",
     );
 
-    // 15.2 Verify On-Demand Reference Consistency Endpoint (`POST /api/v1/jobs/:jobId/verify-reference`)
+    // 15.1b Verify P0/P1 hard invariants: missing score / unparseable JSON / missing back view / referenceKind
+    const refMissingScore = parseVisualCritiqueJson(
+      '{"silhouette":90,"proportion":88,"partSeparation":92,"grounding":95,"palette":88,"pass":true,"summary":"Looks nice","issues":[]}',
+      cleanDet,
+      75,
+      "gpt-6-luna",
+      300,
+      { hasReference: true, referenceKind: "turnaround-4view", hasBackView: true },
+    );
+    assert.equal(refMissingScore.pass, false, "Missing referenceConsistency must NEVER pass");
+    assert.equal(refMissingScore.verificationStatus, "unverified");
+    assert.equal(
+      refMissingScore.scores.referenceConsistency,
+      undefined,
+      "Must NEVER fabricate referenceConsistency from standalone scores",
+    );
+
+    const refUnparseable = parseVisualCritiqueJson(
+      "not valid json at all",
+      cleanDet,
+      75,
+      "gpt-6-luna",
+      200,
+      { hasReference: true },
+    );
+    assert.equal(refUnparseable.pass, false, "Unparseable VLM response with reference must NEVER pass");
+    assert.equal(refUnparseable.verificationStatus, "unverified");
+
+    const refNoBack = parseVisualCritiqueJson(
+      '{"silhouette":85,"proportion":84,"partSeparation":88,"grounding":95,"palette":85,"referenceConsistency":84,"frontMatch":"high","sideMatch":"high","backMatch":"high","matchedFeatures":["Ears"],"mismatchedFeatures":[],"pass":true,"summary":"Matches front/side.","issues":[]}',
+      cleanDet,
+      75,
+      "gpt-6-luna",
+      300,
+      { hasReference: true, hasBackView: false },
+    );
+    assert.equal(refNoBack.referenceComparison?.backMatch, "na", "Without back render, backMatch must be forced to na");
+
+    assert.equal(resolveReferenceViewKind({ provider: "image-llm", title: "fox" }), "turnaround-4view");
+    assert.equal(resolveReferenceViewKind({ provider: "sketchfab", title: "Low Poly Fox" }), "single-view");
+    assert.equal(resolveReferenceViewKind({ provider: "custom-url", title: "photo.jpg" }), "single-view");
+
+    // 15.2 Verify Back-View Artifact + On-Demand Reference Consistency Endpoint + Cooldown + Mock VLM 3-Image Path
+    const backArtRes = await fetch(`${baseUrl}/api/v1/jobs/${jobId}/artifacts/preview_back.png`, {
+      headers: { "X-API-Key": "sk_test_tenant_a" },
+    });
+    assert.equal(backArtRes.status, 200, "Compiled job must expose preview_back.png artifact");
+    assert.equal(backArtRes.headers.get("content-type"), "image/png");
+    assert.ok((await backArtRes.arrayBuffer()).byteLength > 100);
+
     const verifyUnauth = await fetch(`${baseUrl}/api/v1/jobs/${jobId}/verify-reference`, {
       method: "POST",
     });
@@ -1051,20 +1104,135 @@ async function main() {
     const jobDiskDir = path.join(tmpDataDir, "tenants", "tenant_a", "jobs", jobId);
     fs.writeFileSync(path.join(jobDiskDir, "ref_thumb.png"), Buffer.from(tinyPngB64, "base64"));
 
-    const verifyOkRes = await fetch(`${baseUrl}/api/v1/jobs/${jobId}/verify-reference`, {
+    // Without VLM configured, reference check MUST return verificationStatus="unverified" & pass=false (P0 fix!)
+    const verifyUnvRes = await fetch(`${baseUrl}/api/v1/jobs/${jobId}/verify-reference`, {
       method: "POST",
       headers: { "X-API-Key": "sk_test_tenant_a" },
     });
-    assert.equal(verifyOkRes.status, 200, "verify-reference must return 200 for owner tenant");
-    const verifyOkJson = await verifyOkRes.json();
-    assert.equal(verifyOkJson.ok, true);
-    assert.ok(verifyOkJson.critique && typeof verifyOkJson.critique.scores?.overall === "number");
-    assert.equal(verifyOkJson.referenceThumbUrl, `/api/v1/jobs/${jobId}/artifacts/ref_thumb.png`);
-    assert.equal(verifyOkJson.previewUrl, `/api/v1/jobs/${jobId}/artifacts/preview.png`);
+    assert.equal(verifyUnvRes.status, 200, "verify-reference must return 200 for owner tenant");
+    const verifyUnvJson = await verifyUnvRes.json();
+    assert.equal(verifyUnvJson.ok, true);
+    assert.equal(
+      verifyUnvJson.critique?.verificationStatus,
+      "unverified",
+      "Fallback without VLM must mark reference check as unverified",
+    );
+    assert.equal(
+      verifyUnvJson.critique?.pass,
+      false,
+      "Fallback without VLM must NEVER false-pass a reference consistency check",
+    );
+    assert.equal(verifyUnvJson.referenceThumbUrl, `/api/v1/jobs/${jobId}/artifacts/ref_thumb.png`);
+    assert.equal(verifyUnvJson.previewUrl, `/api/v1/jobs/${jobId}/artifacts/preview.png`);
+    assert.equal(verifyUnvJson.previewBackUrl, `/api/v1/jobs/${jobId}/artifacts/preview_back.png`);
     assert.ok(
-      verifyOkJson.job?.telemetry?.visualCritique,
+      verifyUnvJson.job?.telemetry?.visualCritique,
       "verify-reference must persist visualCritique onto job.telemetry",
     );
+
+    // Immediate repeat call must be throttled by cooldown (429 + Retry-After)
+    const verifyCooldownRes = await fetch(`${baseUrl}/api/v1/jobs/${jobId}/verify-reference`, {
+      method: "POST",
+      headers: { "X-API-Key": "sk_test_tenant_a" },
+    });
+    assert.equal(verifyCooldownRes.status, 429, "Immediate repeat verify-reference must return 429 cooldown");
+    assert.ok(Number(verifyCooldownRes.headers.get("retry-after")) >= 1);
+
+    // 15.3 Verify REAL VLM 3-Image Path (Reference + Quad Preview + Back View) via local mock OpenAI Vision API
+    let capturedVisionImages = 0;
+    const mockVlmServer = http.createServer((vReq, vRes) => {
+      if (vReq.method === "POST" && (vReq.url || "").includes("/chat/completions")) {
+        let raw = "";
+        vReq.on("data", (c) => {
+          raw += c;
+        });
+        vReq.on("end", () => {
+          try {
+            const payload = JSON.parse(raw || "{}");
+            const msgs = Array.isArray(payload.messages) ? payload.messages : [];
+            for (const m of msgs) {
+              if (Array.isArray(m.content)) {
+                capturedVisionImages += m.content.filter((p) => p?.type === "image_url").length;
+              }
+            }
+          } catch {
+            // ignore
+          }
+          const jsonAnswer = JSON.stringify({
+            silhouette: 88,
+            proportion: 86,
+            partSeparation: 90,
+            grounding: 95,
+            palette: 87,
+            referenceConsistency: 84,
+            frontMatch: "high",
+            sideMatch: "high",
+            backMatch: "high",
+            matchedFeatures: ["圆润头部比例一致", "背面细节与参考图对齐"],
+            mismatchedFeatures: [],
+            pass: true,
+            summary: "3D 四视图与背面图均与参考图高度一致。",
+            issues: [],
+          });
+          vRes.writeHead(200, { "content-type": "text/event-stream; charset=utf-8" });
+          const chunk1 = {
+            id: "chatcmpl-mock-vlm",
+            object: "chat.completion.chunk",
+            created: Math.floor(Date.now() / 1000),
+            model: "mock-vlm-critic",
+            choices: [{ index: 0, delta: { role: "assistant", content: jsonAnswer }, finish_reason: null }],
+          };
+          const chunk2 = {
+            id: "chatcmpl-mock-vlm",
+            object: "chat.completion.chunk",
+            created: Math.floor(Date.now() / 1000),
+            model: "mock-vlm-critic",
+            choices: [{ index: 0, delta: {}, finish_reason: "stop" }],
+            usage: { prompt_tokens: 1200, completion_tokens: 90, total_tokens: 1290 },
+          };
+          vRes.write(`data: ${JSON.stringify(chunk1)}\n\n`);
+          vRes.write(`data: ${JSON.stringify(chunk2)}\n\n`);
+          vRes.write("data: [DONE]\n\n");
+          vRes.end();
+        });
+        return;
+      }
+      vRes.writeHead(404);
+      vRes.end();
+    });
+    await new Promise((resolve) => mockVlmServer.listen(0, "127.0.0.1", resolve));
+    const mockVlmPort = mockVlmServer.address().port;
+    const prevCriticCfg = { ...config.llmRoles.critic };
+    const prevCooldownMs = config.verifyReferenceCooldownMs;
+    try {
+      config.verifyReferenceCooldownMs = 0;
+      config.llmRoles.critic.provider = "custom";
+      config.llmRoles.critic.apiProtocol = "openai-completions";
+      config.llmRoles.critic.baseUrl = `http://127.0.0.1:${mockVlmPort}/v1`;
+      config.llmRoles.critic.apiKey = "sk-mock-vlm-key";
+      config.llmRoles.critic.model = "mock-vlm-critic";
+
+      const vlmVerifyRes = await fetch(`${baseUrl}/api/v1/jobs/${jobId}/verify-reference`, {
+        method: "POST",
+        headers: { "X-API-Key": "sk_test_tenant_a" },
+      });
+      assert.equal(vlmVerifyRes.status, 200);
+      const vlmVerifyJson = await vlmVerifyRes.json();
+      assert.equal(vlmVerifyJson.critique?.mode, "vlm");
+      assert.equal(vlmVerifyJson.critique?.verificationStatus, "verified");
+      assert.equal(vlmVerifyJson.critique?.hasBackView, true);
+      assert.equal(vlmVerifyJson.critique?.pass, true);
+      assert.equal(vlmVerifyJson.critique?.scores?.referenceConsistency, 84);
+      assert.equal(
+        capturedVisionImages,
+        3,
+        "VLM critic must receive 3 images: reference + 3D quad preview + 3D orthographic back view",
+      );
+    } finally {
+      Object.assign(config.llmRoles.critic, prevCriticCfg);
+      config.verifyReferenceCooldownMs = prevCooldownMs;
+      await new Promise((resolve) => mockVlmServer.close(resolve));
+    }
 
     // 16. P0-4 Verify Tool-Calling Conversational Orchestrator tools & live `rebind_part` execution
     const toolNames = ORCHESTRATOR_TOOLS.map((t) => t.name);

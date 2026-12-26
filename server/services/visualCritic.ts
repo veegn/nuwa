@@ -12,10 +12,28 @@ export interface TokenUsageBucket {
   total: number;
 }
 
-export type ViewMatchLevel = "high" | "medium" | "low";
+export type ViewMatchLevel = "high" | "medium" | "low" | "na";
+
+export type ReferenceViewKind = "turnaround-4view" | "single-view";
+
+export type VerificationStatus = "verified" | "unverified";
+
+export function resolveReferenceViewKind(
+  asset?: { provider?: string; title?: string; tags?: string[] } | null,
+): ReferenceViewKind {
+  if (!asset) return "single-view";
+  if (asset.provider === "image-llm") return "turnaround-4view";
+  const text = `${asset.title || ""} ${(asset.tags || []).join(" ")}`.toLowerCase();
+  if (/(4-view|four-view|turnaround|orthographic|四视图|三视图)/.test(text)) {
+    return "turnaround-4view";
+  }
+  return "single-view";
+}
 
 export interface ReferenceConsistencyReport {
   hasReference: boolean;
+  referenceKind?: ReferenceViewKind;
+  hasBackView?: boolean;
   consistencyScore: number;
   frontMatch: ViewMatchLevel;
   sideMatch: ViewMatchLevel;
@@ -36,6 +54,10 @@ export interface VisualCritiqueScores {
 
 export interface VisualCritiqueResult {
   mode: "vlm" | "deterministic_fallback";
+  verificationStatus?: VerificationStatus;
+  unverifiedReason?: string;
+  referenceKind?: ReferenceViewKind;
+  hasBackView?: boolean;
   model?: string;
   pass: boolean;
   threshold: number;
@@ -53,9 +75,22 @@ function clampScore(value: unknown, fallback: number): number {
   return Math.max(0, Math.min(100, Math.round(n)));
 }
 
-function parseViewMatchLevel(value: unknown, fallbackScore: number): ViewMatchLevel {
+function parseFiniteScore(value: unknown): number | undefined {
+  if (value === null || value === undefined || value === "") return undefined;
+  const n = typeof value === "number" ? value : Number(value);
+  if (!Number.isFinite(n)) return undefined;
+  return Math.max(0, Math.min(100, Math.round(n)));
+}
+
+function parseViewMatchLevel(
+  value: unknown,
+  fallbackScore: number,
+  allowNaDefault = false,
+): ViewMatchLevel {
   const s = typeof value === "string" ? value.trim().toLowerCase() : "";
   if (s === "high" || s === "medium" || s === "low") return s;
+  if (s === "na" || s === "n/a" || s === "none" || s === "unknown") return "na";
+  if (allowNaDefault) return "na";
   return fallbackScore >= 80 ? "high" : fallbackScore >= 60 ? "medium" : "low";
 }
 
@@ -185,9 +220,15 @@ export function parseVisualCritiqueJson(
   threshold = 75,
   modelId?: string,
   elapsedMs = 0,
-  options?: { hasReference?: boolean },
+  options?: {
+    hasReference?: boolean;
+    referenceKind?: ReferenceViewKind;
+    hasBackView?: boolean;
+  },
 ): VisualCritiqueResult {
   const hasReference = Boolean(options?.hasReference);
+  const referenceKind: ReferenceViewKind = options?.referenceKind || "turnaround-4view";
+  const hasBackView = options?.hasBackView ?? true;
   const cleaned = rawText
     .trim()
     .replace(/^```(?:json)?\s*/i, "")
@@ -211,9 +252,27 @@ export function parseVisualCritiqueJson(
 
   if (!parsed) {
     const combinedIssues = [...deterministic.hardIssues, ...deterministic.softIssues];
+    if (hasReference) {
+      const reason = "VLM 评审输出无法解析，参考图一致性未完成校验。";
+      return {
+        mode: "deterministic_fallback",
+        verificationStatus: "unverified",
+        unverifiedReason: reason,
+        referenceKind,
+        hasBackView,
+        model: modelId,
+        pass: false,
+        threshold,
+        scores: deterministic.scores,
+        summary: `⚠ 参考图一致性未校验（VLM 输出无法解析；几何规则分 ${deterministic.scores.overall}/100）。`,
+        issues: [...new Set([...combinedIssues, reason])],
+        elapsedMs,
+      };
+    }
     const pass = deterministic.hardIssues.length === 0 && deterministic.scores.overall >= threshold;
     return {
       mode: "deterministic_fallback",
+      verificationStatus: "verified",
       model: modelId,
       pass,
       threshold,
@@ -242,15 +301,13 @@ export function parseVisualCritiqueJson(
     parsed.referenceComparison && typeof parsed.referenceComparison === "object"
       ? (parsed.referenceComparison as Record<string, unknown>)
       : parsed;
-  const hasRefScoreInJson =
-    rawScores.referenceConsistency !== undefined || rawRefComp.consistencyScore !== undefined;
-  const referenceConsistency =
-    hasReference || hasRefScoreInJson
-      ? clampScore(
-          rawScores.referenceConsistency ?? rawRefComp.consistencyScore,
-          Math.round((silhouette + proportion + palette) / 3),
-        )
-      : undefined;
+
+  const parsedRefScore = parseFiniteScore(
+    rawScores.referenceConsistency ?? rawRefComp.consistencyScore,
+  );
+  // Strict rule (P1): NEVER fabricate referenceConsistency from standalone silhouette/proportion/palette averages!
+  const missingRefScore = hasReference && parsedRefScore === undefined;
+  const referenceConsistency = parsedRefScore;
 
   let overall = computeWeightedOverall({
     silhouette,
@@ -275,14 +332,19 @@ export function parseVisualCritiqueJson(
         .slice(0, 8)
     : [];
 
+  const isSingleViewRef = referenceKind === "single-view";
   const referenceComparison: ReferenceConsistencyReport | undefined =
     referenceConsistency !== undefined
       ? {
           hasReference: true,
+          referenceKind,
+          hasBackView,
           consistencyScore: referenceConsistency,
-          frontMatch: parseViewMatchLevel(rawRefComp.frontMatch, referenceConsistency),
-          sideMatch: parseViewMatchLevel(rawRefComp.sideMatch, referenceConsistency),
-          backMatch: parseViewMatchLevel(rawRefComp.backMatch, referenceConsistency),
+          frontMatch: parseViewMatchLevel(rawRefComp.frontMatch, referenceConsistency, isSingleViewRef),
+          sideMatch: parseViewMatchLevel(rawRefComp.sideMatch, referenceConsistency, isSingleViewRef),
+          backMatch: !hasBackView
+            ? "na"
+            : parseViewMatchLevel(rawRefComp.backMatch, referenceConsistency, isSingleViewRef),
           matchedFeatures,
           mismatchedFeatures,
         }
@@ -297,18 +359,25 @@ export function parseVisualCritiqueJson(
 
   const refDiffIssues = mismatchedFeatures
     .filter((m) => !vlmIssues.some((v) => v.toLowerCase().includes(m.toLowerCase().slice(0, 18))))
-    .map((m) => `[4-View Consistency] ${m}`);
+    .map((m) => `[${isSingleViewRef ? "Reference Consistency" : "4-View Consistency"}] ${m}`);
 
-  const mergedIssues = [...new Set([...deterministic.hardIssues, ...vlmIssues, ...refDiffIssues])].slice(0, 10);
+  const missingRefIssues = missingRefScore
+    ? ["VLM 评审未返回有效的 referenceConsistency 一致性分数，请重新校验。"]
+    : [];
+
+  const mergedIssues = [
+    ...new Set([...deterministic.hardIssues, ...missingRefIssues, ...vlmIssues, ...refDiffIssues]),
+  ].slice(0, 10);
   if (deterministic.hardIssues.length > 0 && overall >= threshold) {
     overall = Math.max(0, threshold - 10);
   }
 
   const refThreshold = Math.max(62, threshold - 5);
-  const refGateOk =
-    referenceConsistency === undefined ||
-    (referenceConsistency >= refThreshold &&
-      !(mismatchedFeatures.length >= 2 && referenceConsistency < threshold));
+  const refGateOk = missingRefScore
+    ? false
+    : referenceConsistency === undefined ||
+      (referenceConsistency >= refThreshold &&
+        !(mismatchedFeatures.length >= 2 && referenceConsistency < threshold));
 
   const explicitPass = typeof parsed.pass === "boolean" ? parsed.pass : overall >= threshold;
   const pass =
@@ -320,15 +389,24 @@ export function parseVisualCritiqueJson(
     silhouette >= 50 &&
     grounding >= 50;
 
-  const summary =
-    typeof parsed.summary === "string" && parsed.summary.trim()
+  const verificationStatus: VerificationStatus = missingRefScore ? "unverified" : "verified";
+  const unverifiedReason = missingRefScore
+    ? "VLM 未返回有效的参考图一致性分数（已禁止用独立造型分替代）"
+    : undefined;
+
+  const summary = missingRefScore
+    ? `⚠ 参考图一致性未校验（VLM 漏返回一致性分数；独立造型分 ${overall}/100）。`
+    : typeof parsed.summary === "string" && parsed.summary.trim()
       ? parsed.summary.trim().slice(0, 260)
       : pass
-        ? `Independent visual critic passed (${overall}/100${referenceConsistency !== undefined ? ` · 4-view consistency ${referenceConsistency}/100` : ""}).`
-        : `Independent visual critic requested refinement (${overall}/100 < ${threshold}${referenceConsistency !== undefined ? ` · 4-view consistency ${referenceConsistency}/100` : ""}).`;
+        ? `Independent visual critic passed (${overall}/100${referenceConsistency !== undefined ? ` · reference consistency ${referenceConsistency}/100` : ""}).`
+        : `Independent visual critic requested refinement (${overall}/100 < ${threshold}${referenceConsistency !== undefined ? ` · reference consistency ${referenceConsistency}/100` : ""}).`;
 
   return {
     mode: "vlm",
+    verificationStatus,
+    ...(unverifiedReason ? { unverifiedReason } : {}),
+    ...(hasReference ? { referenceKind, hasBackView } : {}),
     model: modelId,
     pass,
     threshold,
@@ -348,29 +426,46 @@ export function parseVisualCritiqueJson(
   };
 }
 
-function readImageAsBase64Block(filePath: string): ImageContent | null {
+const MAX_CRITIC_IMAGE_BYTES = 5 * 1024 * 1024;
+
+function readImageAsBase64BlockWithReason(
+  filePath: string,
+): { block: ImageContent | null; reason?: string } {
   try {
-    if (!fs.existsSync(filePath)) return null;
+    if (!fs.existsSync(filePath)) return { block: null, reason: "图片文件不存在" };
+    const stat = fs.statSync(filePath);
+    if (stat.size < 64) return { block: null, reason: "图片文件为空或损坏" };
+    if (stat.size > MAX_CRITIC_IMAGE_BYTES) {
+      return {
+        block: null,
+        reason: `图片体积 ${(stat.size / (1024 * 1024)).toFixed(1)}MB 超过 5MB 上限`,
+      };
+    }
     const buf = fs.readFileSync(filePath);
-    if (buf.length < 64 || buf.length > 5 * 1024 * 1024) return null;
     const ext = path.extname(filePath).toLowerCase();
     const mimeType =
       ext === ".png" ? "image/png" : ext === ".webp" ? "image/webp" : "image/jpeg";
     return {
-      type: "image",
-      data: buf.toString("base64"),
-      mimeType,
+      block: {
+        type: "image",
+        data: buf.toString("base64"),
+        mimeType,
+      },
     };
-  } catch {
-    return null;
+  } catch (err) {
+    return {
+      block: null,
+      reason: `图片读取失败: ${err instanceof Error ? err.message : String(err)}`,
+    };
   }
 }
 
 /**
  * Independent VLM Visual Critic Stage:
- * Evaluates the rendered 4-view `preview.png` (and optional reference sheet `ref_thumb.*`)
- * in a completely separate LLM call from the authoring session, returning structured rubric scores
- * and concrete actionable geometry/color issues to drive the `refine` stage.
+ * Evaluates the rendered 4-view `preview.png`, optional orthographic back view `preview_back.png`,
+ * and optional reference sheet `ref_thumb.*` in a completely separate LLM call from the authoring session.
+ * When a reference image is provided, fallback/unavailability NEVER yields `pass: true` — it returns
+ * `verificationStatus: "unverified"` so unverified consistency can never silently pass a quality gate.
  */
 export async function runIndependentVisualCritique(options: {
   config: SaasConfig;
@@ -378,19 +473,42 @@ export async function runIndependentVisualCritique(options: {
   archetype: ModelArchetype;
   compileResult: ScultaCompileResult | null;
   previewPngPath?: string;
+  previewBackPngPath?: string;
   parentPreviewPngPath?: string;
   referenceThumbPath?: string;
+  referenceKind?: ReferenceViewKind;
   editInstruction?: string;
   timeoutMs?: number;
 }): Promise<VisualCritiqueResult> {
   const startedAt = Date.now();
   const threshold = options.config.visualCriticThreshold ?? 75;
   const deterministic = buildDeterministicCritique(options.compileResult, threshold);
+  const wantsReferenceCheck = Boolean(options.referenceThumbPath);
+  const referenceKind: ReferenceViewKind = options.referenceKind || "turnaround-4view";
+
+  const makeUnverifiedReferenceResult = (
+    reason: string,
+    modelId?: string,
+  ): VisualCritiqueResult => ({
+    mode: "deterministic_fallback",
+    verificationStatus: "unverified",
+    unverifiedReason: reason,
+    referenceKind,
+    model: modelId,
+    pass: false,
+    threshold,
+    scores: deterministic.scores,
+    summary: `⚠ 参考图一致性未校验（${reason}；独立几何规则分 ${deterministic.scores.overall}/100）。`,
+    issues: [...new Set([...deterministic.hardIssues, ...deterministic.softIssues, `参考图一致性未校验：${reason}`])],
+    elapsedMs: Date.now() - startedAt,
+  });
 
   // If deterministic build failed outright, skip burning a VLM call — author must fix syntax/watertightness first
   if (!options.compileResult || !options.compileResult.ok) {
     return {
       mode: "deterministic_fallback",
+      verificationStatus: wantsReferenceCheck ? "unverified" : "verified",
+      ...(wantsReferenceCheck ? { unverifiedReason: "模型编译未通过，尚未进入视觉一致性校验", referenceKind } : {}),
       pass: false,
       threshold,
       scores: deterministic.scores,
@@ -401,12 +519,24 @@ export async function runIndependentVisualCritique(options: {
   }
 
   const runtime = resolveLlmRuntimeForRole(options.config, "critic");
-  const previewBlock = options.previewPngPath ? readImageAsBase64Block(options.previewPngPath) : null;
+  const previewRead = options.previewPngPath
+    ? readImageAsBase64BlockWithReason(options.previewPngPath)
+    : { block: null, reason: "缺少 3D 预览图 preview.png" };
+  const previewBlock = previewRead.block;
 
   if (!runtime.model || !runtime.summary.supportsVision || !previewBlock) {
+    if (wantsReferenceCheck) {
+      const reason = !runtime.model
+        ? "未配置视觉评审模型 (CRITIC_LLM / LLM_MODEL)"
+        : !runtime.summary.supportsVision
+          ? `模型 ${runtime.model.id} 不支持图像视觉输入`
+          : previewRead.reason || "缺少 3D 预览图";
+      return makeUnverifiedReferenceResult(reason, runtime.model?.id);
+    }
     const pass = deterministic.hardIssues.length === 0 && deterministic.scores.overall >= threshold;
     return {
       mode: "deterministic_fallback",
+      verificationStatus: "verified",
       model: runtime.model?.id,
       pass,
       threshold,
@@ -421,9 +551,13 @@ export async function runIndependentVisualCritique(options: {
 
   const apiKey = await runtime.modelRegistry.getApiKeyForProvider(runtime.model.provider);
   if (!apiKey) {
+    if (wantsReferenceCheck) {
+      return makeUnverifiedReferenceResult("视觉评审模型缺少 API Key", runtime.model.id);
+    }
     const pass = deterministic.hardIssues.length === 0 && deterministic.scores.overall >= threshold;
     return {
       mode: "deterministic_fallback",
+      verificationStatus: "verified",
       model: runtime.model.id,
       pass,
       threshold,
@@ -434,23 +568,50 @@ export async function runIndependentVisualCritique(options: {
     };
   }
 
-  const refBlock = options.referenceThumbPath ? readImageAsBase64Block(options.referenceThumbPath) : null;
+  const refRead = options.referenceThumbPath
+    ? readImageAsBase64BlockWithReason(options.referenceThumbPath)
+    : { block: null };
+  if (wantsReferenceCheck && !refRead.block) {
+    return makeUnverifiedReferenceResult(
+      `参考图读取失败（${refRead.reason || "无法加载"}）`,
+      runtime.model.id,
+    );
+  }
+  const refBlock = refRead.block;
+  const backBlock = options.previewBackPngPath
+    ? readImageAsBase64BlockWithReason(options.previewBackPngPath).block
+    : null;
   const parentBlock =
-    !refBlock && options.parentPreviewPngPath ? readImageAsBase64Block(options.parentPreviewPngPath) : null;
+    !refBlock && options.parentPreviewPngPath
+      ? readImageAsBase64BlockWithReason(options.parentPreviewPngPath).block
+      : null;
+
+  const isFourViewRef = referenceKind === "turnaround-4view";
+  const hasBackView = Boolean(backBlock);
 
   const systemPrompt = [
     "You are an INDEPENDENT 3D Toy / Designer Maquette Art Director & QA Critic (NOT the model author).",
-    "Your job is to objectively critique the rendered 4-view orthographic quad preview (Front F, Right R, Top T, Isometric ISO) against the user's request and target archetype.",
+    "Your job is to objectively critique the rendered 3D orthographic views against the user's request and target archetype.",
     "Be honest and constructive, NOT lenient: penalize disconnected floating parts, raw unblended sphere/cylinder snowman stacks, wrong species posture (e.g. quadruped standing like a human, or prop given humanoid limbs), missing iconic features, backwards facing orientation (front must face viewer in F view), or ungrounded floating feet.",
-    ...(refBlock
+    ...(refBlock && isFourViewRef
       ? [
-          "4-VIEW REFERENCE CONSISTENCY AUDIT MODE (CRITICAL): Image 1 is the ORIGINAL 4-VIEW REFERENCE TURNAROUND SHEET (Front / Side / Back) and Image 2 is the COMPILED 3D MODEL 4-VIEW PREVIEW (F / R / T / ISO).",
-          "Perform a strict panel-by-panel orthographic consistency comparison between Image 1 and Image 2:",
-          "1) Front View: head/ear shape, face markings, torso silhouette, jacket/outfit/collar/buttons, headwear/goggles, leg stance.",
-          "2) Side Profile: snout protrusion, back curvature, sleeve/backpack/tail depth, boot/paw profile.",
-          "3) Back View: hair/jacket back, tail shape & placement, backpack/wings/cape, color block transitions.",
+          `4-VIEW REFERENCE CONSISTENCY AUDIT MODE (CRITICAL): Image 1 is the ORIGINAL 4-VIEW REFERENCE TURNAROUND SHEET (Front / Side / Back), Image 2 is the COMPILED 3D MODEL 4-VIEW PREVIEW (Front F / Right R / Top T / Isometric ISO)${hasBackView ? ", and Image 3 is the COMPILED 3D MODEL ORTHOGRAPHIC BACK VIEW." : "."}`,
+          "Perform a strict panel-by-panel orthographic consistency comparison:",
+          "1) Front View (Image 1 Front vs Image 2 F): head/ear shape, face markings, torso silhouette, jacket/outfit/collar/buttons, headwear/goggles, leg stance.",
+          "2) Side Profile (Image 1 Side vs Image 2 R): snout protrusion, back curvature, sleeve/backpack/tail depth, boot/paw profile.",
+          hasBackView
+            ? "3) Back View (Image 1 Back vs Image 3 Back): hair/jacket back, tail shape & placement, backpack/wings/cape, rear color block transitions."
+            : '3) Back View: NO rear 3D render is provided — set `"backMatch": "na"` and do NOT hallucinate unseen back-side defects or matches.',
           "4) Color & Material fidelity: compare primary/secondary/accent colors directly against Image 1.",
           "Score `referenceConsistency` strictly (0-100): < 65 if major clothing/headwear/ears/tail/color blocks from Image 1 are missing or distorted; >= 80 ONLY when all iconic silhouette, accessory, and color details clearly match Image 1.",
+        ]
+      : []),
+    ...(refBlock && !isFourViewRef
+      ? [
+          `SINGLE-VIEW REFERENCE CONSISTENCY AUDIT MODE: Image 1 is a SINGLE-ANGLE REFERENCE IMAGE/RENDER (NOT a 4-view sheet), Image 2 is the COMPILED 3D MODEL 4-VIEW PREVIEW (F / R / T / ISO)${hasBackView ? ", and Image 3 is the COMPILED 3D MODEL BACK VIEW." : "."}`,
+          "Do NOT treat Image 1's camera angle as a literal Front view if it shows a 3/4 or side angle. Instead compare overall silhouette, species/character proportions, iconic accessories, color blocking, and style fidelity.",
+          'For views not explicitly shown in Image 1 (or if no back render is provided), set the corresponding view match ("frontMatch"/"sideMatch"/"backMatch") to "na" rather than guessing.',
+          "Score `referenceConsistency` strictly (0-100) based on visible features in Image 1.",
         ]
       : []),
     ...(parentBlock
@@ -460,9 +621,9 @@ export async function runIndependentVisualCritique(options: {
       : []),
     "Return ONLY valid JSON (no markdown fence, no extra prose) matching this exact schema:",
     refBlock
-      ? '{"silhouette":0-100,"proportion":0-100,"partSeparation":0-100,"grounding":0-100,"palette":0-100,"referenceConsistency":0-100,"frontMatch":"high|medium|low","sideMatch":"high|medium|low","backMatch":"high|medium|low","matchedFeatures":["brief Chinese/English matched detail"],"mismatchedFeatures":["brief concrete mismatch vs reference 4-view"],"pass":true|false,"summary":"1 concise Chinese sentence summarizing quality & 4-view consistency","issues":["concrete actionable Sculta geometry/color fix to match reference 4-view"]}'
+      ? '{"silhouette":0-100,"proportion":0-100,"partSeparation":0-100,"grounding":0-100,"palette":0-100,"referenceConsistency":0-100,"frontMatch":"high|medium|low|na","sideMatch":"high|medium|low|na","backMatch":"high|medium|low|na","matchedFeatures":["brief Chinese/English matched detail"],"mismatchedFeatures":["brief concrete mismatch vs reference"],"pass":true|false,"summary":"1 concise Chinese sentence summarizing quality & reference consistency","issues":["concrete actionable Sculta geometry/color fix to match reference"]}'
       : '{"silhouette":0-100,"proportion":0-100,"partSeparation":0-100,"grounding":0-100,"palette":0-100,"pass":true|false,"summary":"1 concise sentence","issues":["concrete actionable Sculta geometry/color fix 1", "..."]}',
-    `Set "pass": true ONLY when the model clearly satisfies the request${refBlock ? " AND matches the original 4-view reference sheet (referenceConsistency >= " + Math.max(62, threshold - 5) + ")" : ""} with no glaring structural/posture defects and overall quality >= ${threshold}/100. If pass is true, keep issues empty or minor.`,
+    `Set "pass": true ONLY when the model clearly satisfies the request${refBlock ? " AND matches the reference image (referenceConsistency >= " + Math.max(62, threshold - 5) + ")" : ""} with no glaring structural/posture defects and overall quality >= ${threshold}/100. If pass is true, keep issues empty or minor.`,
   ].join("\n");
 
   const userContent: Array<TextContent | ImageContent> = [
@@ -477,19 +638,22 @@ export async function runIndependentVisualCritique(options: {
           ? [`Hard Deterministic Findings: ${deterministic.hardIssues.join(" | ")}`]
           : []),
         refBlock
-          ? "Image 1 is the ORIGINAL 4-view reference turnaround sheet; Image 2 is the COMPILED 3D model 4-view preview (F/R/T/ISO). Strictly verify Front/Side/Back silhouette, outfit/accessory, and color consistency against Image 1."
+          ? isFourViewRef
+            ? `Image 1 is the ORIGINAL 4-view reference turnaround sheet; Image 2 is the COMPILED 3D model 4-view preview (F/R/T/ISO)${hasBackView ? "; Image 3 is the COMPILED 3D model orthographic BACK view" : " (no back render available — set backMatch=\"na\")"}. Strictly verify consistency against Image 1.`
+            : `Image 1 is a SINGLE-ANGLE reference image; Image 2 is the COMPILED 3D model 4-view preview (F/R/T/ISO)${hasBackView ? "; Image 3 is the COMPILED 3D model BACK view" : ""}. Compare overall silhouette, proportions, iconic accessories, and color blocks against Image 1.`
           : parentBlock
             ? "Image 1 is the previous version 4-view preview; Image 2 is the newly edited 4-view preview (F/R/T/ISO). Evaluate edit faithfulness and preservation."
-            : "Image 1 is the compiled 3D model 4-view preview (F/R/T/ISO). Inspect all four panels carefully.",
+            : `Image 1 is the compiled 3D model 4-view preview (F/R/T/ISO)${hasBackView ? "; Image 2 is the orthographic BACK view" : ""}. Inspect all views carefully.`,
       ].join("\n"),
     },
   ];
   if (refBlock) userContent.push(refBlock);
   else if (parentBlock) userContent.push(parentBlock);
   userContent.push(previewBlock);
+  if (backBlock) userContent.push(backBlock);
 
   const controller = new AbortController();
-  const timeoutMs = Math.min(40_000, Math.max(10_000, options.timeoutMs ?? 30_000));
+  const timeoutMs = Math.min(45_000, Math.max(10_000, options.timeoutMs ?? 35_000));
   const timer = setTimeout(() => controller.abort(), timeoutMs);
 
   try {
@@ -507,7 +671,7 @@ export async function runIndependentVisualCritique(options: {
       },
       {
         apiKey,
-        maxTokens: 750,
+        maxTokens: 800,
         reasoning: "low",
         signal: controller.signal,
       },
@@ -529,7 +693,7 @@ export async function runIndependentVisualCritique(options: {
       threshold,
       runtime.model.id,
       Date.now() - startedAt,
-      { hasReference: Boolean(refBlock) },
+      { hasReference: Boolean(refBlock), referenceKind, hasBackView },
     );
     const usage = response.usage;
     if (usage) {
@@ -543,14 +707,19 @@ export async function runIndependentVisualCritique(options: {
     }
     return parsed;
   } catch (err) {
+    const errMsg = err instanceof Error ? err.message : String(err);
+    if (wantsReferenceCheck) {
+      return makeUnverifiedReferenceResult(`VLM 调用异常或超时 (${errMsg})`, runtime.model.id);
+    }
     const pass = deterministic.hardIssues.length === 0 && deterministic.scores.overall >= threshold;
     return {
       mode: "deterministic_fallback",
+      verificationStatus: "verified",
       model: runtime.model.id,
       pass,
       threshold,
       scores: deterministic.scores,
-      summary: `Deterministic QA (${deterministic.scores.overall}/100; VLM critic skipped: ${err instanceof Error ? err.message : String(err)}).`,
+      summary: `Deterministic QA (${deterministic.scores.overall}/100; VLM critic skipped: ${errMsg}).`,
       issues: [...deterministic.hardIssues, ...deterministic.softIssues],
       elapsedMs: Date.now() - startedAt,
     };

@@ -51,6 +51,7 @@ export interface ScultaCompileResult {
     sourceSculta: string;
     modelGlb: string;
     previewPng: string;
+    previewBackPng?: string;
     blueprintSvg: string;
     rigJson: string;
   };
@@ -361,8 +362,42 @@ export async function getScultaSpecBundle(scultaBin: string): Promise<string> {
 }
 
 /**
+ * Render a dedicated orthographic Back View (`preview_back.png`) via Sculta CLI
+ * so independent VLM consistency audits can actually see rear features (tail, backpack, cape, hair back)
+ * instead of guessing from the F/R/T/ISO quad preview.
+ */
+export async function renderScultaBackView(options: {
+  jobDir: string;
+  scultaBin: string;
+  size?: number;
+  timeoutMs?: number;
+}): Promise<string | undefined> {
+  const { jobDir, scultaBin, size = 512, timeoutMs = 20000 } = options;
+  const sourcePath = path.join(jobDir, "source.sculta");
+  if (!fs.existsSync(sourcePath)) return undefined;
+  const backPath = path.join(jobDir, "preview_back.png");
+  const args = [
+    "render",
+    "--scene",
+    "--no-strict",
+    "--view",
+    "back",
+    "--size",
+    String(size),
+    "--out",
+    backPath,
+    sourcePath,
+  ];
+  const proc = await runScultaCli(scultaBin, args, jobDir, timeoutMs);
+  if (proc.code === 0 && fs.existsSync(backPath) && fs.statSync(backPath).size > 64) {
+    return backPath;
+  }
+  return undefined;
+}
+
+/**
  * Compile a `.sculta` source string inside an isolated job directory.
- * Produces `source.sculta`, `model.glb`, `preview.png`, `blueprint.svg`, and `rig.json`.
+ * Produces `source.sculta`, `model.glb`, `preview.png`, `preview_back.png`, `blueprint.svg`, and `rig.json`.
  */
 export async function compileScultaInJobDir(options: {
   jobDir: string;
@@ -464,6 +499,20 @@ export async function compileScultaInJobDir(options: {
 
   const ok = proc.code === 0 && watertight.allWatertight && outputsReady;
 
+  let previewBackPng: string | undefined;
+  if (ok) {
+    try {
+      previewBackPng = await renderScultaBackView({
+        jobDir,
+        scultaBin,
+        size: Math.min(512, previewSize),
+        timeoutMs: Math.min(20000, timeoutMs),
+      });
+    } catch {
+      previewBackPng = undefined;
+    }
+  }
+
   rigMeta.watertight = ok;
   rigMeta.rigQa = rigQa;
   fs.writeFileSync(rigPath, `${JSON.stringify(rigMeta, null, 2)}\n`, "utf8");
@@ -480,6 +529,7 @@ export async function compileScultaInJobDir(options: {
       sourceSculta: sourcePath,
       modelGlb: glbPath,
       previewPng: pngPath,
+      ...(previewBackPng ? { previewBackPng } : {}),
       blueprintSvg: svgPath,
       rigJson: rigPath,
     },

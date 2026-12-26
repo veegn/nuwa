@@ -3,7 +3,11 @@ import { EventEmitter } from "node:events";
 import fs from "node:fs";
 import path from "node:path";
 import type { SaasConfig } from "../config.js";
-import { compileScultaInJobDir, type ScultaCompileResult } from "./scultaCompiler.js";
+import {
+  compileScultaInJobDir,
+  renderScultaBackView,
+  type ScultaCompileResult,
+} from "./scultaCompiler.js";
 import { runSandboxedPiModelingAgent, type JobTokenUsageSummary } from "./piAgentRunner.js";
 import { renderJobVideoAndCovers } from "./videoRenderer.js";
 import { prepareReferenceInJobDir, type CcReferenceAsset, type RemixMode } from "./referenceSearch.js";
@@ -32,7 +36,11 @@ import {
   type JobStageRecord,
   type PipelineStageDefinition,
 } from "./modelingPipeline.js";
-import { runIndependentVisualCritique, type VisualCritiqueResult } from "./visualCritic.js";
+import {
+  resolveReferenceViewKind,
+  runIndependentVisualCritique,
+  type VisualCritiqueResult,
+} from "./visualCritic.js";
 
 export type JobStatus = "queued" | "running" | "waiting_for_input" | "succeeded" | "failed" | "cancelled";
 export type JobMode = "sculta" | "template" | "prompt" | "edit";
@@ -193,6 +201,7 @@ const SAFE_ARTIFACT_FILES: Record<string, string> = {
   "ref_thumb.webp": "image/webp",
   "parent_preview.png": "image/png",
   "preview.png": "image/png",
+  "preview_back.png": "image/png",
   "preview_v1.png": "image/png",
   "preview_v2.png": "image/png",
   "preview_v3.png": "image/png",
@@ -217,6 +226,8 @@ export class SaasJobManager {
   private readonly emitter = new EventEmitter();
   private readonly store: SqliteJobStore<JobRecord>;
   private readonly activeAbortControllers = new Map<string, AbortController>();
+  private readonly verifyInFlight = new Set<string>();
+  private readonly verifyLastRunAt = new Map<string, number>();
   private activeModelCount = 0;
   private activeVideoCount = 0;
   private recoverySummary: RecoverySummary = {
@@ -1077,6 +1088,8 @@ export class SaasJobManager {
     critique?: VisualCritiqueResult;
     referenceThumbUrl?: string;
     previewUrl?: string;
+    previewBackUrl?: string;
+    retryAfterSec?: number;
     error?: string;
     statusCode?: number;
   }> {
@@ -1088,124 +1101,178 @@ export class SaasJobManager {
       return { error: "Job has no compiled preview.png yet.", statusCode: 400 };
     }
 
-    let refThumbPath: string | undefined;
-    for (const ext of ["png", "jpg", "webp"]) {
-      const candidate = path.join(jobDir, `ref_thumb.${ext}`);
-      if (fs.existsSync(candidate)) {
-        refThumbPath = candidate;
-        break;
+    const lockKey = `${tenantId}:${jobId}`;
+    if (this.verifyInFlight.has(lockKey)) {
+      return {
+        error: "该任务正在执行一致性校验，请稍候片刻再试。",
+        statusCode: 409,
+      };
+    }
+
+    const cooldownMs = this.config.verifyReferenceCooldownMs ?? 15000;
+    const lastRun = this.verifyLastRunAt.get(lockKey);
+    if (cooldownMs > 0 && lastRun !== undefined) {
+      const elapsed = Date.now() - lastRun;
+      if (elapsed < cooldownMs) {
+        const retryAfterSec = Math.max(1, Math.ceil((cooldownMs - elapsed) / 1000));
+        return {
+          error: `一致性复检过于频繁，请在 ${retryAfterSec} 秒后再试。`,
+          retryAfterSec,
+          statusCode: 429,
+        };
       }
     }
-    if (!refThumbPath && job.referenceAsset) {
-      try {
-        const prepared = await prepareReferenceInJobDir({
-          asset: job.referenceAsset,
+
+    this.verifyInFlight.add(lockKey);
+    try {
+      let refThumbPath: string | undefined;
+      for (const ext of ["png", "jpg", "webp"]) {
+        const candidate = path.join(jobDir, `ref_thumb.${ext}`);
+        if (fs.existsSync(candidate)) {
+          refThumbPath = candidate;
+          break;
+        }
+      }
+      if (!refThumbPath && job.referenceAsset) {
+        try {
+          const prepared = await prepareReferenceInJobDir({
+            asset: job.referenceAsset,
+            jobDir,
+            wantGlb: false,
+            dataDir: this.config.dataDir,
+          });
+          refThumbPath = prepared.thumbPath;
+        } catch {
+          // Non-fatal: continue without ref thumb if external URL unavailable
+        }
+      }
+
+      // Ensure an authentic orthographic back-view render exists so VLM never guesses back features
+      let previewBackPath: string | undefined = path.join(jobDir, "preview_back.png");
+      if (!fs.existsSync(previewBackPath)) {
+        previewBackPath = await renderScultaBackView({
           jobDir,
-          wantGlb: false,
-          dataDir: this.config.dataDir,
+          scultaBin: this.config.scultaBin,
+          size: 512,
+          timeoutMs: 20000,
         });
-        refThumbPath = prepared.thumbPath;
-      } catch {
-        // Non-fatal: continue without ref thumb if external URL unavailable
       }
-    }
 
-    let archetype: ModelArchetype = job.hitlArchetypeOverride || "biped";
-    const rigPath = path.join(jobDir, "rig.json");
-    if (fs.existsSync(rigPath)) {
-      try {
-        const rig = JSON.parse(fs.readFileSync(rigPath, "utf8")) as { archetype?: ModelArchetype };
-        if (rig.archetype) archetype = rig.archetype;
-      } catch {
-        // Ignore malformed rig.json
+      let archetype: ModelArchetype = job.hitlArchetypeOverride || "biped";
+      const rigPath = path.join(jobDir, "rig.json");
+      if (fs.existsSync(rigPath)) {
+        try {
+          const rig = JSON.parse(fs.readFileSync(rigPath, "utf8")) as { archetype?: ModelArchetype };
+          if (rig.archetype) archetype = rig.archetype;
+        } catch {
+          // Ignore malformed rig.json
+        }
+      } else if (job.prompt) {
+        archetype = routeArchetypeFromPrompt(job.prompt, process.cwd(), job.hitlArchetypeOverride).archetype;
       }
-    } else if (job.prompt) {
-      archetype = routeArchetypeFromPrompt(job.prompt, process.cwd(), job.hitlArchetypeOverride).archetype;
-    }
 
-    const syntheticCompile: ScultaCompileResult = {
-      ok: job.telemetry?.watertight ?? true,
-      exitCode: 0,
-      elapsedMs: job.elapsedMs || 0,
-      stdout: "",
-      stderr: "",
-      jointCount: job.telemetry?.jointCount ?? 0,
-      watertight: {
-        checkedParts: job.telemetry?.checkedParts ?? 1,
-        allWatertight: job.telemetry?.watertight ?? true,
-        parts: [],
-      },
-      quality: {
-        partCount: job.telemetry?.checkedParts ?? 1,
-        distinctMaterials: 4,
-        bounds: { minX: -0.3, maxX: 0.3, minY: -0.3, maxY: 0.3, minZ: 0, maxZ: 1.0 },
-        warnings: [],
-        severeWarnings: [],
-      },
-      rigQa: {
-        ok: job.telemetry?.rigQa?.ok ?? true,
-        score: job.telemetry?.rigQa?.score ?? 100,
-        archetype,
+      const syntheticCompile: ScultaCompileResult = {
+        ok: job.telemetry?.watertight ?? true,
+        exitCode: 0,
+        elapsedMs: job.elapsedMs || 0,
+        stdout: "",
+        stderr: "",
         jointCount: job.telemetry?.jointCount ?? 0,
-        boundParts: job.telemetry?.checkedParts ?? 1,
-        totalParts: job.telemetry?.checkedParts ?? 1,
-        unboundParts: [],
-        warnings: [],
-        severeWarnings: [],
-        autoFixHints: [],
-        checks: [],
-      },
-      files: {
-        sourceSculta: path.join(jobDir, "source.sculta"),
-        modelGlb: path.join(jobDir, "model.glb"),
-        previewPng: previewPath,
-        blueprintSvg: path.join(jobDir, "blueprint.svg"),
-        rigJson: rigPath,
-      },
-    };
+        watertight: {
+          checkedParts: job.telemetry?.checkedParts ?? 1,
+          allWatertight: job.telemetry?.watertight ?? true,
+          parts: [],
+        },
+        quality: {
+          partCount: job.telemetry?.checkedParts ?? 1,
+          distinctMaterials: 4,
+          bounds: { minX: -0.3, maxX: 0.3, minY: -0.3, maxY: 0.3, minZ: 0, maxZ: 1.0 },
+          warnings: [],
+          severeWarnings: [],
+        },
+        rigQa: {
+          ok: job.telemetry?.rigQa?.ok ?? true,
+          score: job.telemetry?.rigQa?.score ?? 100,
+          archetype,
+          jointCount: job.telemetry?.jointCount ?? 0,
+          boundParts: job.telemetry?.checkedParts ?? 1,
+          totalParts: job.telemetry?.checkedParts ?? 1,
+          unboundParts: [],
+          warnings: [],
+          severeWarnings: [],
+          autoFixHints: [],
+          checks: [],
+        },
+        files: {
+          sourceSculta: path.join(jobDir, "source.sculta"),
+          modelGlb: path.join(jobDir, "model.glb"),
+          previewPng: previewPath,
+          ...(previewBackPath ? { previewBackPng: previewBackPath } : {}),
+          blueprintSvg: path.join(jobDir, "blueprint.svg"),
+          rigJson: rigPath,
+        },
+      };
 
-    const critique = await runIndependentVisualCritique({
-      config: this.config,
-      prompt: job.prompt || job.name,
-      archetype,
-      compileResult: syntheticCompile,
-      previewPngPath: previewPath,
-      referenceThumbPath: refThumbPath,
-      editInstruction: job.editInstruction,
-    });
+      const referenceKind = resolveReferenceViewKind(job.referenceAsset);
+      const critique = await runIndependentVisualCritique({
+        config: this.config,
+        prompt: job.prompt || job.name,
+        archetype,
+        compileResult: syntheticCompile,
+        previewPngPath: previewPath,
+        previewBackPngPath: previewBackPath,
+        referenceThumbPath: refThumbPath,
+        referenceKind,
+        editInstruction: job.editInstruction,
+      });
 
-    job.artifacts = this.buildArtifactUrls(job.id, jobDir);
-    job.telemetry = {
-      ...job.telemetry,
-      watertight: job.telemetry?.watertight ?? true,
-      checkedParts: job.telemetry?.checkedParts ?? 1,
-      jointCount: job.telemetry?.jointCount ?? 0,
-      visualCritique: critique,
-    };
+      this.verifyLastRunAt.set(lockKey, Date.now());
 
-    const rc = critique.scores.referenceConsistency;
-    this.emitProgress(
-      job,
-      "visual_critique_done",
-      `四视图一致性校验：总分 ${critique.scores.overall}/100${rc !== undefined ? ` · 原四视图一致 ${rc}/100` : ""} (${critique.pass ? "PASS" : "需精修"})`,
-      {
-        mode: critique.mode,
-        pass: critique.pass,
-        overall: critique.scores.overall,
-        referenceConsistency: rc,
-        scores: critique.scores,
-        referenceComparison: critique.referenceComparison,
-        issues: critique.issues,
-      },
-    );
+      job.artifacts = this.buildArtifactUrls(job.id, jobDir);
+      job.telemetry = {
+        ...job.telemetry,
+        watertight: job.telemetry?.watertight ?? true,
+        checkedParts: job.telemetry?.checkedParts ?? 1,
+        jointCount: job.telemetry?.jointCount ?? 0,
+        visualCritique: critique,
+      };
 
-    const refThumbFilename = refThumbPath ? path.basename(refThumbPath) : undefined;
-    return {
-      job,
-      critique,
-      referenceThumbUrl: refThumbFilename ? `/api/v1/jobs/${job.id}/artifacts/${refThumbFilename}` : undefined,
-      previewUrl: `/api/v1/jobs/${job.id}/artifacts/preview.png`,
-    };
+      const rc = critique.scores.referenceConsistency;
+      const verdictLabel =
+        critique.verificationStatus === "unverified"
+          ? "未校验"
+          : critique.pass
+            ? "PASS"
+            : "需精修";
+      const refPrefix = referenceKind === "turnaround-4view" ? "四视图" : "参考图";
+      this.emitProgress(
+        job,
+        "visual_critique_done",
+        `${refPrefix}一致性校验：总分 ${critique.scores.overall}/100${rc !== undefined ? ` · 原图一致 ${rc}/100` : ""} (${verdictLabel})`,
+        {
+          mode: critique.mode,
+          verificationStatus: critique.verificationStatus,
+          referenceKind,
+          pass: critique.pass,
+          overall: critique.scores.overall,
+          referenceConsistency: rc,
+          scores: critique.scores,
+          referenceComparison: critique.referenceComparison,
+          issues: critique.issues,
+        },
+      );
+
+      const refThumbFilename = refThumbPath ? path.basename(refThumbPath) : undefined;
+      return {
+        job,
+        critique,
+        referenceThumbUrl: refThumbFilename ? `/api/v1/jobs/${job.id}/artifacts/${refThumbFilename}` : undefined,
+        previewUrl: `/api/v1/jobs/${job.id}/artifacts/preview.png`,
+        previewBackUrl: previewBackPath ? `/api/v1/jobs/${job.id}/artifacts/preview_back.png` : undefined,
+      };
+    } finally {
+      this.verifyInFlight.delete(lockKey);
+    }
   }
 
   /**

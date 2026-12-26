@@ -67,6 +67,7 @@ export interface SaasConfig {
   jobTimeoutMs: number;
   maxRefinementRounds: number;
   visualCriticThreshold: number;
+  verifyReferenceCooldownMs: number;
   enableHeadlessWebglQa: boolean;
   maxRequestBodyBytes: number;
   enablePiAgent: boolean;
@@ -252,6 +253,10 @@ export function loadConfig(cwd = process.cwd(), options?: { skipDotEnv?: boolean
     visualCriticThreshold: Math.min(
       95,
       Math.max(40, Number(process.env.VISUAL_CRITIC_THRESHOLD ?? 75) || 75),
+    ),
+    verifyReferenceCooldownMs: Math.max(
+      0,
+      Number(process.env.VERIFY_REFERENCE_COOLDOWN_MS ?? 15000),
     ),
     enableHeadlessWebglQa: process.env.ENABLE_HEADLESS_WEBGL_QA === "true",
     maxRequestBodyBytes: Math.max(32 * 1024, Number(process.env.MAX_BODY_BYTES || 2 * 1024 * 1024)),

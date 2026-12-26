@@ -42,6 +42,7 @@ import {
   type PipelineStageId,
 } from "./modelingPipeline.js";
 import {
+  resolveReferenceViewKind,
   runIndependentVisualCritique,
   type TokenUsageBucket,
   type VisualCritiqueResult,
@@ -1076,26 +1077,49 @@ export async function runSandboxedPiModelingAgent(
         }
         if (pauseForHumanVisualQa && c.latestCompile.ok) {
           c.finalizeKitbashIfNeeded(false);
-          // If a 4-view reference sheet exists, run an immediate VLM consistency check before pausing at HITL Gate 2
+          // If a reference sheet exists, run an immediate VLM consistency check before pausing at HITL Gate 2
           const refThumb = c.preparedRef?.thumbPath || findExistingRefThumb();
           if (refThumb && !c.visualCritique) {
-            onProgress("visual_critique", "正在针对原四视图执行 3D 初版一致性校验...");
+            const refKind = resolveReferenceViewKind(c.selectedRef);
+            const backPngPath =
+              c.latestCompile.files.previewBackPng ||
+              (fs.existsSync(path.join(jobDir, "preview_back.png"))
+                ? path.join(jobDir, "preview_back.png")
+                : undefined);
+            onProgress(
+              "visual_critique",
+              refKind === "turnaround-4view"
+                ? "正在针对原四视图执行 3D 初版一致性校验（含背面视图）..."
+                : "正在针对参考图执行 3D 初版一致性校验...",
+            );
             c.visualCritique = await runIndependentVisualCritique({
               config,
               prompt,
               archetype: c.route.archetype,
               compileResult: c.latestCompile,
               previewPngPath: c.latestCompile.files.previewPng || path.join(jobDir, "preview.png"),
+              previewBackPngPath: backPngPath,
               referenceThumbPath: refThumb,
+              referenceKind: refKind,
               editInstruction: editContext ? prompt : undefined,
             });
             const rc = c.visualCritique.scores.referenceConsistency;
+            const verdictLbl =
+              c.visualCritique.verificationStatus === "unverified"
+                ? "未校验"
+                : c.visualCritique.pass
+                  ? "PASS"
+                  : "建议精修";
             onProgress(
               "visual_critique_done",
-              `四视图一致性初评：总分 ${c.visualCritique.scores.overall}/100${rc !== undefined ? ` · 原图一致 ${rc}/100` : ""} (${c.visualCritique.pass ? "PASS" : "建议精修"})`,
+              `一致性初评：总分 ${c.visualCritique.scores.overall}/100${rc !== undefined ? ` · 原图一致 ${rc}/100` : ""} (${verdictLbl})`,
               {
                 mode: c.visualCritique.mode,
+                verificationStatus: c.visualCritique.verificationStatus,
+                referenceKind: refKind,
                 pass: c.visualCritique.pass,
+                overall: c.visualCritique.scores.overall,
+                referenceConsistency: rc,
                 scores: c.visualCritique.scores,
                 referenceComparison: c.visualCritique.referenceComparison,
                 issues: c.visualCritique.issues,
@@ -1159,10 +1183,18 @@ export async function runSandboxedPiModelingAgent(
           ? path.join(jobDir, editContext.parentPreviewFilename)
           : undefined;
         const refThumbForLog = c.preparedRef?.thumbPath || findExistingRefThumb();
+        const refKindForCritique = resolveReferenceViewKind(c.selectedRef);
+        const backPngForCritique =
+          c.latestCompile?.files.previewBackPng ||
+          (fs.existsSync(path.join(jobDir, "preview_back.png"))
+            ? path.join(jobDir, "preview_back.png")
+            : undefined);
         onProgress(
           "visual_critique",
           refThumbForLog
-            ? "独立视觉评审员正在对照原 4 视图参考图校验 3D 模型一致性（正/侧/背/配色）..."
+            ? refKindForCritique === "turnaround-4view"
+              ? "独立视觉评审员正在对照原 4 视图参考图校验 3D 模型一致性（正/侧/背/配色）..."
+              : "独立视觉评审员正在对照参考图校验 3D 模型整体一致性..."
             : "独立视觉评审员正在评估四视图剪影、比例、接地与配色...",
         );
         const critique = await runIndependentVisualCritique({
@@ -1171,8 +1203,10 @@ export async function runSandboxedPiModelingAgent(
           archetype: c.route.archetype,
           compileResult: c.latestCompile,
           previewPngPath: c.latestCompile?.files.previewPng || path.join(jobDir, "preview.png"),
+          previewBackPngPath: backPngForCritique,
           parentPreviewPngPath: parentPreviewPath,
           referenceThumbPath: refThumbForLog,
+          referenceKind: refKindForCritique,
           editInstruction: editContext ? prompt : undefined,
         });
         c.visualCritique = critique;
@@ -1186,11 +1220,19 @@ export async function runSandboxedPiModelingAgent(
         }
         c.saveSnapshotIfValid("critique");
         const rcScore = critique.scores.referenceConsistency;
+        const critiqueVerdict =
+          critique.verificationStatus === "unverified"
+            ? "未校验"
+            : critique.pass
+              ? "PASS"
+              : "需精修";
         onProgress(
           "visual_critique_done",
-          `独立视觉评审：${critique.scores.overall}/100${rcScore !== undefined ? ` · 原四视图一致 ${rcScore}/100` : ""} (${critique.pass ? "PASS" : "需精修"} · ${critique.mode}) — ${critique.summary}`,
+          `独立视觉评审：${critique.scores.overall}/100${rcScore !== undefined ? ` · 原图一致 ${rcScore}/100` : ""} (${critiqueVerdict} · ${critique.mode}) — ${critique.summary}`,
           {
             mode: critique.mode,
+            verificationStatus: critique.verificationStatus,
+            referenceKind: refKindForCritique,
             pass: critique.pass,
             overall: critique.scores.overall,
             referenceConsistency: rcScore,
@@ -1218,6 +1260,14 @@ export async function runSandboxedPiModelingAgent(
         if (config.maxRefinementRounds <= 0) return "Refinement disabled (MAX_REFINEMENT_ROUNDS=0)";
         if (c.visualCritique?.pass && c.latestCompile?.ok) {
           return `Visual critic passed (${c.visualCritique.scores.overall}/100 >= ${c.visualCritique.threshold})`;
+        }
+        if (
+          c.visualCritique?.mode === "deterministic_fallback" &&
+          c.visualCritique.verificationStatus === "unverified" &&
+          c.latestCompile?.ok &&
+          c.visualCritique.scores.overall >= c.visualCritique.threshold
+        ) {
+          return `VLM critic unavailable for reference consistency check (${c.visualCritique.unverifiedReason || "fallback"}); skipping unguided refine rounds`;
         }
         if (Date.now() - c.startedAt > config.jobTimeoutMs * 0.85) {
           return "Timeout budget reserved for finalization";
@@ -1280,15 +1330,23 @@ export async function runSandboxedPiModelingAgent(
             const parentPreviewPath = editContext?.parentPreviewFilename
               ? path.join(jobDir, editContext.parentPreviewFilename)
               : undefined;
-            // Re-run independent critic on the updated preview!
+            // Re-run independent critic on the updated preview (+ back view)!
+            const backPngRound =
+              c.latestCompile?.files.previewBackPng ||
+              (fs.existsSync(path.join(jobDir, "preview_back.png"))
+                ? path.join(jobDir, "preview_back.png")
+                : undefined);
+            const refKindRound = resolveReferenceViewKind(c.selectedRef);
             c.visualCritique = await runIndependentVisualCritique({
               config,
               prompt,
               archetype: c.route.archetype,
               compileResult: c.latestCompile,
               previewPngPath: c.latestCompile?.files.previewPng || path.join(jobDir, "preview.png"),
+              previewBackPngPath: backPngRound,
               parentPreviewPngPath: parentPreviewPath,
               referenceThumbPath: c.preparedRef?.thumbPath || findExistingRefThumb(),
+              referenceKind: refKindRound,
               editInstruction: editContext ? prompt : undefined,
             });
             if (c.visualCritique.tokenUsage) {
@@ -1301,12 +1359,20 @@ export async function runSandboxedPiModelingAgent(
             }
             c.saveSnapshotIfValid(`refine_${round}`);
             const rcRound = c.visualCritique.scores.referenceConsistency;
+            const roundVerdict =
+              c.visualCritique.verificationStatus === "unverified"
+                ? "未校验"
+                : c.visualCritique.pass
+                  ? "PASS"
+                  : "继续";
             onProgress(
               "visual_critique_done",
-              `精修第 ${round} 轮复评：${c.visualCritique.scores.overall}/100${rcRound !== undefined ? ` · 原四视图一致 ${rcRound}/100` : ""} (${c.visualCritique.pass ? "PASS" : "继续"} · ${c.visualCritique.mode})`,
+              `精修第 ${round} 轮复评：${c.visualCritique.scores.overall}/100${rcRound !== undefined ? ` · 原图一致 ${rcRound}/100` : ""} (${roundVerdict} · ${c.visualCritique.mode})`,
               {
                 round,
                 mode: c.visualCritique.mode,
+                verificationStatus: c.visualCritique.verificationStatus,
+                referenceKind: refKindRound,
                 pass: c.visualCritique.pass,
                 overall: c.visualCritique.scores.overall,
                 referenceConsistency: rcRound,

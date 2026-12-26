@@ -1002,13 +1002,17 @@ export function createSaasServer(config: SaasConfig = loadConfig()) {
           }
         }
 
-        // POST /api/v1/jobs/:jobId/verify-reference -> on-demand VLM 4-view reference consistency verification
+        // POST /api/v1/jobs/:jobId/verify-reference -> on-demand VLM reference consistency verification (with lock & cooldown)
         if (req.method === "POST" && subPath === "verify-reference") {
           try {
             const verifyRes = await jobs.verifyJobReferenceConsistency(tenantId, jobId);
             if (!verifyRes.job) {
+              if (verifyRes.retryAfterSec) {
+                res.setHeader("Retry-After", String(verifyRes.retryAfterSec));
+              }
               sendJson(res, verifyRes.statusCode || 400, {
                 error: verifyRes.error || "Unable to verify reference consistency.",
+                ...(verifyRes.retryAfterSec ? { retryAfterSec: verifyRes.retryAfterSec } : {}),
               });
               return;
             }
@@ -1018,6 +1022,7 @@ export function createSaasServer(config: SaasConfig = loadConfig()) {
               critique: verifyRes.critique,
               referenceThumbUrl: verifyRes.referenceThumbUrl,
               previewUrl: verifyRes.previewUrl,
+              previewBackUrl: verifyRes.previewBackUrl,
             });
           } catch (err) {
             sendJson(res, 500, { error: err instanceof Error ? err.message : String(err) });

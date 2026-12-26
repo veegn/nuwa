@@ -720,7 +720,13 @@
             <img id="ref-lightbox-left-img" src="" alt="原 4 视图参考图" />
           </div>
           <div class="ref-lightbox-pane hidden" id="ref-lightbox-right-pane">
-            <div class="ref-lightbox-pane-label" id="ref-lightbox-right-label">3D 模型四视图预览 (F / R / T / ISO)</div>
+            <div class="ref-lightbox-pane-head">
+              <div class="ref-lightbox-pane-label" id="ref-lightbox-right-label">3D 模型四视图预览 (F / R / T / ISO)</div>
+              <div class="seg-group hidden" id="ref-compare-view-toggle" data-testid="ref-compare-view-toggle">
+                <button class="seg-btn active" id="btn-compare-view-quad" data-testid="btn-compare-view-quad" type="button">四视图</button>
+                <button class="seg-btn" id="btn-compare-view-back" data-testid="btn-compare-view-back" type="button">背面 (Back)</button>
+              </div>
+            </div>
             <img id="ref-lightbox-right-img" src="" alt="3D 模型四视图预览" />
           </div>
         </div>
