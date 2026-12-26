@@ -12,12 +12,25 @@ export interface TokenUsageBucket {
   total: number;
 }
 
+export type ViewMatchLevel = "high" | "medium" | "low";
+
+export interface ReferenceConsistencyReport {
+  hasReference: boolean;
+  consistencyScore: number;
+  frontMatch: ViewMatchLevel;
+  sideMatch: ViewMatchLevel;
+  backMatch: ViewMatchLevel;
+  matchedFeatures: string[];
+  mismatchedFeatures: string[];
+}
+
 export interface VisualCritiqueScores {
   silhouette: number;
   proportion: number;
   partSeparation: number;
   grounding: number;
   palette: number;
+  referenceConsistency?: number;
   overall: number;
 }
 
@@ -27,6 +40,7 @@ export interface VisualCritiqueResult {
   pass: boolean;
   threshold: number;
   scores: VisualCritiqueScores;
+  referenceComparison?: ReferenceConsistencyReport;
   summary: string;
   issues: string[];
   elapsedMs: number;
@@ -39,7 +53,23 @@ function clampScore(value: unknown, fallback: number): number {
   return Math.max(0, Math.min(100, Math.round(n)));
 }
 
+function parseViewMatchLevel(value: unknown, fallbackScore: number): ViewMatchLevel {
+  const s = typeof value === "string" ? value.trim().toLowerCase() : "";
+  if (s === "high" || s === "medium" || s === "low") return s;
+  return fallbackScore >= 80 ? "high" : fallbackScore >= 60 ? "medium" : "low";
+}
+
 function computeWeightedOverall(scores: Omit<VisualCritiqueScores, "overall">): number {
+  if (typeof scores.referenceConsistency === "number") {
+    return Math.round(
+      scores.referenceConsistency * 0.32 +
+        scores.silhouette * 0.20 +
+        scores.proportion * 0.16 +
+        scores.partSeparation * 0.12 +
+        scores.grounding * 0.10 +
+        scores.palette * 0.10,
+    );
+  }
   return Math.round(
     scores.silhouette * 0.28 +
       scores.proportion * 0.22 +
@@ -155,7 +185,9 @@ export function parseVisualCritiqueJson(
   threshold = 75,
   modelId?: string,
   elapsedMs = 0,
+  options?: { hasReference?: boolean },
 ): VisualCritiqueResult {
+  const hasReference = Boolean(options?.hasReference);
   const cleaned = rawText
     .trim()
     .replace(/^```(?:json)?\s*/i, "")
@@ -205,13 +237,56 @@ export function parseVisualCritiqueJson(
   const partSeparation = clampScore(rawScores.partSeparation, deterministic.scores.partSeparation);
   const grounding = clampScore(rawScores.grounding, deterministic.scores.grounding);
   const palette = clampScore(rawScores.palette, deterministic.scores.palette);
+
+  const rawRefComp =
+    parsed.referenceComparison && typeof parsed.referenceComparison === "object"
+      ? (parsed.referenceComparison as Record<string, unknown>)
+      : parsed;
+  const hasRefScoreInJson =
+    rawScores.referenceConsistency !== undefined || rawRefComp.consistencyScore !== undefined;
+  const referenceConsistency =
+    hasReference || hasRefScoreInJson
+      ? clampScore(
+          rawScores.referenceConsistency ?? rawRefComp.consistencyScore,
+          Math.round((silhouette + proportion + palette) / 3),
+        )
+      : undefined;
+
   let overall = computeWeightedOverall({
     silhouette,
     proportion,
     partSeparation,
     grounding,
     palette,
+    referenceConsistency,
   });
+
+  const matchedFeatures: string[] = Array.isArray(rawRefComp.matchedFeatures)
+    ? rawRefComp.matchedFeatures
+        .map((x) => (typeof x === "string" ? x.trim() : ""))
+        .filter((s) => s.length > 0)
+        .slice(0, 8)
+    : [];
+
+  const mismatchedFeatures: string[] = Array.isArray(rawRefComp.mismatchedFeatures)
+    ? rawRefComp.mismatchedFeatures
+        .map((x) => (typeof x === "string" ? x.trim() : ""))
+        .filter((s) => s.length > 0)
+        .slice(0, 8)
+    : [];
+
+  const referenceComparison: ReferenceConsistencyReport | undefined =
+    referenceConsistency !== undefined
+      ? {
+          hasReference: true,
+          consistencyScore: referenceConsistency,
+          frontMatch: parseViewMatchLevel(rawRefComp.frontMatch, referenceConsistency),
+          sideMatch: parseViewMatchLevel(rawRefComp.sideMatch, referenceConsistency),
+          backMatch: parseViewMatchLevel(rawRefComp.backMatch, referenceConsistency),
+          matchedFeatures,
+          mismatchedFeatures,
+        }
+      : undefined;
 
   const vlmIssues: string[] = Array.isArray(parsed.issues)
     ? parsed.issues
@@ -220,16 +295,27 @@ export function parseVisualCritiqueJson(
         .slice(0, 8)
     : [];
 
-  const mergedIssues = [...new Set([...deterministic.hardIssues, ...vlmIssues])];
+  const refDiffIssues = mismatchedFeatures
+    .filter((m) => !vlmIssues.some((v) => v.toLowerCase().includes(m.toLowerCase().slice(0, 18))))
+    .map((m) => `[4-View Consistency] ${m}`);
+
+  const mergedIssues = [...new Set([...deterministic.hardIssues, ...vlmIssues, ...refDiffIssues])].slice(0, 10);
   if (deterministic.hardIssues.length > 0 && overall >= threshold) {
     overall = Math.max(0, threshold - 10);
   }
+
+  const refThreshold = Math.max(62, threshold - 5);
+  const refGateOk =
+    referenceConsistency === undefined ||
+    (referenceConsistency >= refThreshold &&
+      !(mismatchedFeatures.length >= 2 && referenceConsistency < threshold));
 
   const explicitPass = typeof parsed.pass === "boolean" ? parsed.pass : overall >= threshold;
   const pass =
     deterministic.hardIssues.length === 0 &&
     overall >= threshold &&
     explicitPass &&
+    refGateOk &&
     // Never pass if any single critical dimension is severely broken (< 50)
     silhouette >= 50 &&
     grounding >= 50;
@@ -238,8 +324,8 @@ export function parseVisualCritiqueJson(
     typeof parsed.summary === "string" && parsed.summary.trim()
       ? parsed.summary.trim().slice(0, 260)
       : pass
-        ? `Independent visual critic passed (${overall}/100).`
-        : `Independent visual critic requested refinement (${overall}/100 < ${threshold}).`;
+        ? `Independent visual critic passed (${overall}/100${referenceConsistency !== undefined ? ` · 4-view consistency ${referenceConsistency}/100` : ""}).`
+        : `Independent visual critic requested refinement (${overall}/100 < ${threshold}${referenceConsistency !== undefined ? ` · 4-view consistency ${referenceConsistency}/100` : ""}).`;
 
   return {
     mode: "vlm",
@@ -252,8 +338,10 @@ export function parseVisualCritiqueJson(
       partSeparation,
       grounding,
       palette,
+      ...(referenceConsistency !== undefined ? { referenceConsistency } : {}),
       overall,
     },
+    ...(referenceComparison ? { referenceComparison } : {}),
     summary,
     issues: mergedIssues,
     elapsedMs,
@@ -354,14 +442,27 @@ export async function runIndependentVisualCritique(options: {
     "You are an INDEPENDENT 3D Toy / Designer Maquette Art Director & QA Critic (NOT the model author).",
     "Your job is to objectively critique the rendered 4-view orthographic quad preview (Front F, Right R, Top T, Isometric ISO) against the user's request and target archetype.",
     "Be honest and constructive, NOT lenient: penalize disconnected floating parts, raw unblended sphere/cylinder snowman stacks, wrong species posture (e.g. quadruped standing like a human, or prop given humanoid limbs), missing iconic features, backwards facing orientation (front must face viewer in F view), or ungrounded floating feet.",
+    ...(refBlock
+      ? [
+          "4-VIEW REFERENCE CONSISTENCY AUDIT MODE (CRITICAL): Image 1 is the ORIGINAL 4-VIEW REFERENCE TURNAROUND SHEET (Front / Side / Back) and Image 2 is the COMPILED 3D MODEL 4-VIEW PREVIEW (F / R / T / ISO).",
+          "Perform a strict panel-by-panel orthographic consistency comparison between Image 1 and Image 2:",
+          "1) Front View: head/ear shape, face markings, torso silhouette, jacket/outfit/collar/buttons, headwear/goggles, leg stance.",
+          "2) Side Profile: snout protrusion, back curvature, sleeve/backpack/tail depth, boot/paw profile.",
+          "3) Back View: hair/jacket back, tail shape & placement, backpack/wings/cape, color block transitions.",
+          "4) Color & Material fidelity: compare primary/secondary/accent colors directly against Image 1.",
+          "Score `referenceConsistency` strictly (0-100): < 65 if major clothing/headwear/ears/tail/color blocks from Image 1 are missing or distorted; >= 80 ONLY when all iconic silhouette, accessory, and color details clearly match Image 1.",
+        ]
+      : []),
     ...(parentBlock
       ? [
           "EDIT COMPARISON MODE: Image 1 is the BEFORE version and Image 2 is the AFTER edited version. Verify that the requested edit instruction was visibly fulfilled AND that untouched parts were cleanly preserved without regressions.",
         ]
       : []),
     "Return ONLY valid JSON (no markdown fence, no extra prose) matching this exact schema:",
-    '{"silhouette":0-100,"proportion":0-100,"partSeparation":0-100,"grounding":0-100,"palette":0-100,"pass":true|false,"summary":"1 concise sentence","issues":["concrete actionable Sculta geometry/color fix 1", "..."]}',
-    `Set "pass": true ONLY when the model clearly satisfies the request with no glaring structural/posture defects and overall quality >= ${threshold}/100. If pass is true, keep issues empty or minor.`,
+    refBlock
+      ? '{"silhouette":0-100,"proportion":0-100,"partSeparation":0-100,"grounding":0-100,"palette":0-100,"referenceConsistency":0-100,"frontMatch":"high|medium|low","sideMatch":"high|medium|low","backMatch":"high|medium|low","matchedFeatures":["brief Chinese/English matched detail"],"mismatchedFeatures":["brief concrete mismatch vs reference 4-view"],"pass":true|false,"summary":"1 concise Chinese sentence summarizing quality & 4-view consistency","issues":["concrete actionable Sculta geometry/color fix to match reference 4-view"]}'
+      : '{"silhouette":0-100,"proportion":0-100,"partSeparation":0-100,"grounding":0-100,"palette":0-100,"pass":true|false,"summary":"1 concise sentence","issues":["concrete actionable Sculta geometry/color fix 1", "..."]}',
+    `Set "pass": true ONLY when the model clearly satisfies the request${refBlock ? " AND matches the original 4-view reference sheet (referenceConsistency >= " + Math.max(62, threshold - 5) + ")" : ""} with no glaring structural/posture defects and overall quality >= ${threshold}/100. If pass is true, keep issues empty or minor.`,
   ].join("\n");
 
   const userContent: Array<TextContent | ImageContent> = [
@@ -376,7 +477,7 @@ export async function runIndependentVisualCritique(options: {
           ? [`Hard Deterministic Findings: ${deterministic.hardIssues.join(" | ")}`]
           : []),
         refBlock
-          ? "Image 1 is the target 4-view reference sheet; Image 2 is the compiled 3D model 4-view preview (F/R/T/ISO). Score faithfulness & craftsmanship."
+          ? "Image 1 is the ORIGINAL 4-view reference turnaround sheet; Image 2 is the COMPILED 3D model 4-view preview (F/R/T/ISO). Strictly verify Front/Side/Back silhouette, outfit/accessory, and color consistency against Image 1."
           : parentBlock
             ? "Image 1 is the previous version 4-view preview; Image 2 is the newly edited 4-view preview (F/R/T/ISO). Evaluate edit faithfulness and preservation."
             : "Image 1 is the compiled 3D model 4-view preview (F/R/T/ISO). Inspect all four panels carefully.",
@@ -388,7 +489,7 @@ export async function runIndependentVisualCritique(options: {
   userContent.push(previewBlock);
 
   const controller = new AbortController();
-  const timeoutMs = Math.min(35_000, Math.max(10_000, options.timeoutMs ?? 25_000));
+  const timeoutMs = Math.min(40_000, Math.max(10_000, options.timeoutMs ?? 30_000));
   const timer = setTimeout(() => controller.abort(), timeoutMs);
 
   try {
@@ -406,7 +507,7 @@ export async function runIndependentVisualCritique(options: {
       },
       {
         apiKey,
-        maxTokens: 600,
+        maxTokens: 750,
         reasoning: "low",
         signal: controller.signal,
       },
@@ -428,6 +529,7 @@ export async function runIndependentVisualCritique(options: {
       threshold,
       runtime.model.id,
       Date.now() - startedAt,
+      { hasReference: Boolean(refBlock) },
     );
     const usage = response.usage;
     if (usage) {

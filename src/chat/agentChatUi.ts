@@ -107,7 +107,7 @@ export interface AgentTurnView {
   setViewMode: (mode: "code" | "log") => void;
   getHasReceivedCode: () => boolean;
   setThought: (thoughtText: string) => void;
-  addSnapshot: (url: string, label: string) => void;
+  addSnapshot: (url: string, label: string, onClick?: () => void) => void;
   getHitlSlot: () => HTMLElement;
   clearHitlSlot: () => void;
   renderReferences: <T extends AgentReferenceCardItem>(
@@ -115,6 +115,7 @@ export interface AgentTurnView {
     getSelectedId: () => string | null,
     onPick: (item: T) => void,
     resolveUrl?: (url: string) => string,
+    onPreview?: (item: T) => void,
   ) => void;
   renderArtifacts: (actions: AgentArtifactAction[], noteText?: string) => void;
   renderSuggestions: (
@@ -343,7 +344,7 @@ export function createAssistantTurnView(initialReply = ""): AgentTurnView {
       thoughtEl.classList.remove("hidden");
       thoughtEl.textContent = thoughtText.slice(-220);
     },
-    addSnapshot(url: string, label: string) {
+    addSnapshot(url: string, label: string, onClick?: () => void) {
       if (addedSnapshotUrls.has(url)) return;
       addedSnapshotUrls.add(url);
       snapshotsEl.classList.remove("hidden");
@@ -353,6 +354,12 @@ export function createAssistantTurnView(initialReply = ""): AgentTurnView {
       a.target = "_blank";
       a.rel = "noopener noreferrer";
       a.innerHTML = `<img src="${escapeHtml(url)}" alt="${escapeHtml(label)}" /><span>${escapeHtml(label)}</span>`;
+      if (onClick) {
+        a.addEventListener("click", (ev) => {
+          ev.preventDefault();
+          onClick();
+        });
+      }
       snapshotsEl.appendChild(a);
     },
     getHitlSlot: () => hitlSlotEl,
@@ -365,6 +372,7 @@ export function createAssistantTurnView(initialReply = ""): AgentTurnView {
       getSelectedId: () => string | null,
       onPick: (item: T) => void,
       resolveUrl?: (url: string) => string,
+      onPreview?: (item: T) => void,
     ) {
       refsEl.innerHTML = "";
       if (items.length === 0) {
@@ -394,6 +402,7 @@ export function createAssistantTurnView(initialReply = ""): AgentTurnView {
         const rawThumb = item.thumbnailUrl || "";
         const thumbUrl = rawThumb && resolveUrl ? resolveUrl(rawThumb) : rawThumb;
         div.innerHTML = `
+          <button class="ref-zoom-btn" type="button" data-role="zoom-ref" title="查看大图">🔍 看大图</button>
           <img src="${escapeHtml(thumbUrl)}" alt="${escapeHtml(item.title)}" loading="lazy" />
           <div class="ref-card-meta">
             <div class="ref-card-title">${escapeHtml(item.title)}</div>
@@ -403,6 +412,14 @@ export function createAssistantTurnView(initialReply = ""): AgentTurnView {
             </div>
           </div>
         `;
+        const zoomBtn = div.querySelector<HTMLButtonElement>('[data-role="zoom-ref"]');
+        if (zoomBtn) {
+          zoomBtn.addEventListener("click", (ev) => {
+            ev.stopPropagation();
+            if (onPreview) onPreview(item);
+            else if (thumbUrl) window.open(thumbUrl, "_blank", "noopener,noreferrer");
+          });
+        }
         div.addEventListener("click", () => {
           onPick(item);
           refreshSelection();

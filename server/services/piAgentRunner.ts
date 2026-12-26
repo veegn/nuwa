@@ -33,7 +33,7 @@ import {
   type PreparedReferenceFiles,
   type RemixMode,
 } from "./referenceSearch.js";
-import { generateTurnaroundReference } from "./turnaroundGenerator.js";
+import { generateTurnaroundReference, resolveImageLlmEndpoint } from "./turnaroundGenerator.js";
 import { inspectGlbBounds, mergeBaseAndAddonsGlb, type GlbBoundsReport } from "./glbKitbasher.js";
 import {
   runStagePipeline,
@@ -122,6 +122,8 @@ export interface StageHitlCheckpoint {
     previewUrl: string;
     modelUrl: string;
     rigUrl?: string;
+    referenceThumbUrl?: string;
+    visualCritique?: VisualCritiqueResult;
     checkedParts: number;
     jointCount: number;
     warnings: string[];
@@ -897,9 +899,10 @@ export async function runSandboxedPiModelingAgent(
       run: async (c) => {
         if (pauseForPlanConfirm && !c.selectedRef && autoSearchReference) {
           try {
+            const imgEp = resolveImageLlmEndpoint(config);
             onProgress(
               "reference_search",
-              `正在通过 ${config.imageLlm.model} 生成四视图候选参考图...`,
+              `正在通过 ${imgEp.model} 生成四视图候选参考图...`,
             );
             const genRes = await generateTurnaroundReference(prompt, config, {
               archetype: c.route.archetype,
@@ -947,7 +950,8 @@ export async function runSandboxedPiModelingAgent(
       },
       run: async (c) => {
         if (!c.selectedRef && autoSearchReference) {
-          onProgress("reference_search", `Generating 4-view turnaround sheet via ${config.imageLlm.model}...`);
+          const imgEp = resolveImageLlmEndpoint(config);
+          onProgress("reference_search", `Generating 4-view turnaround sheet via ${imgEp.model}...`);
           const generated = await generateTurnaroundReference(prompt, config, {
             archetype: c.route.archetype,
           });
@@ -1072,6 +1076,32 @@ export async function runSandboxedPiModelingAgent(
         }
         if (pauseForHumanVisualQa && c.latestCompile.ok) {
           c.finalizeKitbashIfNeeded(false);
+          // If a 4-view reference sheet exists, run an immediate VLM consistency check before pausing at HITL Gate 2
+          const refThumb = c.preparedRef?.thumbPath || findExistingRefThumb();
+          if (refThumb && !c.visualCritique) {
+            onProgress("visual_critique", "正在针对原四视图执行 3D 初版一致性校验...");
+            c.visualCritique = await runIndependentVisualCritique({
+              config,
+              prompt,
+              archetype: c.route.archetype,
+              compileResult: c.latestCompile,
+              previewPngPath: c.latestCompile.files.previewPng || path.join(jobDir, "preview.png"),
+              referenceThumbPath: refThumb,
+              editInstruction: editContext ? prompt : undefined,
+            });
+            const rc = c.visualCritique.scores.referenceConsistency;
+            onProgress(
+              "visual_critique_done",
+              `四视图一致性初评：总分 ${c.visualCritique.scores.overall}/100${rc !== undefined ? ` · 原图一致 ${rc}/100` : ""} (${c.visualCritique.pass ? "PASS" : "建议精修"})`,
+              {
+                mode: c.visualCritique.mode,
+                pass: c.visualCritique.pass,
+                scores: c.visualCritique.scores,
+                referenceComparison: c.visualCritique.referenceComparison,
+                issues: c.visualCritique.issues,
+              },
+            );
+          }
         }
         return {
           summary: c.latestCompile.ok
@@ -1088,10 +1118,12 @@ export async function runSandboxedPiModelingAgent(
       hitlCheckpoint: (c) => {
         if (!pauseForHumanVisualQa || !c.latestCompile?.ok) return null;
         const artifactBase = jobId ? `/api/v1/jobs/${jobId}/artifacts` : "";
+        const refThumb = c.preparedRef?.thumbPath || findExistingRefThumb();
+        const refThumbFilename = refThumb ? path.basename(refThumb) : undefined;
         return {
           kind: "visual_qa",
           title: "初版 v1 人工视觉验收 (HITL 2/2)",
-          message: `初版水密通过 (${c.latestCompile.watertight.checkedParts} 部件 · ${c.latestCompile.jointCount} 关节)，请在 3D 视口检查并决定「直接交付」或「注入纠偏意见」`,
+          message: `初版水密通过 (${c.latestCompile.watertight.checkedParts} 部件 · ${c.latestCompile.jointCount} 关节${c.visualCritique?.scores.referenceConsistency !== undefined ? ` · 四视图一致率 ${c.visualCritique.scores.referenceConsistency}/100` : ""})，请在 3D 视口检查并决定「直接交付」或「注入纠偏意见」`,
           createdAt: new Date().toISOString(),
           visualQa: {
             iteration: Math.max(1, c.previewIteration),
@@ -1100,6 +1132,9 @@ export async function runSandboxedPiModelingAgent(
             rigUrl: fs.existsSync(path.join(jobDir, "rig.json"))
               ? `${artifactBase}/rig.json?v=hitl1`
               : undefined,
+            referenceThumbUrl:
+              refThumbFilename && artifactBase ? `${artifactBase}/${refThumbFilename}` : undefined,
+            visualCritique: c.visualCritique || undefined,
             checkedParts: c.latestCompile.watertight.checkedParts,
             jointCount: c.latestCompile.jointCount,
             warnings: c.latestCompile.quality.warnings,
@@ -1123,7 +1158,13 @@ export async function runSandboxedPiModelingAgent(
         const parentPreviewPath = editContext?.parentPreviewFilename
           ? path.join(jobDir, editContext.parentPreviewFilename)
           : undefined;
-        onProgress("visual_critique", "独立视觉评审员正在评估四视图剪影、比例、接地与配色...");
+        const refThumbForLog = c.preparedRef?.thumbPath || findExistingRefThumb();
+        onProgress(
+          "visual_critique",
+          refThumbForLog
+            ? "独立视觉评审员正在对照原 4 视图参考图校验 3D 模型一致性（正/侧/背/配色）..."
+            : "独立视觉评审员正在评估四视图剪影、比例、接地与配色...",
+        );
         const critique = await runIndependentVisualCritique({
           config,
           prompt,
@@ -1131,7 +1172,7 @@ export async function runSandboxedPiModelingAgent(
           compileResult: c.latestCompile,
           previewPngPath: c.latestCompile?.files.previewPng || path.join(jobDir, "preview.png"),
           parentPreviewPngPath: parentPreviewPath,
-          referenceThumbPath: c.preparedRef?.thumbPath || findExistingRefThumb(),
+          referenceThumbPath: refThumbForLog,
           editInstruction: editContext ? prompt : undefined,
         });
         c.visualCritique = critique;
@@ -1144,22 +1185,27 @@ export async function runSandboxedPiModelingAgent(
           c.tokenUsage.totalTokens += critique.tokenUsage.total;
         }
         c.saveSnapshotIfValid("critique");
+        const rcScore = critique.scores.referenceConsistency;
         onProgress(
           "visual_critique_done",
-          `独立视觉评审：${critique.scores.overall}/100 (${critique.pass ? "PASS" : "需精修"} · ${critique.mode}) — ${critique.summary}`,
+          `独立视觉评审：${critique.scores.overall}/100${rcScore !== undefined ? ` · 原四视图一致 ${rcScore}/100` : ""} (${critique.pass ? "PASS" : "需精修"} · ${critique.mode}) — ${critique.summary}`,
           {
             mode: critique.mode,
             pass: critique.pass,
+            overall: critique.scores.overall,
+            referenceConsistency: rcScore,
             scores: critique.scores,
+            referenceComparison: critique.referenceComparison,
             issues: critique.issues,
           },
         );
         return {
-          summary: `${critique.scores.overall}/100 (${critique.pass ? "PASS" : "REVISE"} · ${critique.mode})`,
+          summary: `${critique.scores.overall}/100${rcScore !== undefined ? ` · RefMatch ${rcScore}/100` : ""} (${critique.pass ? "PASS" : "REVISE"} · ${critique.mode})`,
           output: {
             mode: critique.mode,
             pass: critique.pass,
             scores: critique.scores,
+            referenceComparison: critique.referenceComparison,
             issues: critique.issues,
           },
         };
@@ -1195,17 +1241,31 @@ export async function runSandboxedPiModelingAgent(
             { round, issues, scores: c.visualCritique?.scores },
           );
 
+          const refThumbFile = c.preparedRef?.thumbFilename || (findExistingRefThumb() ? path.basename(findExistingRefThumb()!) : undefined);
+          const rcObj = c.visualCritique?.referenceComparison;
           const scoreLine = c.visualCritique
-            ? `Rubric Scores — Silhouette: ${c.visualCritique.scores.silhouette}, Proportion: ${c.visualCritique.scores.proportion}, Part Separation: ${c.visualCritique.scores.partSeparation}, Grounding: ${c.visualCritique.scores.grounding}, Palette: ${c.visualCritique.scores.palette} (Overall: ${c.visualCritique.scores.overall}/${c.visualCritique.threshold}).`
+            ? `Rubric Scores — Silhouette: ${c.visualCritique.scores.silhouette}, Proportion: ${c.visualCritique.scores.proportion}, Part Separation: ${c.visualCritique.scores.partSeparation}, Grounding: ${c.visualCritique.scores.grounding}, Palette: ${c.visualCritique.scores.palette}${c.visualCritique.scores.referenceConsistency !== undefined ? `, 4-View Reference Consistency: ${c.visualCritique.scores.referenceConsistency}/100 (Front=${rcObj?.frontMatch}, Side=${rcObj?.sideMatch}, Back=${rcObj?.backMatch})` : ""} (Overall: ${c.visualCritique.scores.overall}/${c.visualCritique.threshold}).`
             : "";
 
           const fixPrompt = [
             `Independent Visual Critic Refinement Round ${round}/${config.maxRefinementRounds} — DO NOT STOP YET.`,
             scoreLine,
+            ...(refThumbFile
+              ? [
+                  `CRITICAL 4-VIEW CONSISTENCY ALIGNMENT: Re-read \`${refThumbFile}\` AND \`preview.png\` side-by-side right now! Every silhouette proportion, outfit layer, accessory, ear/tail shape, and color block in your 3D model MUST match \`${refThumbFile}\`.`,
+                ]
+              : []),
+            ...(rcObj?.mismatchedFeatures?.length
+              ? [
+                  "Specific mismatches vs the original 4-view reference sheet:",
+                  ...rcObj.mismatchedFeatures.map((m, idx) => `  - Mismatch ${idx + 1}: ${m}`),
+                ]
+              : []),
             "An independent art-director visual review of your latest `preview.png` identified these concrete issues to fix:",
             ...issues.map((item, idx) => `${idx + 1}. ${item}`),
             "",
             "Required actions right now:",
+            ...(refThumbFile ? [`- Call \`read("${refThumbFile}")\` to double-check the exact Front/Side/Back reference details.`] : []),
             "- Edit `source.sculta` to resolve EVERY defect above (deeply overlap connected body parts, ground cleanly to z = 0, use sculpted `revolve`/`bezier + sweep`/`remesh`/`deform`, and keep multi-material named parts).",
             "- Call `sculta_build_and_qa` and verify `WT=ok NM=0 B=0` with zero `severeWarnings` and passing Rig QA.",
             "- Call `read` on the newly generated `preview.png` to confirm the fix visually.",
@@ -1240,14 +1300,18 @@ export async function runSandboxedPiModelingAgent(
               c.tokenUsage.totalTokens += c.visualCritique.tokenUsage.total;
             }
             c.saveSnapshotIfValid(`refine_${round}`);
+            const rcRound = c.visualCritique.scores.referenceConsistency;
             onProgress(
               "visual_critique_done",
-              `精修第 ${round} 轮复评：${c.visualCritique.scores.overall}/100 (${c.visualCritique.pass ? "PASS" : "继续"} · ${c.visualCritique.mode})`,
+              `精修第 ${round} 轮复评：${c.visualCritique.scores.overall}/100${rcRound !== undefined ? ` · 原四视图一致 ${rcRound}/100` : ""} (${c.visualCritique.pass ? "PASS" : "继续"} · ${c.visualCritique.mode})`,
               {
                 round,
                 mode: c.visualCritique.mode,
                 pass: c.visualCritique.pass,
+                overall: c.visualCritique.scores.overall,
+                referenceConsistency: rcRound,
                 scores: c.visualCritique.scores,
+                referenceComparison: c.visualCritique.referenceComparison,
                 issues: c.visualCritique.issues,
               },
             );

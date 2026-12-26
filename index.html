@@ -674,6 +674,85 @@
         </aside>
       </div>
     </div>
+
+    <!-- Full-Size 4-View Reference Lightbox & Side-by-Side Consistency Compare Modal -->
+    <div
+      class="ref-lightbox-backdrop hidden"
+      id="ref-lightbox-modal"
+      data-testid="ref-lightbox-modal"
+      role="dialog"
+      aria-modal="true"
+      aria-labelledby="ref-lightbox-title"
+    >
+      <div class="ref-lightbox-dialog">
+        <div class="ref-lightbox-head">
+          <div class="ref-lightbox-title-wrap">
+            <span class="ref-lightbox-title" id="ref-lightbox-title">原 4 视图参考图</span>
+            <span class="ref-lightbox-sub" id="ref-lightbox-sub"></span>
+          </div>
+          <div class="ref-lightbox-head-actions">
+            <a
+              class="btn btn-compact hidden"
+              id="ref-lightbox-open-raw"
+              href="#"
+              target="_blank"
+              rel="noopener noreferrer"
+            >
+              ↗ 新标签页打开原图
+            </a>
+            <button
+              class="icon-btn"
+              id="btn-close-ref-lightbox"
+              data-testid="btn-close-ref-lightbox"
+              type="button"
+              aria-label="关闭预览"
+            >
+              <svg width="16" height="16" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" aria-hidden="true">
+                <path d="M4 4l8 8M12 4l-8 8" />
+              </svg>
+            </button>
+          </div>
+        </div>
+
+        <div class="ref-lightbox-body" id="ref-lightbox-body">
+          <div class="ref-lightbox-pane" id="ref-lightbox-left-pane">
+            <div class="ref-lightbox-pane-label" id="ref-lightbox-left-label">原 4 视图参考图</div>
+            <img id="ref-lightbox-left-img" src="" alt="原 4 视图参考图" />
+          </div>
+          <div class="ref-lightbox-pane hidden" id="ref-lightbox-right-pane">
+            <div class="ref-lightbox-pane-label" id="ref-lightbox-right-label">3D 模型四视图预览 (F / R / T / ISO)</div>
+            <img id="ref-lightbox-right-img" src="" alt="3D 模型四视图预览" />
+          </div>
+        </div>
+
+        <div class="ref-lightbox-consistency hidden" id="ref-lightbox-consistency" data-testid="ref-lightbox-consistency">
+          <div class="ref-consistency-top">
+            <div class="ref-consistency-scores" id="ref-consistency-scores"></div>
+            <div class="ref-consistency-actions">
+              <button
+                class="btn btn-compact"
+                id="btn-verify-ref-consistency"
+                data-testid="btn-verify-ref-consistency"
+                type="button"
+              >
+                🔍 校验四视图一致性
+              </button>
+              <button
+                class="btn btn-primary btn-compact hidden"
+                id="btn-fix-ref-mismatches"
+                data-testid="btn-fix-ref-mismatches"
+                type="button"
+              >
+                ✨ 按差异精修 3D 模型
+              </button>
+            </div>
+          </div>
+          <div class="ref-consistency-summary" id="ref-consistency-summary"></div>
+          <div class="ref-consistency-lists" id="ref-consistency-lists"></div>
+        </div>
+      </div>
+    </div>
+
     <script type="module" src="/src/main.ts"></script>
   </body>
 </html>

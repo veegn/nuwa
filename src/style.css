@@ -675,6 +675,7 @@ button:disabled {
 }
 
 .ref-card {
+  position: relative;
   display: flex;
   flex-direction: column;
   border: 1px solid var(--border-subtle);
@@ -691,9 +692,32 @@ button:disabled {
 
 .ref-card img {
   width: 100%;
-  height: 60px;
-  object-fit: cover;
+  height: 112px;
+  object-fit: contain;
+  background: #f5f1e8;
   display: block;
+}
+
+.ref-zoom-btn {
+  position: absolute;
+  top: 5px;
+  right: 5px;
+  z-index: 2;
+  padding: 2px 6px;
+  border-radius: 5px;
+  border: 1px solid rgba(255, 255, 255, 0.22);
+  background: rgba(18, 21, 30, 0.78);
+  color: #f3f5fa;
+  font-size: 10px;
+  line-height: 1.4;
+  cursor: pointer;
+  backdrop-filter: blur(4px);
+}
+
+.ref-zoom-btn:hover {
+  background: var(--accent);
+  border-color: var(--accent);
+  color: #fff;
 }
 
 .ref-card-meta {
@@ -1918,9 +1942,30 @@ button:disabled {
 
 .hitl-cand-card img {
   width: 100%;
-  height: 52px;
-  object-fit: cover;
+  height: 76px;
+  object-fit: contain;
+  background: #f5f1e8;
   display: block;
+}
+
+.hitl-consistency-banner {
+  padding: 7px 9px;
+  border-radius: 8px;
+  background: rgba(255, 255, 255, 0.04);
+  border: 1px solid var(--border-subtle);
+  display: flex;
+  flex-direction: column;
+  gap: 5px;
+  font-size: 11px;
+  line-height: 1.45;
+  color: var(--text-main);
+}
+
+.hitl-consistency-banner .hitl-consistency-row {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 6px;
 }
 
 .hitl-cand-none {
@@ -2697,6 +2742,240 @@ button:disabled {
   border-radius: 8px;
   font-size: 11.5px;
   font-weight: 600;
+}
+
+/* Full-Size 4-View Reference Lightbox & Side-by-Side Consistency Compare Modal */
+.ref-lightbox-backdrop {
+  position: fixed;
+  inset: 0;
+  z-index: 900;
+  background: rgba(11, 13, 20, 0.82);
+  backdrop-filter: blur(8px);
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  padding: 20px;
+}
+
+.ref-lightbox-backdrop.hidden {
+  display: none;
+}
+
+.ref-lightbox-dialog {
+  width: min(1160px, 95vw);
+  max-height: 92vh;
+  background: #171a24;
+  border: 1px solid var(--border-strong);
+  border-radius: 14px;
+  box-shadow: 0 24px 64px rgba(0, 0, 0, 0.65);
+  display: flex;
+  flex-direction: column;
+  overflow: hidden;
+}
+
+.ref-lightbox-head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 12px;
+  padding: 12px 16px;
+  border-bottom: 1px solid var(--border-subtle);
+}
+
+.ref-lightbox-title-wrap {
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+  min-width: 0;
+}
+
+.ref-lightbox-title {
+  font-size: 14px;
+  font-weight: 650;
+  color: var(--text-main);
+}
+
+.ref-lightbox-sub {
+  font-size: 11.5px;
+  color: var(--text-muted);
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+
+.ref-lightbox-head-actions {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  flex-shrink: 0;
+}
+
+.ref-lightbox-head-actions .icon-btn {
+  background: rgba(255, 255, 255, 0.06);
+  border: 1px solid var(--border-subtle);
+  border-radius: 7px;
+  color: var(--text-main);
+  cursor: pointer;
+  transition: background 0.15s ease, border-color 0.15s ease;
+}
+
+.ref-lightbox-head-actions .icon-btn:hover {
+  background: rgba(255, 255, 255, 0.14);
+  border-color: rgba(255, 255, 255, 0.25);
+}
+
+.ref-lightbox-body {
+  display: grid;
+  grid-template-columns: 1fr;
+  gap: 14px;
+  padding: 16px;
+  overflow: auto;
+  flex: 1;
+  min-height: 0;
+}
+
+.ref-lightbox-body.compare-mode {
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+}
+
+.ref-lightbox-pane {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+  background: #10131b;
+  border: 1px solid var(--border-subtle);
+  border-radius: 10px;
+  padding: 10px;
+  min-width: 0;
+}
+
+.ref-lightbox-pane-label {
+  font-size: 11.5px;
+  font-weight: 600;
+  color: var(--text-muted);
+}
+
+.ref-lightbox-pane img {
+  width: 100%;
+  max-height: 58vh;
+  object-fit: contain;
+  background: #f5f1e8;
+  border-radius: 7px;
+  display: block;
+}
+
+.ref-lightbox-consistency {
+  border-top: 1px solid var(--border-subtle);
+  padding: 12px 16px 14px;
+  background: #131620;
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+}
+
+.ref-consistency-top {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  flex-wrap: wrap;
+  gap: 8px;
+}
+
+.ref-consistency-scores {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 6px;
+}
+
+.consistency-badge {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  padding: 3px 8px;
+  border-radius: 999px;
+  font-size: 11px;
+  font-weight: 600;
+  border: 1px solid var(--border-subtle);
+  background: rgba(255, 255, 255, 0.05);
+  color: var(--text-main);
+}
+
+.consistency-badge.pass {
+  border-color: rgba(129, 178, 154, 0.55);
+  background: rgba(129, 178, 154, 0.16);
+  color: #a8f0d3;
+}
+
+.consistency-badge.warn {
+  border-color: rgba(242, 204, 143, 0.55);
+  background: rgba(242, 204, 143, 0.14);
+  color: #f8d99a;
+}
+
+.consistency-badge.fail {
+  border-color: rgba(224, 122, 95, 0.6);
+  background: rgba(224, 122, 95, 0.16);
+  color: #ffb29e;
+}
+
+.ref-consistency-actions {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+}
+
+.ref-consistency-summary {
+  font-size: 12px;
+  color: var(--text-main);
+  line-height: 1.45;
+}
+
+.ref-consistency-lists {
+  display: grid;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  gap: 10px;
+  font-size: 11.5px;
+}
+
+.ref-diff-col {
+  background: rgba(255, 255, 255, 0.03);
+  border: 1px solid var(--border-subtle);
+  border-radius: 8px;
+  padding: 8px 10px;
+}
+
+.ref-diff-col h4 {
+  margin: 0 0 5px;
+  font-size: 11px;
+  font-weight: 600;
+  color: var(--text-muted);
+}
+
+.ref-diff-col ul {
+  margin: 0;
+  padding-left: 16px;
+  display: flex;
+  flex-direction: column;
+  gap: 3px;
+  color: var(--text-main);
+}
+
+.hitl-cand-card {
+  position: relative;
+}
+
+#composer-ref-text {
+  cursor: pointer;
+  text-decoration: underline dotted rgba(155, 232, 205, 0.5);
+  text-underline-offset: 2px;
+}
+
+@media (max-width: 780px) {
+  .ref-lightbox-body.compare-mode,
+  .ref-consistency-lists {
+    grid-template-columns: 1fr;
+  }
 }
 
 /* Touch devices: larger 44px icon targets */

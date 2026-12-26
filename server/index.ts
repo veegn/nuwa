@@ -1002,6 +1002,29 @@ export function createSaasServer(config: SaasConfig = loadConfig()) {
           }
         }
 
+        // POST /api/v1/jobs/:jobId/verify-reference -> on-demand VLM 4-view reference consistency verification
+        if (req.method === "POST" && subPath === "verify-reference") {
+          try {
+            const verifyRes = await jobs.verifyJobReferenceConsistency(tenantId, jobId);
+            if (!verifyRes.job) {
+              sendJson(res, verifyRes.statusCode || 400, {
+                error: verifyRes.error || "Unable to verify reference consistency.",
+              });
+              return;
+            }
+            sendJson(res, 200, {
+              ok: true,
+              job: verifyRes.job,
+              critique: verifyRes.critique,
+              referenceThumbUrl: verifyRes.referenceThumbUrl,
+              previewUrl: verifyRes.previewUrl,
+            });
+          } catch (err) {
+            sendJson(res, 500, { error: err instanceof Error ? err.message : String(err) });
+          }
+          return;
+        }
+
         // POST /api/v1/jobs/:jobId/render-video -> trigger 1080p Remotion video + cover render
         if (req.method === "POST" && subPath === "render-video") {
           const updated = jobs.enqueueVideoRender(tenantId, jobId);

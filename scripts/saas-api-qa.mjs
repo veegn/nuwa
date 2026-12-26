@@ -1002,6 +1002,70 @@ async function main() {
     );
     assert.equal(hallucinatedPass.pass, false, "Hard deterministic failure must override hallucinated VLM pass");
 
+    // 15.1 Verify 4-View Reference Consistency Rubric & Hard Consistency Gate
+    const refPass = parseVisualCritiqueJson(
+      '{"silhouette":86,"proportion":84,"partSeparation":88,"grounding":95,"palette":85,"referenceConsistency":88,"frontMatch":"high","sideMatch":"high","backMatch":"medium","matchedFeatures":["Pointed fox ears","Warm orange scarf"],"mismatchedFeatures":[],"pass":true,"summary":"Matches original 4-view turnaround closely.","issues":[]}',
+      cleanDet,
+      75,
+      "gpt-6-luna",
+      510,
+      { hasReference: true },
+    );
+    assert.equal(refPass.pass, true, "High referenceConsistency (88) must pass");
+    assert.equal(refPass.scores.referenceConsistency, 88);
+    assert.equal(refPass.referenceComparison?.frontMatch, "high");
+    assert.equal(refPass.referenceComparison?.backMatch, "medium");
+    assert.equal(refPass.referenceComparison?.matchedFeatures.length, 2);
+
+    const refMismatchFail = parseVisualCritiqueJson(
+      '{"silhouette":88,"proportion":86,"partSeparation":90,"grounding":95,"palette":88,"referenceConsistency":48,"frontMatch":"low","sideMatch":"medium","backMatch":"low","matchedFeatures":["Round eyes"],"mismatchedFeatures":["Missing backpack seen in back view","Wrong torso color"],"pass":true,"summary":"Good standalone shape but disagrees with reference.","issues":[]}',
+      cleanDet,
+      75,
+      "gpt-6-luna",
+      490,
+      { hasReference: true },
+    );
+    assert.equal(
+      refMismatchFail.pass,
+      false,
+      "Low referenceConsistency (48) must force pass=false even when VLM claims pass=true",
+    );
+    assert.ok(
+      refMismatchFail.issues.some((x) => x.includes("[4-View Consistency]") && x.includes("backpack")),
+      "Mismatched features must be merged into actionable issues",
+    );
+
+    // 15.2 Verify On-Demand Reference Consistency Endpoint (`POST /api/v1/jobs/:jobId/verify-reference`)
+    const verifyUnauth = await fetch(`${baseUrl}/api/v1/jobs/${jobId}/verify-reference`, {
+      method: "POST",
+    });
+    assert.equal(verifyUnauth.status, 401, "Missing API key must return 401 for verify-reference");
+
+    const verifyCrossTenant = await fetch(`${baseUrl}/api/v1/jobs/${jobId}/verify-reference`, {
+      method: "POST",
+      headers: { "X-API-Key": "sk_test_tenant_b" },
+    });
+    assert.equal(verifyCrossTenant.status, 404, "Cross-tenant verify-reference must return 404");
+
+    // Stage a mock ref_thumb.png inside the completed job dir so referenceThumbUrl is surfaced too
+    const jobDiskDir = path.join(tmpDataDir, "tenants", "tenant_a", "jobs", jobId);
+    fs.writeFileSync(path.join(jobDiskDir, "ref_thumb.png"), Buffer.from(tinyPngB64, "base64"));
+
+    const verifyOkRes = await fetch(`${baseUrl}/api/v1/jobs/${jobId}/verify-reference`, {
+      method: "POST",
+      headers: { "X-API-Key": "sk_test_tenant_a" },
+    });
+    assert.equal(verifyOkRes.status, 200, "verify-reference must return 200 for owner tenant");
+    const verifyOkJson = await verifyOkRes.json();
+    assert.equal(verifyOkJson.ok, true);
+    assert.ok(verifyOkJson.critique && typeof verifyOkJson.critique.scores?.overall === "number");
+    assert.equal(verifyOkJson.referenceThumbUrl, `/api/v1/jobs/${jobId}/artifacts/ref_thumb.png`);
+    assert.equal(verifyOkJson.previewUrl, `/api/v1/jobs/${jobId}/artifacts/preview.png`);
+    assert.ok(
+      verifyOkJson.job?.telemetry?.visualCritique,
+      "verify-reference must persist visualCritique onto job.telemetry",
+    );
+
     // 16. P0-4 Verify Tool-Calling Conversational Orchestrator tools & live `rebind_part` execution
     const toolNames = ORCHESTRATOR_TOOLS.map((t) => t.name);
     for (const expectedTool of [
@@ -1197,6 +1261,7 @@ async function main() {
             "stl_and_usdz_binary_exporters_ok",
             "persistent_conversations_lineage_cancel_queue_isolation_ok",
             "cloudflare_workers_ai_image_ok",
+            "reference_4view_consistency_rubric_and_verify_endpoint_ok",
           ],
         },
         null,
