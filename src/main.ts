@@ -603,6 +603,23 @@ async function initStudio() {
   // DCC Workbench Elements (Outliner, Inspector, Topbar, Gizmo, Selection)
   const topbarAssetName = document.getElementById("topbar-asset-name") as HTMLElement;
   const topbarAssetVer = document.getElementById("topbar-asset-ver") as HTMLElement;
+  const topbarJobId = document.getElementById("topbar-job-id") as HTMLButtonElement;
+
+  const copyJobIdWithFeedback = (btn: HTMLElement, jobId: string) => {
+    if (!jobId) return;
+    void navigator.clipboard?.writeText(jobId).catch(() => undefined);
+    btn.classList.add("copied");
+    btn.textContent = `✓ 已复制 ${jobId}`;
+    window.setTimeout(() => {
+      btn.classList.remove("copied");
+      btn.textContent = jobId;
+    }, 1200);
+  };
+
+  topbarJobId.addEventListener("click", () => {
+    const id = topbarJobId.dataset.jobId || "";
+    if (id) copyJobIdWithFeedback(topbarJobId, id);
+  });
   const leftPanelTitle = document.getElementById("left-panel-title") as HTMLElement;
   const outlinerFilterInput = document.getElementById("input-outliner-filter") as HTMLInputElement;
   const showAllPartsBtn = document.getElementById("btn-show-all-parts") as HTMLButtonElement;
@@ -1179,6 +1196,9 @@ async function initStudio() {
     liveTurntableActive = false;
     activeHitlJob = null;
     activeLoadedJob = null;
+    topbarJobId.classList.add("hidden");
+    topbarJobId.dataset.jobId = "";
+    topbarJobId.textContent = "";
     composerForceNewMode = false;
     attachedPartName = null;
     jobTurnMap.clear();
@@ -1454,11 +1474,12 @@ async function initStudio() {
       overrideCritique || job.telemetry?.visualCritique || job.checkpoint?.visualQa?.visualCritique || null;
 
     refLightboxTitle.textContent = `⚖️ ${isFourView ? "四视图" : "参考图"}一致性比对 · ${job.name} (v${job.version ?? 1})`;
-    refLightboxSub.textContent =
+    refLightboxSub.textContent = `${job.id} · ${
       job.referenceAsset?.attribution ||
       (isFourView
         ? "左侧：图像模型生成的原 4 视图 · 右侧：Sculta 编译的 3D 四视图 / 背面图"
-        : "左侧：原始参考图 · 右侧：Sculta 编译的 3D 四视图 / 背面图");
+        : "左侧：原始参考图 · 右侧：Sculta 编译的 3D 四视图 / 背面图")
+    }`;
     refLightboxOpenRaw.href = refUrl;
     refLightboxOpenRaw.classList.remove("hidden");
 
@@ -1710,6 +1731,9 @@ async function initStudio() {
     }
     topbarAssetName.textContent = job.name;
     topbarAssetVer.textContent = `v${job.version ?? 1}`;
+    topbarJobId.textContent = job.id;
+    topbarJobId.dataset.jobId = job.id;
+    topbarJobId.classList.remove("hidden");
     syncComposerContextUi();
 
     const activeTurn = jobTurnMap.get(job.id);
@@ -1737,11 +1761,13 @@ async function initStudio() {
   ): AgentTurnView => {
     const existing = jobTurnMap.get(jobId);
     if (existing) {
+      existing.setJobId(jobId);
       existing.ensureRunCard(`正在建模：${title}`, mode === "sculta" ? "log" : "code");
       return existing;
     }
     chatWelcomeEl.classList.add("hidden");
     const turn = createAssistantTurnView(initialReply);
+    turn.setJobId(jobId);
     turn.ensureRunCard(`正在建模：${title}`, mode === "sculta" ? "log" : "code");
     turn.setStep("route");
     jobTurnMap.set(jobId, turn);
@@ -1799,6 +1825,7 @@ async function initStudio() {
             ? `任务失败：${item.error || "Unknown error"}`
             : `当前状态：${item.status}`;
       const turn = createAssistantTurnView(summaryReply);
+      turn.setJobId(item.id);
       turn.ensureRunCard(`${item.name} · v${item.version ?? 1}`, "log");
       if (item.events) {
         for (const ev of item.events.slice(-12)) {
@@ -1859,13 +1886,21 @@ async function initStudio() {
           ? `<span class="job-version-pill">v${job.version ?? 2}</span>`
           : "";
       const modeMeta = job.parentJobId ? "↩ edit" : job.mode;
+      const jointsMeta = job.telemetry ? ` · ${job.telemetry.jointCount} joints` : "";
       li.innerHTML = `
-        <div>
-          <div class="job-item-title">${job.name}${verPill}</div>
-          <div class="job-item-meta">${modeMeta} · ${job.telemetry ? `${job.telemetry.jointCount} joints` : job.id.slice(-8)}</div>
+        <div style="min-width:0;flex:1">
+          <div class="job-item-title">${escapeHtmlInline(job.name)}${verPill}</div>
+          <div class="job-item-meta">${modeMeta}${jointsMeta}</div>
+          <div class="job-item-id-row">
+            <button class="job-id-pill" type="button" data-role="copy-job-id" data-testid="history-job-id" title="点击复制完整 Job ID">${escapeHtmlInline(job.id)}</button>
+          </div>
         </div>
         <span class="badge-status badge-${job.status}">${job.status}</span>
       `;
+      li.querySelector<HTMLButtonElement>('[data-role="copy-job-id"]')?.addEventListener("click", (ev) => {
+        ev.stopPropagation();
+        copyJobIdWithFeedback(ev.currentTarget as HTMLElement, job.id);
+      });
       li.addEventListener("click", () => {
         if (jobTurnMap.has(job.id)) {
           activateRailPanel("create", true);
@@ -1936,6 +1971,7 @@ async function initStudio() {
     const turn =
       existingTurn ||
       getOrCreateJobTurn(jobId, jobTitle || jobId, jobMode ?? "prompt", "");
+    turn.setJobId(jobId);
     jobTurnMap.set(jobId, turn);
     turn.setRunDot("running");
     turn.setStep("route");

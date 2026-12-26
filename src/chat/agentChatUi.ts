@@ -93,6 +93,7 @@ export function createUserBubbleElement(text: string, tags: string[] = []): HTML
 
 export interface AgentTurnView {
   el: HTMLElement;
+  setJobId: (jobId: string) => void;
   setReply: (markdownText: string) => void;
   ensureRunCard: (title: string, initialViewMode?: "code" | "log") => void;
   setRunTitle: (title: string) => void;
@@ -133,8 +134,20 @@ export function createAssistantTurnView(initialReply = ""): AgentTurnView {
 
   const head = document.createElement("div");
   head.className = "chat-assistant-head";
-  head.innerHTML = `<span class="chat-agent-avatar">N</span><span>Nuwa 3D Agent</span>`;
+  head.innerHTML = `<span class="chat-agent-avatar">N</span><span>Nuwa 3D Agent</span><button class="job-id-pill hidden" type="button" data-role="job-id" data-testid="chat-job-id" title="点击复制完整 Job ID"></button>`;
   el.appendChild(head);
+  const jobIdPillEl = head.querySelector('[data-role="job-id"]') as HTMLButtonElement;
+  let boundJobId = "";
+  jobIdPillEl.addEventListener("click", () => {
+    if (!boundJobId) return;
+    void navigator.clipboard?.writeText(boundJobId).catch(() => undefined);
+    jobIdPillEl.classList.add("copied");
+    jobIdPillEl.textContent = `✓ 已复制 ${boundJobId}`;
+    window.setTimeout(() => {
+      jobIdPillEl.classList.remove("copied");
+      jobIdPillEl.textContent = boundJobId;
+    }, 1200);
+  });
 
   const card = document.createElement("div");
   card.className = "chat-assistant-card";
@@ -264,6 +277,15 @@ export function createAssistantTurnView(initialReply = ""): AgentTurnView {
 
   return {
     el,
+    setJobId(jobId: string) {
+      boundJobId = jobId.trim();
+      if (!boundJobId) {
+        jobIdPillEl.classList.add("hidden");
+        return;
+      }
+      jobIdPillEl.textContent = boundJobId;
+      jobIdPillEl.classList.remove("hidden");
+    },
     setReply(markdownText: string) {
       if (!markdownText.trim()) {
         replyEl.classList.add("hidden");

@@ -118,7 +118,7 @@ code {
   display: flex;
   align-items: center;
   gap: 6px;
-  max-width: 200px;
+  max-width: 390px;
 }
 
 .asset-title {
@@ -128,6 +128,7 @@ code {
   white-space: nowrap;
   overflow: hidden;
   text-overflow: ellipsis;
+  min-width: 0;
 }
 
 .asset-ver-badge {
@@ -139,6 +140,33 @@ code {
   border-radius: 999px;
   padding: 1px 6px;
   flex-shrink: 0;
+}
+
+.job-id-pill {
+  font-family: ui-monospace, SFMono-Regular, Menlo, Monaco, Consolas, monospace;
+  font-size: 10px;
+  line-height: 1.3;
+  color: var(--text-muted);
+  background: rgba(255, 255, 255, 0.05);
+  border: 1px solid var(--border-subtle);
+  border-radius: 5px;
+  padding: 1px 6px;
+  cursor: pointer;
+  flex-shrink: 0;
+  white-space: nowrap;
+  transition: color 0.14s ease, border-color 0.14s ease, background 0.14s ease;
+}
+
+.job-id-pill:hover {
+  color: var(--text-main);
+  border-color: var(--border-strong);
+  background: rgba(255, 255, 255, 0.1);
+}
+
+.job-id-pill.copied {
+  color: #a8f0d3;
+  border-color: rgba(129, 178, 154, 0.55);
+  background: rgba(129, 178, 154, 0.16);
 }
 
 .btn-top-pill {
@@ -895,6 +923,18 @@ button:disabled {
   font-size: 10px;
   color: var(--text-muted);
   margin-top: 2px;
+}
+
+.job-item-id-row {
+  margin-top: 4px;
+  display: flex;
+  align-items: center;
+  gap: 4px;
+}
+
+.job-item-id-row .job-id-pill {
+  font-size: 9.5px;
+  padding: 1px 5px;
 }
 
 .job-version-pill {
@@ -2339,6 +2379,11 @@ button:disabled {
   gap: 6px;
   font-size: 10.5px;
   color: var(--text-muted);
+}
+
+.chat-assistant-head .job-id-pill {
+  margin-left: auto;
+  font-size: 9.5px;
 }
 
 .chat-agent-avatar {
