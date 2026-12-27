@@ -1138,8 +1138,9 @@ async function main() {
     assert.equal(verifyCooldownRes.status, 429, "Immediate repeat verify-reference must return 429 cooldown");
     assert.ok(Number(verifyCooldownRes.headers.get("retry-after")) >= 1);
 
-    // 15.3 Verify REAL VLM 3-Image Path (Reference + Quad Preview + Back View) via local mock OpenAI Vision API
+    // 15.3 Verify REAL VLM 3-Image Path (Reference + Quad Preview + Back View) + Auto-Refine Below Threshold
     let capturedVisionImages = 0;
+    let mockVlmConsistencyScore = 84;
     const mockVlmServer = http.createServer((vReq, vRes) => {
       if (vReq.method === "POST" && (vReq.url || "").includes("/chat/completions")) {
         let raw = "";
@@ -1158,21 +1159,24 @@ async function main() {
           } catch {
             // ignore
           }
+          const isLow = mockVlmConsistencyScore < 50;
           const jsonAnswer = JSON.stringify({
-            silhouette: 88,
-            proportion: 86,
-            partSeparation: 90,
+            silhouette: isLow ? 46 : 88,
+            proportion: isLow ? 44 : 86,
+            partSeparation: isLow ? 55 : 90,
             grounding: 95,
-            palette: 87,
-            referenceConsistency: 84,
-            frontMatch: "high",
-            sideMatch: "high",
-            backMatch: "high",
-            matchedFeatures: ["圆润头部比例一致", "背面细节与参考图对齐"],
-            mismatchedFeatures: [],
-            pass: true,
-            summary: "3D 四视图与背面图均与参考图高度一致。",
-            issues: [],
+            palette: isLow ? 52 : 87,
+            referenceConsistency: mockVlmConsistencyScore,
+            frontMatch: isLow ? "low" : "high",
+            sideMatch: isLow ? "low" : "high",
+            backMatch: isLow ? "low" : "high",
+            matchedFeatures: isLow ? ["主色调一致"] : ["圆润头部比例一致", "背面细节与参考图对齐"],
+            mismatchedFeatures: isLow ? ["翅膀被躯干吞没", "头冠过细"] : [],
+            pass: !isLow,
+            summary: isLow
+              ? "3D 模型与原四视图差异较大，需重构翅膀与头冠。"
+              : "3D 四视图与背面图均与参考图高度一致。",
+            issues: isLow ? ["重写翅膀与头冠以匹配参考四视图"] : [],
           });
           vRes.writeHead(200, { "content-type": "text/event-stream; charset=utf-8" });
           const chunk1 = {
@@ -1214,7 +1218,8 @@ async function main() {
 
       const vlmVerifyRes = await fetch(`${baseUrl}/api/v1/jobs/${jobId}/verify-reference`, {
         method: "POST",
-        headers: { "X-API-Key": "sk_test_tenant_a" },
+        headers: { "Content-Type": "application/json", "X-API-Key": "sk_test_tenant_a" },
+        body: JSON.stringify({ referenceConsistencyThreshold: 50 }),
       });
       assert.equal(vlmVerifyRes.status, 200);
       const vlmVerifyJson = await vlmVerifyRes.json();
@@ -1223,10 +1228,61 @@ async function main() {
       assert.equal(vlmVerifyJson.critique?.hasBackView, true);
       assert.equal(vlmVerifyJson.critique?.pass, true);
       assert.equal(vlmVerifyJson.critique?.scores?.referenceConsistency, 84);
+      assert.equal(vlmVerifyJson.autoRefineJob, null, "Score 84 >= 50 must NOT trigger auto-refine");
       assert.equal(
         capturedVisionImages,
         3,
         "VLM critic must receive 3 images: reference + 3D quad preview + 3D orthographic back view",
+      );
+
+      // Invalid threshold must return 400
+      const badThrRes = await fetch(`${baseUrl}/api/v1/jobs/${jobId}/verify-reference`, {
+        method: "POST",
+        headers: { "Content-Type": "application/json", "X-API-Key": "sk_test_tenant_a" },
+        body: JSON.stringify({ referenceConsistencyThreshold: 120 }),
+      });
+      assert.equal(badThrRes.status, 400, "Out-of-range threshold (>95) must return 400");
+
+      // When VLM consistency drops below configured threshold (38 < 50), backend MUST auto-fork a refinement job!
+      mockVlmConsistencyScore = 38;
+      const prevPiEnabled = config.enablePiAgent;
+      config.enablePiAgent = false; // Keep forked edit job deterministic without calling live Pi LLM
+      try {
+        const lowVerifyRes = await fetch(`${baseUrl}/api/v1/jobs/${jobId}/verify-reference`, {
+          method: "POST",
+          headers: { "Content-Type": "application/json", "X-API-Key": "sk_test_tenant_a" },
+          body: JSON.stringify({ referenceConsistencyThreshold: 50, autoRefineIfBelow: true }),
+        });
+        assert.equal(lowVerifyRes.status, 200);
+        const lowVerifyJson = await lowVerifyRes.json();
+        assert.equal(lowVerifyJson.critique?.pass, false);
+        assert.equal(lowVerifyJson.critique?.scores?.referenceConsistency, 38);
+        assert.ok(
+          lowVerifyJson.autoRefineJob?.id?.startsWith("job_"),
+          "Consistency 38 < threshold 50 must automatically fork an edit refinement job",
+        );
+        assert.equal(lowVerifyJson.autoRefineJob.parentJobId, jobId);
+        assert.equal(lowVerifyJson.autoRefineJob.autoTriggeredByConsistency, true);
+        assert.equal(lowVerifyJson.autoRefineJob.autoConsistencyRetryCount, 1);
+        assert.equal(lowVerifyJson.autoRefineJob.referenceConsistencyThreshold, 50);
+        assert.equal(lowVerifyJson.job.autoFollowUpJobId, lowVerifyJson.autoRefineJob.id);
+
+        // Repeat low verify on the same job must NOT fork a duplicate follow-up
+        const dupVerifyRes = await fetch(`${baseUrl}/api/v1/jobs/${jobId}/verify-reference`, {
+          method: "POST",
+          headers: { "Content-Type": "application/json", "X-API-Key": "sk_test_tenant_a" },
+          body: JSON.stringify({ referenceConsistencyThreshold: 50, autoRefineIfBelow: true }),
+        });
+        assert.equal(dupVerifyRes.status, 200);
+        const dupVerifyJson = await dupVerifyRes.json();
+        assert.equal(dupVerifyJson.autoRefineJob, null, "Must not fork a duplicate auto-refine job for the same parent");
+      } finally {
+        config.enablePiAgent = prevPiEnabled;
+      }
+      assert.equal(
+        health.consistencyDefaults?.referenceConsistencyThreshold,
+        50,
+        "Health endpoint must advertise default referenceConsistencyThreshold=50",
       );
     } finally {
       Object.assign(config.llmRoles.critic, prevCriticCfg);

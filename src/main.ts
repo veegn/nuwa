@@ -150,6 +150,10 @@ interface SaasJobDto {
   error?: string;
   referenceAsset?: CcReferenceDto;
   effectiveRemixMode?: "rebuild" | "kitbash";
+  referenceConsistencyThreshold?: number;
+  autoConsistencyRetryCount?: number;
+  autoTriggeredByConsistency?: boolean;
+  autoFollowUpJobId?: string;
   telemetry?: {
     watertight: boolean;
     checkedParts: number;
@@ -1015,7 +1019,47 @@ async function initStudio() {
   const clearRefBtn = document.getElementById("btn-clear-ref") as HTMLButtonElement;
   const autoRefChk = document.getElementById("chk-auto-ref") as HTMLInputElement;
   const remixModeSelect = document.getElementById("select-remix-mode") as HTMLSelectElement;
+  const consistencyThresholdSlider = document.getElementById("input-consistency-threshold") as HTMLInputElement;
+  const consistencyThresholdValEl = document.getElementById("consistency-threshold-val") as HTMLElement;
+  const settingsThresholdInput = document.getElementById("input-settings-consistency-threshold") as HTMLInputElement;
+  const lightboxThresholdInput = document.getElementById("input-lightbox-threshold") as HTMLInputElement;
   const refResultsGrid = document.getElementById("ref-results-grid") as HTMLElement;
+
+  const CONSISTENCY_THRESHOLD_STORAGE_KEY = "nuwa_ref_consistency_threshold";
+  const normalizeConsistencyThreshold = (raw: unknown, fallback = 50): number => {
+    const n = Number(raw);
+    if (!Number.isFinite(n)) return fallback;
+    return Math.max(0, Math.min(95, Math.round(n)));
+  };
+  let consistencyThreshold = normalizeConsistencyThreshold(
+    localStorage.getItem(CONSISTENCY_THRESHOLD_STORAGE_KEY) ?? "50",
+    50,
+  );
+  const syncConsistencyThresholdUi = (val: number, persist = true) => {
+    consistencyThreshold = normalizeConsistencyThreshold(val, 50);
+    if (persist) {
+      localStorage.setItem(CONSISTENCY_THRESHOLD_STORAGE_KEY, String(consistencyThreshold));
+    }
+    const str = String(consistencyThreshold);
+    if (consistencyThresholdSlider) consistencyThresholdSlider.value = str;
+    if (settingsThresholdInput) settingsThresholdInput.value = str;
+    if (lightboxThresholdInput) lightboxThresholdInput.value = str;
+    if (consistencyThresholdValEl) {
+      consistencyThresholdValEl.textContent =
+        consistencyThreshold <= 0 ? "0 · 关闭自动精修" : `${consistencyThreshold} 分 · 自动精修`;
+    }
+  };
+  syncConsistencyThresholdUi(consistencyThreshold, false);
+  consistencyThresholdSlider?.addEventListener("input", () => {
+    syncConsistencyThresholdUi(Number(consistencyThresholdSlider.value), true);
+  });
+  settingsThresholdInput?.addEventListener("change", () => {
+    syncConsistencyThresholdUi(Number(settingsThresholdInput.value), true);
+  });
+  lightboxThresholdInput?.addEventListener("change", () => {
+    syncConsistencyThresholdUi(Number(lightboxThresholdInput.value), true);
+  });
+  const followedAutoRefineIds = new Set<string>();
 
   const composerModePill = document.getElementById("composer-mode-pill") as HTMLButtonElement;
   const composerAssetPill = document.getElementById("composer-asset-pill") as HTMLElement;
@@ -1516,11 +1560,16 @@ async function initStudio() {
       const res = await fetch(`/api/v1/jobs/${targetJob.id}/verify-reference`, {
         method: "POST",
         headers: getApiHeaders(),
+        body: JSON.stringify({
+          referenceConsistencyThreshold: consistencyThreshold,
+          autoRefineIfBelow: true,
+        }),
       });
       const data = (await res.json()) as {
         ok?: boolean;
         job?: SaasJobDto;
         critique?: VisualCritiqueDto;
+        autoRefineJob?: SaasJobDto | null;
         error?: string;
       };
       if (!res.ok || !data.critique) {
@@ -1549,6 +1598,22 @@ async function initStudio() {
           !isUnv && data.critique.pass ? "done" : "active",
         );
         renderArtifactsOnTurn(turn, updatedJob);
+      }
+      if (data.autoRefineJob && !followedAutoRefineIds.has(data.autoRefineJob.id)) {
+        followedAutoRefineIds.add(data.autoRefineJob.id);
+        const rcVal = data.critique.scores.referenceConsistency;
+        refConsistencySummary.textContent = `🔄 一致性 ${rcVal ?? "--"}/100 低于门槛 ${consistencyThreshold}/100，已自动发起精修任务 ${data.autoRefineJob.id} (v${data.autoRefineJob.version ?? 2})！`;
+        closeRefLightbox();
+        activateRailPanel("create", true);
+        setSaasTab("prompt");
+        const autoTurn = createAssistantTurnView(
+          `🔄 检测到一致性 **${rcVal ?? "--"}/100** 低于门槛 **${consistencyThreshold}/100**，已自动发起精修任务 **${data.autoRefineJob.name} (v${data.autoRefineJob.version ?? 2})**：`,
+        );
+        autoTurn.setJobId(data.autoRefineJob.id);
+        chatThreadEl.appendChild(autoTurn.el);
+        scrollChatToBottom();
+        watchJobEvents(data.autoRefineJob.id, data.autoRefineJob.name, "prompt", autoTurn);
+        void refreshJobs();
       }
     } catch (err) {
       refConsistencySummary.textContent = `校验请求出错：${String(err)}`;
@@ -1597,6 +1662,7 @@ async function initStudio() {
           instruction: fixInstruction,
           interactive: hitlModeChk.checked,
           preset: currentPreset,
+          referenceConsistencyThreshold: consistencyThreshold,
         }),
       });
       const editData = (await editRes.json()) as { job?: SaasJobDto; error?: string };
@@ -2099,6 +2165,17 @@ async function initStudio() {
       } else if (ev.stage === "visual_refinement") {
         turn.setStep("code");
         turn.upsertToolPill("qa", "进入多轮视觉精修", "active");
+      } else if (ev.stage === "auto_consistency_refine") {
+        const followVer = Number(ev.data?.followUpVersion || 2);
+        const followScore = ev.data?.referenceConsistency;
+        const followThresh = ev.data?.threshold ?? consistencyThreshold;
+        turn.upsertToolPill(
+          "auto_refine",
+          `🔄 一致性 ${followScore ?? "--"}<${followThresh} · 自动精修 v${followVer}`,
+          "active",
+        );
+      } else if (ev.stage === "auto_consistency_limit") {
+        turn.upsertToolPill("auto_refine", "⚠ 已达自动精修上限", "done");
       } else if (ev.stage === "kitbash_merge") {
         turn.setStep("done");
         turn.upsertToolPill("kitbash", "Kitbash GLB 合并", "done");
@@ -2203,6 +2280,27 @@ async function initStudio() {
           const shouldAnimate = job.effectiveRemixMode === "kitbash" || lastLoadedPreviewVersion === 0;
           void loadJobIntoViewport(job, shouldAnimate);
           void refreshJobs();
+
+          const followUpId =
+            job.autoFollowUpJobId ||
+            (payload.event?.stage === "auto_consistency_refine" &&
+            typeof payload.event.data?.followUpJobId === "string"
+              ? payload.event.data.followUpJobId
+              : undefined);
+          if (followUpId && !followedAutoRefineIds.has(followUpId)) {
+            followedAutoRefineIds.add(followUpId);
+            es.close();
+            const rcVal = job.telemetry?.visualCritique?.scores.referenceConsistency;
+            const thrVal = job.referenceConsistencyThreshold ?? consistencyThreshold;
+            const autoTurn = createAssistantTurnView(
+              `🔄 检测到四视图一致性 **${rcVal ?? "--"}/100** 低于门槛 **${thrVal}/100**，系统已自动发起下一轮精修任务 (\`${followUpId}\`)：`,
+            );
+            autoTurn.setJobId(followUpId);
+            chatThreadEl.appendChild(autoTurn.el);
+            scrollChatToBottom();
+            watchJobEvents(followUpId, `${job.name} (v${(job.version ?? 1) + 1})`, "prompt", autoTurn);
+            return;
+          }
           if (job.videoStatus !== "queued" && job.videoStatus !== "rendering") {
             es.close();
           }
@@ -2262,8 +2360,18 @@ async function initStudio() {
         authRequired: boolean;
         llmConfigured: boolean;
         llm?: { provider: string | null; modelId: string | null };
+        consistencyDefaults?: {
+          referenceConsistencyThreshold: number;
+          maxAutoConsistencyRetries: number;
+        };
         status: string;
       };
+      if (
+        info.consistencyDefaults &&
+        localStorage.getItem(CONSISTENCY_THRESHOLD_STORAGE_KEY) === null
+      ) {
+        syncConsistencyThresholdUi(info.consistencyDefaults.referenceConsistencyThreshold, false);
+      }
       saasApiAvailable = true;
       const llmTag =
         info.llmConfigured && info.llm?.modelId
@@ -2744,6 +2852,7 @@ async function initStudio() {
             instruction: routeData.refinedPrompt || rawText,
             interactive: hitlModeChk.checked,
             preset: currentPreset,
+            referenceConsistencyThreshold: consistencyThreshold,
           }),
         });
         const editData = (await editRes.json()) as { job?: SaasJobDto; error?: string };
@@ -2763,6 +2872,7 @@ async function initStudio() {
         preset: currentPreset,
         interactive: hitlModeChk.checked,
         remixMode: remixModeSelect.value === "kitbash" ? "kitbash" : "rebuild",
+        referenceConsistencyThreshold: consistencyThreshold,
       };
       if (refAttachment) {
         genPayload.referenceAsset = refAttachment;

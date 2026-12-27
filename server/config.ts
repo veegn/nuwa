@@ -67,6 +67,8 @@ export interface SaasConfig {
   jobTimeoutMs: number;
   maxRefinementRounds: number;
   visualCriticThreshold: number;
+  referenceConsistencyThreshold: number;
+  maxAutoConsistencyRetries: number;
   verifyReferenceCooldownMs: number;
   enableHeadlessWebglQa: boolean;
   maxRequestBodyBytes: number;
@@ -253,6 +255,24 @@ export function loadConfig(cwd = process.cwd(), options?: { skipDotEnv?: boolean
     visualCriticThreshold: Math.min(
       95,
       Math.max(40, Number(process.env.VISUAL_CRITIC_THRESHOLD ?? 75) || 75),
+    ),
+    referenceConsistencyThreshold: Math.min(
+      95,
+      Math.max(
+        0,
+        Number.isFinite(Number(process.env.REFERENCE_CONSISTENCY_THRESHOLD))
+          ? Math.round(Number(process.env.REFERENCE_CONSISTENCY_THRESHOLD))
+          : 50,
+      ),
+    ),
+    maxAutoConsistencyRetries: Math.min(
+      5,
+      Math.max(
+        0,
+        Number.isFinite(Number(process.env.MAX_AUTO_CONSISTENCY_RETRIES))
+          ? Math.round(Number(process.env.MAX_AUTO_CONSISTENCY_RETRIES))
+          : 2,
+      ),
     ),
     verifyReferenceCooldownMs: Math.max(
       0,

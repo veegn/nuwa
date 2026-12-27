@@ -58,6 +58,7 @@ export interface VisualCritiqueResult {
   unverifiedReason?: string;
   referenceKind?: ReferenceViewKind;
   hasBackView?: boolean;
+  referenceThreshold?: number;
   model?: string;
   pass: boolean;
   threshold: number;
@@ -224,11 +225,17 @@ export function parseVisualCritiqueJson(
     hasReference?: boolean;
     referenceKind?: ReferenceViewKind;
     hasBackView?: boolean;
+    referenceConsistencyThreshold?: number;
   },
 ): VisualCritiqueResult {
   const hasReference = Boolean(options?.hasReference);
   const referenceKind: ReferenceViewKind = options?.referenceKind || "turnaround-4view";
   const hasBackView = options?.hasBackView ?? true;
+  const refThreshold =
+    typeof options?.referenceConsistencyThreshold === "number" &&
+    Number.isFinite(options.referenceConsistencyThreshold)
+      ? Math.max(0, Math.min(95, Math.round(options.referenceConsistencyThreshold)))
+      : 50;
   const cleaned = rawText
     .trim()
     .replace(/^```(?:json)?\s*/i, "")
@@ -372,12 +379,12 @@ export function parseVisualCritiqueJson(
     overall = Math.max(0, threshold - 10);
   }
 
-  const refThreshold = Math.max(62, threshold - 5);
   const refGateOk = missingRefScore
     ? false
-    : referenceConsistency === undefined ||
-      (referenceConsistency >= refThreshold &&
-        !(mismatchedFeatures.length >= 2 && referenceConsistency < threshold));
+    : referenceConsistency === undefined || refThreshold <= 0
+      ? true
+      : referenceConsistency >= refThreshold &&
+        !(mismatchedFeatures.length >= 2 && referenceConsistency < Math.max(refThreshold + 10, threshold));
 
   const explicitPass = typeof parsed.pass === "boolean" ? parsed.pass : overall >= threshold;
   const pass =
@@ -406,7 +413,7 @@ export function parseVisualCritiqueJson(
     mode: "vlm",
     verificationStatus,
     ...(unverifiedReason ? { unverifiedReason } : {}),
-    ...(hasReference ? { referenceKind, hasBackView } : {}),
+    ...(hasReference ? { referenceKind, hasBackView, referenceThreshold: refThreshold } : {}),
     model: modelId,
     pass,
     threshold,
@@ -477,11 +484,17 @@ export async function runIndependentVisualCritique(options: {
   parentPreviewPngPath?: string;
   referenceThumbPath?: string;
   referenceKind?: ReferenceViewKind;
+  referenceConsistencyThreshold?: number;
   editInstruction?: string;
   timeoutMs?: number;
 }): Promise<VisualCritiqueResult> {
   const startedAt = Date.now();
   const threshold = options.config.visualCriticThreshold ?? 75;
+  const refThreshold =
+    typeof options.referenceConsistencyThreshold === "number" &&
+    Number.isFinite(options.referenceConsistencyThreshold)
+      ? Math.max(0, Math.min(95, Math.round(options.referenceConsistencyThreshold)))
+      : options.config.referenceConsistencyThreshold ?? 50;
   const deterministic = buildDeterministicCritique(options.compileResult, threshold);
   const wantsReferenceCheck = Boolean(options.referenceThumbPath);
   const referenceKind: ReferenceViewKind = options.referenceKind || "turnaround-4view";
@@ -623,7 +636,7 @@ export async function runIndependentVisualCritique(options: {
     refBlock
       ? '{"silhouette":0-100,"proportion":0-100,"partSeparation":0-100,"grounding":0-100,"palette":0-100,"referenceConsistency":0-100,"frontMatch":"high|medium|low|na","sideMatch":"high|medium|low|na","backMatch":"high|medium|low|na","matchedFeatures":["brief Chinese/English matched detail"],"mismatchedFeatures":["brief concrete mismatch vs reference"],"pass":true|false,"summary":"1 concise Chinese sentence summarizing quality & reference consistency","issues":["concrete actionable Sculta geometry/color fix to match reference"]}'
       : '{"silhouette":0-100,"proportion":0-100,"partSeparation":0-100,"grounding":0-100,"palette":0-100,"pass":true|false,"summary":"1 concise sentence","issues":["concrete actionable Sculta geometry/color fix 1", "..."]}',
-    `Set "pass": true ONLY when the model clearly satisfies the request${refBlock ? " AND matches the reference image (referenceConsistency >= " + Math.max(62, threshold - 5) + ")" : ""} with no glaring structural/posture defects and overall quality >= ${threshold}/100. If pass is true, keep issues empty or minor.`,
+    `Set "pass": true ONLY when the model clearly satisfies the request${refBlock ? " AND matches the reference image (referenceConsistency >= " + refThreshold + ")" : ""} with no glaring structural/posture defects and overall quality >= ${threshold}/100. If pass is true, keep issues empty or minor.`,
   ].join("\n");
 
   const userContent: Array<TextContent | ImageContent> = [
@@ -693,7 +706,12 @@ export async function runIndependentVisualCritique(options: {
       threshold,
       runtime.model.id,
       Date.now() - startedAt,
-      { hasReference: Boolean(refBlock), referenceKind, hasBackView },
+      {
+        hasReference: Boolean(refBlock),
+        referenceKind,
+        hasBackView,
+        referenceConsistencyThreshold: refThreshold,
+      },
     );
     const usage = response.usage;
     if (usage) {

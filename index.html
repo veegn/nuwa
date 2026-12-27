@@ -309,6 +309,21 @@
                     <option value="kitbash">GLB 直引二创（仅限 CC 3D 资产）</option>
                   </select>
                 </div>
+                <div class="ref-threshold-row" title="当 VLM 测得四视图一致性低于该分数时，自动发起精修任务（0 表示关闭自动精修）">
+                  <label for="input-consistency-threshold">🎯 一致性门槛</label>
+                  <input
+                    id="input-consistency-threshold"
+                    data-testid="input-consistency-threshold"
+                    type="range"
+                    min="0"
+                    max="95"
+                    step="5"
+                    value="50"
+                  />
+                  <span class="ref-threshold-val" id="consistency-threshold-val" data-testid="consistency-threshold-val">
+                    50 分 · 自动精修
+                  </span>
+                </div>
                 <div class="ref-results-grid hidden" id="ref-results-grid" data-testid="ref-results-grid"></div>
               </div>
 
@@ -422,6 +437,18 @@
             <div class="drawer-field" id="api-key-row">
               <label for="input-api-key">API Key（开启鉴权时必填）</label>
               <input id="input-api-key" type="password" placeholder="sk_... (留空使用开放演示模式)" />
+            </div>
+            <div class="drawer-field">
+              <label for="input-settings-consistency-threshold">🎯 四视图一致性门槛（低于此分自动精修，0=关闭）</label>
+              <input
+                id="input-settings-consistency-threshold"
+                data-testid="input-settings-consistency-threshold"
+                type="number"
+                min="0"
+                max="95"
+                step="5"
+                value="50"
+              />
             </div>
             <div class="settings-card">
               <h3>快捷键速查</h3>
@@ -742,6 +769,19 @@
           <div class="ref-consistency-top">
             <div class="ref-consistency-scores" id="ref-consistency-scores"></div>
             <div class="ref-consistency-actions">
+              <label class="ref-threshold-inline" title="一致性低于该门槛时，复检后自动发起精修任务（0=关闭）">
+                <span>门槛</span>
+                <input
+                  id="input-lightbox-threshold"
+                  data-testid="input-lightbox-threshold"
+                  type="number"
+                  min="0"
+                  max="95"
+                  step="5"
+                  value="50"
+                />
+                <span>分</span>
+              </label>
               <button
                 class="btn btn-compact"
                 id="btn-verify-ref-consistency"

@@ -136,6 +136,10 @@ export interface JobRecord {
   autoSearchReference?: boolean;
   remixMode?: RemixMode;
   effectiveRemixMode?: RemixMode;
+  referenceConsistencyThreshold?: number;
+  autoConsistencyRetryCount?: number;
+  autoTriggeredByConsistency?: boolean;
+  autoFollowUpJobId?: string;
   webhookUrl?: string;
   createdAt: string;
   updatedAt: string;
@@ -176,6 +180,7 @@ export interface CreateJobInput {
   referenceAsset?: CcReferenceAsset;
   autoSearchReference?: boolean;
   remixMode?: RemixMode;
+  referenceConsistencyThreshold?: number;
   preset?: string;
   webhookUrl?: string;
 }
@@ -187,6 +192,9 @@ export interface CreateEditJobInput {
   interactive?: boolean;
   name?: string;
   preset?: string;
+  referenceConsistencyThreshold?: number;
+  autoConsistencyRetryCount?: number;
+  autoTriggeredByConsistency?: boolean;
   webhookUrl?: string;
 }
 
@@ -597,6 +605,12 @@ export class SaasJobManager {
       referenceAsset: input.referenceAsset,
       autoSearchReference: input.autoSearchReference,
       remixMode: input.remixMode,
+      referenceConsistencyThreshold:
+        typeof input.referenceConsistencyThreshold === "number" &&
+        Number.isFinite(input.referenceConsistencyThreshold)
+          ? Math.max(0, Math.min(95, Math.round(input.referenceConsistencyThreshold)))
+          : this.config.referenceConsistencyThreshold ?? 50,
+      autoConsistencyRetryCount: 0,
       webhookUrl: input.webhookUrl,
       createdAt: now,
       updatedAt: now,
@@ -684,6 +698,16 @@ export class SaasJobManager {
       referenceAsset: parent.referenceAsset,
       remixMode: hasKitbashBase ? "kitbash" : parent.remixMode,
       effectiveRemixMode: hasKitbashBase ? "kitbash" : parent.effectiveRemixMode,
+      referenceConsistencyThreshold:
+        typeof input.referenceConsistencyThreshold === "number" &&
+        Number.isFinite(input.referenceConsistencyThreshold)
+          ? Math.max(0, Math.min(95, Math.round(input.referenceConsistencyThreshold)))
+          : parent.referenceConsistencyThreshold ?? this.config.referenceConsistencyThreshold ?? 50,
+      autoConsistencyRetryCount:
+        typeof input.autoConsistencyRetryCount === "number"
+          ? input.autoConsistencyRetryCount
+          : parent.autoConsistencyRetryCount ?? 0,
+      autoTriggeredByConsistency: Boolean(input.autoTriggeredByConsistency),
       webhookUrl: input.webhookUrl,
       createdAt: now,
       updatedAt: now,
@@ -1080,12 +1104,101 @@ export class SaasJobManager {
    * against the compiled 3D model 4-view preview (`preview.png`), persists the report into
    * `job.telemetry.visualCritique`, and returns actionable mismatch details.
    */
+  /**
+   * Automatically fork a targeted v(N+1) refinement job when verified VLM reference consistency
+   * falls below the configured threshold (default 50/100), capped by `maxAutoConsistencyRetries`
+   * to prevent unbounded loops.
+   */
+  private maybeTriggerAutoConsistencyRefine(
+    job: JobRecord,
+    critique: VisualCritiqueResult | undefined,
+    overrideThreshold?: number,
+  ): JobRecord | null {
+    const threshold =
+      typeof overrideThreshold === "number" && Number.isFinite(overrideThreshold)
+        ? Math.max(0, Math.min(95, Math.round(overrideThreshold)))
+        : job.referenceConsistencyThreshold ?? this.config.referenceConsistencyThreshold ?? 50;
+    if (threshold <= 0) return null;
+    if (job.status !== "succeeded") return null;
+    if (job.autoFollowUpJobId) return null;
+    if (!critique || critique.mode !== "vlm" || critique.verificationStatus !== "verified") {
+      return null;
+    }
+    const rc = critique.scores.referenceConsistency;
+    if (typeof rc !== "number" || rc >= threshold) return null;
+
+    const currentRetry = job.autoConsistencyRetryCount ?? 0;
+    const maxRetries = this.config.maxAutoConsistencyRetries ?? 2;
+    if (currentRetry >= maxRetries) {
+      this.emitProgress(
+        job,
+        "auto_consistency_limit",
+        `四视图一致性 ${rc}/100 低于门槛 ${threshold}/100，但已达自动精修上限 (${currentRetry}/${maxRetries})，请人工检查或点击「按差异精修」继续迭代。`,
+        { referenceConsistency: rc, threshold, attempt: currentRetry, maxAttempts: maxRetries },
+      );
+      return null;
+    }
+
+    const jobDir = this.getJobDir(job.tenantId, job.id);
+    if (!fs.existsSync(path.join(jobDir, "source.sculta"))) return null;
+
+    const diffs = Array.from(
+      new Set([
+        ...(critique.referenceComparison?.mismatchedFeatures || []),
+        ...(critique.issues || []),
+      ]),
+    )
+      .filter(Boolean)
+      .slice(0, 6);
+    const nextAttempt = currentRetry + 1;
+    const refLabel = critique.referenceKind === "single-view" ? "参考图" : "原 4 视图参考图";
+    const instruction = [
+      `【自动一致性精修 #${nextAttempt}/${maxRetries}】当前模型与${refLabel}的一致性评分仅 ${rc}/100（低于门槛 ${threshold}/100），请对照 ref_thumb 进行结构级重构与对齐：`,
+      ...(diffs.length > 0
+        ? diffs.map((d, i) => `${i + 1}. ${d}`)
+        : ["1. 重新雕塑核心躯干、翅膀/四肢与标志配件轮廓，确保正/侧/背三视图和配色与参考图高度一致。"]),
+    ].join("\n");
+
+    const fork = this.createEditJob({
+      tenantId: job.tenantId,
+      parentJobId: job.id,
+      instruction,
+      interactive: false,
+      preset: job.preset,
+      referenceConsistencyThreshold: threshold,
+      autoConsistencyRetryCount: nextAttempt,
+      autoTriggeredByConsistency: true,
+    });
+    if (!fork.job) return null;
+
+    job.autoFollowUpJobId = fork.job.id;
+    this.emitProgress(
+      job,
+      "auto_consistency_refine",
+      `一致性 ${rc}/100 低于门槛 ${threshold}/100，已自动发起第 ${nextAttempt}/${maxRetries} 次精修任务 (${fork.job.id} · v${fork.job.version ?? 2})`,
+      {
+        followUpJobId: fork.job.id,
+        followUpVersion: fork.job.version ?? 2,
+        referenceConsistency: rc,
+        threshold,
+        attempt: nextAttempt,
+        maxAttempts: maxRetries,
+      },
+    );
+    return fork.job;
+  }
+
   async verifyJobReferenceConsistency(
     tenantId: string,
     jobId: string,
+    options?: {
+      referenceConsistencyThreshold?: number;
+      autoRefineIfBelow?: boolean;
+    },
   ): Promise<{
     job?: JobRecord;
     critique?: VisualCritiqueResult;
+    autoRefineJob?: JobRecord | null;
     referenceThumbUrl?: string;
     previewUrl?: string;
     previewBackUrl?: string;
@@ -1213,6 +1326,15 @@ export class SaasJobManager {
         },
       };
 
+      const effectiveRefThreshold =
+        typeof options?.referenceConsistencyThreshold === "number" &&
+        Number.isFinite(options.referenceConsistencyThreshold)
+          ? Math.max(0, Math.min(95, Math.round(options.referenceConsistencyThreshold)))
+          : job.referenceConsistencyThreshold ?? this.config.referenceConsistencyThreshold ?? 50;
+      if (typeof options?.referenceConsistencyThreshold === "number") {
+        job.referenceConsistencyThreshold = effectiveRefThreshold;
+      }
+
       const referenceKind = resolveReferenceViewKind(job.referenceAsset);
       const critique = await runIndependentVisualCritique({
         config: this.config,
@@ -1223,6 +1345,7 @@ export class SaasJobManager {
         previewBackPngPath: previewBackPath,
         referenceThumbPath: refThumbPath,
         referenceKind,
+        referenceConsistencyThreshold: effectiveRefThreshold,
         editInstruction: job.editInstruction,
       });
 
@@ -1248,11 +1371,12 @@ export class SaasJobManager {
       this.emitProgress(
         job,
         "visual_critique_done",
-        `${refPrefix}一致性校验：总分 ${critique.scores.overall}/100${rc !== undefined ? ` · 原图一致 ${rc}/100` : ""} (${verdictLabel})`,
+        `${refPrefix}一致性校验：总分 ${critique.scores.overall}/100${rc !== undefined ? ` · 原图一致 ${rc}/100 (门槛 ${effectiveRefThreshold})` : ""} (${verdictLabel})`,
         {
           mode: critique.mode,
           verificationStatus: critique.verificationStatus,
           referenceKind,
+          referenceThreshold: effectiveRefThreshold,
           pass: critique.pass,
           overall: critique.scores.overall,
           referenceConsistency: rc,
@@ -1262,10 +1386,16 @@ export class SaasJobManager {
         },
       );
 
+      const autoRefineJob =
+        options?.autoRefineIfBelow !== false
+          ? this.maybeTriggerAutoConsistencyRefine(job, critique, effectiveRefThreshold)
+          : null;
+
       const refThumbFilename = refThumbPath ? path.basename(refThumbPath) : undefined;
       return {
         job,
         critique,
+        autoRefineJob,
         referenceThumbUrl: refThumbFilename ? `/api/v1/jobs/${job.id}/artifacts/${refThumbFilename}` : undefined,
         previewUrl: `/api/v1/jobs/${job.id}/artifacts/preview.png`,
         previewBackUrl: previewBackPath ? `/api/v1/jobs/${job.id}/artifacts/preview_back.png` : undefined,
@@ -1605,6 +1735,8 @@ export class SaasJobManager {
               ? false
               : job.autoSearchReference,
           remixMode: job.remixMode,
+          referenceConsistencyThreshold:
+            job.referenceConsistencyThreshold ?? this.config.referenceConsistencyThreshold ?? 50,
           existingStages: job.stages,
           config: this.config,
           abortSignal,
@@ -1664,6 +1796,8 @@ export class SaasJobManager {
           job.checkpoint = null;
           job.summary = result.summary;
           job.completedAt = new Date().toISOString();
+          // Trigger auto-refine BEFORE emitting `succeeded` so `job.autoFollowUpJobId` is already present on the terminal SSE frame!
+          this.maybeTriggerAutoConsistencyRefine(job, result.visualCritique);
           this.emitProgress(job, "succeeded", "3D model generated and verified watertight (WT=ok NM=0 B=0)");
         } else {
           job.status = "failed";

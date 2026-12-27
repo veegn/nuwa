@@ -144,6 +144,7 @@ export interface PiAgentRunOptions {
   referenceAsset?: CcReferenceAsset;
   autoSearchReference?: boolean;
   remixMode?: RemixMode;
+  referenceConsistencyThreshold?: number;
   existingStages?: JobStageRecord[];
   config: SaasConfig;
   abortSignal?: AbortSignal;
@@ -786,11 +787,16 @@ export async function runSandboxedPiModelingAgent(
     referenceAsset,
     autoSearchReference,
     remixMode = "rebuild",
+    referenceConsistencyThreshold,
     existingStages,
     config,
     onStagesUpdate,
     onProgress,
   } = options;
+  const effectiveRefThreshold =
+    typeof referenceConsistencyThreshold === "number" && Number.isFinite(referenceConsistencyThreshold)
+      ? Math.max(0, Math.min(95, Math.round(referenceConsistencyThreshold)))
+      : config.referenceConsistencyThreshold ?? 50;
 
   if (!config.enablePiAgent) {
     return {
@@ -1129,6 +1135,7 @@ export async function runSandboxedPiModelingAgent(
               previewBackPngPath: backPngPath,
               referenceThumbPath: refThumb,
               referenceKind: refKind,
+              referenceConsistencyThreshold: effectiveRefThreshold,
               editInstruction: editContext ? prompt : undefined,
             });
             const rc = c.visualCritique.scores.referenceConsistency;
@@ -1235,6 +1242,7 @@ export async function runSandboxedPiModelingAgent(
           parentPreviewPngPath: parentPreviewPath,
           referenceThumbPath: refThumbForLog,
           referenceKind: refKindForCritique,
+          referenceConsistencyThreshold: effectiveRefThreshold,
           editInstruction: editContext ? prompt : undefined,
         });
         c.visualCritique = critique;
@@ -1323,8 +1331,9 @@ export async function runSandboxedPiModelingAgent(
           const hasBackPreview = fs.existsSync(path.join(jobDir, "preview_back.png"));
           const rcObj = c.visualCritique?.referenceComparison;
           const refScore = c.visualCritique?.scores.referenceConsistency;
+          const rebuildFloor = Math.max(50, effectiveRefThreshold);
           const needsStructuralRebuild =
-            (typeof refScore === "number" && refScore < 55) ||
+            (typeof refScore === "number" && refScore < rebuildFloor) ||
             (c.visualCritique?.scores.overall ?? 100) < 55;
           const scoreLine = c.visualCritique
             ? `Rubric Scores — Silhouette: ${c.visualCritique.scores.silhouette}, Proportion: ${c.visualCritique.scores.proportion}, Part Separation: ${c.visualCritique.scores.partSeparation}, Grounding: ${c.visualCritique.scores.grounding}, Palette: ${c.visualCritique.scores.palette}${refScore !== undefined ? `, Reference Consistency: ${refScore}/100 (Front=${rcObj?.frontMatch}, Side=${rcObj?.sideMatch}, Back=${rcObj?.backMatch})` : ""} (Overall: ${c.visualCritique.scores.overall}/${c.visualCritique.threshold}).`
@@ -1390,6 +1399,7 @@ export async function runSandboxedPiModelingAgent(
               parentPreviewPngPath: parentPreviewPath,
               referenceThumbPath: c.preparedRef?.thumbPath || findExistingRefThumb(),
               referenceKind: refKindRound,
+              referenceConsistencyThreshold: effectiveRefThreshold,
               editInstruction: editContext ? prompt : undefined,
             });
             if (c.visualCritique.tokenUsage) {

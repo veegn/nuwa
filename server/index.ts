@@ -163,6 +163,10 @@ export function createSaasServer(config: SaasConfig = loadConfig()) {
         llmConfigured: llm.configured,
         llm,
         llmRoles,
+        consistencyDefaults: {
+          referenceConsistencyThreshold: config.referenceConsistencyThreshold,
+          maxAutoConsistencyRetries: config.maxAutoConsistencyRetries,
+        },
         queue: jobs.getStats(),
       });
       return;
@@ -179,6 +183,10 @@ export function createSaasServer(config: SaasConfig = loadConfig()) {
         llmConfigured: llm.configured,
         llm,
         llmRoles,
+        consistencyDefaults: {
+          referenceConsistencyThreshold: config.referenceConsistencyThreshold,
+          maxAutoConsistencyRetries: config.maxAutoConsistencyRetries,
+        },
         rateLimitRpm: config.rateLimitRpm,
         archetypes: ["biped", "quadruped", "avian", "aquatic", "prop", "mecha"],
         exportFormats: ["glb", "stl", "usdz", "svg"],
@@ -589,6 +597,22 @@ export function createSaasServer(config: SaasConfig = loadConfig()) {
           const autoSearchReference = body.autoSearchReference === true;
           const interactive = body.interactive === true;
           const remixMode: RemixMode = body.remixMode === "kitbash" ? "kitbash" : "rebuild";
+          const rawRefThreshold = body.referenceConsistencyThreshold;
+          const referenceConsistencyThreshold =
+            rawRefThreshold !== undefined && rawRefThreshold !== null && rawRefThreshold !== ""
+              ? Number(rawRefThreshold)
+              : undefined;
+          if (
+            referenceConsistencyThreshold !== undefined &&
+            (!Number.isFinite(referenceConsistencyThreshold) ||
+              referenceConsistencyThreshold < 0 ||
+              referenceConsistencyThreshold > 95)
+          ) {
+            sendJson(res, 400, {
+              error: "Invalid `referenceConsistencyThreshold`. Expected a number between 0 and 95.",
+            });
+            return;
+          }
 
           let referenceAsset: CcReferenceAsset | undefined;
           if (body.referenceAsset && typeof body.referenceAsset === "object") {
@@ -641,6 +665,7 @@ export function createSaasServer(config: SaasConfig = loadConfig()) {
             referenceAsset,
             autoSearchReference,
             remixMode,
+            referenceConsistencyThreshold,
             preset,
             webhookUrl,
           });
@@ -728,6 +753,22 @@ export function createSaasServer(config: SaasConfig = loadConfig()) {
             const preset = typeof body.preset === "string" ? body.preset.trim() : undefined;
             const webhookUrl = typeof body.webhookUrl === "string" ? body.webhookUrl.trim() : undefined;
             const interactive = body.interactive === true;
+            const rawRefThreshold = body.referenceConsistencyThreshold;
+            const referenceConsistencyThreshold =
+              rawRefThreshold !== undefined && rawRefThreshold !== null && rawRefThreshold !== ""
+                ? Number(rawRefThreshold)
+                : undefined;
+            if (
+              referenceConsistencyThreshold !== undefined &&
+              (!Number.isFinite(referenceConsistencyThreshold) ||
+                referenceConsistencyThreshold < 0 ||
+                referenceConsistencyThreshold > 95)
+            ) {
+              sendJson(res, 400, {
+                error: "Invalid `referenceConsistencyThreshold`. Expected a number between 0 and 95.",
+              });
+              return;
+            }
 
             if (!instruction) {
               sendJson(res, 400, { error: "Provide a non-empty `instruction` (or `prompt`) describing the edit." });
@@ -748,6 +789,7 @@ export function createSaasServer(config: SaasConfig = loadConfig()) {
               interactive,
               name,
               preset,
+              referenceConsistencyThreshold,
               webhookUrl,
             });
             if (!result.job) {
@@ -1002,10 +1044,37 @@ export function createSaasServer(config: SaasConfig = loadConfig()) {
           }
         }
 
-        // POST /api/v1/jobs/:jobId/verify-reference -> on-demand VLM reference consistency verification (with lock & cooldown)
+        // POST /api/v1/jobs/:jobId/verify-reference -> on-demand VLM reference consistency verification (with lock, cooldown & optional auto-refine)
         if (req.method === "POST" && subPath === "verify-reference") {
           try {
-            const verifyRes = await jobs.verifyJobReferenceConsistency(tenantId, jobId);
+            let body: Record<string, unknown> = {};
+            try {
+              body = await readJsonBody(req, config.maxRequestBodyBytes);
+            } catch {
+              body = {};
+            }
+            const rawRefThreshold = body.referenceConsistencyThreshold;
+            const referenceConsistencyThreshold =
+              rawRefThreshold !== undefined && rawRefThreshold !== null && rawRefThreshold !== ""
+                ? Number(rawRefThreshold)
+                : undefined;
+            if (
+              referenceConsistencyThreshold !== undefined &&
+              (!Number.isFinite(referenceConsistencyThreshold) ||
+                referenceConsistencyThreshold < 0 ||
+                referenceConsistencyThreshold > 95)
+            ) {
+              sendJson(res, 400, {
+                error: "Invalid `referenceConsistencyThreshold`. Expected a number between 0 and 95.",
+              });
+              return;
+            }
+            const autoRefineIfBelow = body.autoRefineIfBelow !== false;
+
+            const verifyRes = await jobs.verifyJobReferenceConsistency(tenantId, jobId, {
+              referenceConsistencyThreshold,
+              autoRefineIfBelow,
+            });
             if (!verifyRes.job) {
               if (verifyRes.retryAfterSec) {
                 res.setHeader("Retry-After", String(verifyRes.retryAfterSec));
@@ -1020,6 +1089,7 @@ export function createSaasServer(config: SaasConfig = loadConfig()) {
               ok: true,
               job: verifyRes.job,
               critique: verifyRes.critique,
+              autoRefineJob: verifyRes.autoRefineJob ?? null,
               referenceThumbUrl: verifyRes.referenceThumbUrl,
               previewUrl: verifyRes.previewUrl,
               previewBackUrl: verifyRes.previewBackUrl,
