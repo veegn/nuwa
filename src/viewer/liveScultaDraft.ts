@@ -372,18 +372,25 @@ function disposeObjectTree(obj: THREE.Object3D): void {
 
 export class LiveScultaDraftRenderer {
   /**
-   * Root group placed in Three.js Y-up scene.
-   * Rotating X by `-PI/2` maps Sculta Z-up `(x, y, z)` -> Three.js Y-up `(x, z, -y)` identically!
+   * Outer root group placed in Three.js World Y-up space (`rotation = (0, 0, 0)`),
+   * so rotating `this.root.rotation.y` spins cleanly like a horizontal turntable around World +Y!
+   * All Sculta Z-up geometry lives inside `scultaSpace` (`rotation.x = -PI/2`), which maps
+   * Sculta `(x, y, z)` -> Three.js `(x, z, -y)` without causing Euler-order barrel rolls.
    */
   public readonly root: THREE.Group;
+  private readonly scultaSpace: THREE.Group;
   private readonly partsMap = new Map<string, DraftPartRecord>();
   private lastPartCount = 0;
 
   constructor() {
     this.root = new THREE.Group();
     this.root.name = "nuwa_live_sculta_draft";
-    this.root.rotation.x = -Math.PI / 2;
     this.root.visible = false;
+
+    this.scultaSpace = new THREE.Group();
+    this.scultaSpace.name = "nuwa_live_sculta_zup_space";
+    this.scultaSpace.rotation.x = -Math.PI / 2;
+    this.root.add(this.scultaSpace);
   }
 
   get partCount(): number {
@@ -396,11 +403,12 @@ export class LiveScultaDraftRenderer {
 
   clear(): void {
     for (const rec of this.partsMap.values()) {
-      this.root.remove(rec.wrapper);
+      this.scultaSpace.remove(rec.wrapper);
       disposeObjectTree(rec.wrapper);
     }
     this.partsMap.clear();
     this.lastPartCount = 0;
+    this.root.rotation.set(0, 0, 0);
     this.root.visible = false;
   }
 
@@ -457,7 +465,7 @@ export class LiveScultaDraftRenderer {
     // Remove parts that disappeared (e.g. during script rewrite)
     for (const [name, rec] of this.partsMap.entries()) {
       if (!visibleExprs.has(name)) {
-        this.root.remove(rec.wrapper);
+        this.scultaSpace.remove(rec.wrapper);
         disposeObjectTree(rec.wrapper);
         this.partsMap.delete(name);
       }
@@ -474,7 +482,7 @@ export class LiveScultaDraftRenderer {
       if (!evaluated || evaluated.kind !== "object") continue;
 
       if (existing) {
-        this.root.remove(existing.wrapper);
+        this.scultaSpace.remove(existing.wrapper);
         disposeObjectTree(existing.wrapper);
       }
 
@@ -510,7 +518,7 @@ export class LiveScultaDraftRenderer {
       wrapper.name = `draft_${name}`;
       wrapper.add(partObj);
       wrapper.scale.set(0.001, 0.001, 0.001);
-      this.root.add(wrapper);
+      this.scultaSpace.add(wrapper);
 
       this.partsMap.set(name, {
         signature: sig,

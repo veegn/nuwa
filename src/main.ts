@@ -3763,19 +3763,19 @@ async function initStudio() {
     liveDraft.tick(nowSec);
 
     // Gentle turntable orbit while generating or when manual turntable is active
+    const dampTurntableToFront = (obj: THREE.Object3D) => {
+      if (Math.abs(obj.rotation.y) <= 0.001) return;
+      // Wrap to [-PI, PI] so settling back to front always takes the shortest arc
+      const wrapped = ((obj.rotation.y + Math.PI) % (Math.PI * 2) + Math.PI * 2) % (Math.PI * 2) - Math.PI;
+      obj.rotation.y = Math.abs(wrapped) < 0.004 ? 0 : wrapped * 0.88;
+    };
     if ((liveTurntableActive || manualTurntableActive) && currentCamMode !== "theatre") {
       const spin = liveTurntableActive ? 0.006 : 0.008;
       if (autoRig) autoRig.root.rotation.y += spin;
       if (liveDraft.active) liveDraft.root.rotation.y += spin;
     } else {
-      if (autoRig && Math.abs(autoRig.root.rotation.y) > 0.001) {
-        autoRig.root.rotation.y *= 0.88;
-        if (Math.abs(autoRig.root.rotation.y) < 0.002) autoRig.root.rotation.y = 0;
-      }
-      if (liveDraft.active && Math.abs(liveDraft.root.rotation.y) > 0.001) {
-        liveDraft.root.rotation.y *= 0.88;
-        if (Math.abs(liveDraft.root.rotation.y) < 0.002) liveDraft.root.rotation.y = 0;
-      }
+      if (autoRig) dampTurntableToFront(autoRig.root);
+      if (liveDraft.active) dampTurntableToFront(liveDraft.root);
     }
 
     if (currentCamMode === "theatre" && theatreRig) {
