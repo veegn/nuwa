@@ -37,12 +37,12 @@
 
 units("m")
 
-# ---- 1. Grounded Sculpted Rock Perch strictly at z = 0 ----
-_rock_base = revolve([(0.0, 0.0), (0.26, 0.0), (0.24, 0.07), (0.19, 0.15), (0.14, 0.19), (0.0, 0.20)], segs=24) | scale(1.15, 0.92, 1.0)
-_rock_side = sphere(0.11, segs=18, rings=12) | scale(1.3, 0.9, 0.7) | move(0.14, 0.03, 0.06)
-perch_rock = _rock_base | add(_rock_side) | remesh(voxel_size=0.015) | cut(box(0.8, 0.8, 0.2) | move(0, 0, -0.1)) | align_z0(0.0) | smooth(35) | vcolor(low=(0.14, 0.15, 0.21), high=(0.30, 0.32, 0.40), axis="z", ao=0.22) | mat("obsidian_rock", color=(1.0, 1.0, 1.0), roughness=0.72)
+# ---- 1. Grounded Sculpted Rock Perch strictly at z = 0 (Sculta 0.5.1 noise rock relief) ----
+_rock_base = icosphere(0.24, subdiv=3) | scale(1.18, 0.96, 0.56) | deform("noise", amount=0.012, scale=7.0, octaves=3, seed=7) | move(0.0, 0.0, 0.085)
+_rock_side = icosphere(0.11, subdiv=2) | scale(1.25, 0.95, 0.65) | deform("noise", amount=0.008, scale=9.0, octaves=2, seed=11) | move(0.14, 0.03, 0.055)
+perch_rock = _rock_base | smooth_add(_rock_side, r=0.03, voxel_size=0.014) | cut(box(0.9, 0.9, 0.3) | move(0, 0, -0.15)) | align_z0(0.0) | smooth(32) | vcolor(low=(0.12, 0.13, 0.19), high=(0.28, 0.30, 0.38), axis="z", ao=0.28) | mat("obsidian_rock", color=(1.0, 1.0, 1.0), roughness=0.74)
 
-# ---- 2. Streamlined Forward-Tilted Avian Torso & Golden Breast ----
+# ---- 2. Streamlined Forward-Tilted Avian Torso & Sculpted Golden Breast ----
 _body_revolve = revolve([
     (0.0, 0.00),
     (0.10, 0.05),
@@ -52,20 +52,25 @@ _body_revolve = revolve([
     (0.065, 0.54),
     (0.0, 0.57)
 ], segs=36) | scale(0.88, 1.15, 1.0) | rot(26, 0, 0) | move(0.0, 0.06, 0.36)
-torso_body = _body_revolve | smooth(52) | vcolor(low=(0.62, 0.10, 0.10), high=(0.94, 0.38, 0.12), axis="z", ao=0.16) | mat("phoenix_crimson", color=(1.0, 1.0, 1.0), roughness=0.45)
+torso_body = _body_revolve | smooth(52) | vcolor(low=(0.62, 0.10, 0.10), high=(0.94, 0.38, 0.12), axis="z", ao=0.22) | mat("phoenix_crimson", color=(1.0, 1.0, 1.0), roughness=0.45)
 
-breast_plume = sphere(0.122, segs=32, rings=22) | scale(0.88, 0.65, 1.25) | deform("taper", axis="z", factor=-0.16, subdivs=4) | rot(24, 0, 0) | move(0.0, -0.145, 0.615) | smooth(52) | vcolor(low=(0.92, 0.52, 0.14), high=(0.99, 0.84, 0.32), axis="z", ao=0.14) | mat("phoenix_gold", color=(1.0, 1.0, 1.0), metallic=0.25, roughness=0.36)
+breast_plume = ellipsoid(0.114, 0.088, 0.165) | deform("taper", axis="z", factor=-0.16, subdivs=4) | rot(24, 0, 0) | move(0.0, -0.195, 0.615) | smooth(52) | vcolor(low=(0.92, 0.52, 0.14), high=(0.99, 0.84, 0.32), axis="z", ao=0.20) | mat("phoenix_gold", color=(1.0, 1.0, 1.0), metallic=0.25, roughness=0.36)
 
-# ---- 3. Graceful S-Curved Neck, Head, Curved Beak, Glossy Eyes & Flowing Crest ----
+# ---- 3. Graceful S-Curved Neck, Sculpted Head (smooth_cut eye sockets + smooth_add brow), Curved Beak & Flame Crest ----
 _neck_path = nurbs([
     (0.0, -0.055, 0.735),
     (0.0, -0.145, 0.860),
     (0.0, -0.125, 0.995),
     (0.0, -0.175, 1.095)
 ], segs=24)
-neck_curve = tube(_neck_path, r=0.048) | smooth(52) | vcolor(low=(0.82, 0.18, 0.12), high=(0.98, 0.68, 0.18), axis="z", ao=0.14) | mat("phoenix_orange", color=(1.0, 1.0, 1.0), roughness=0.42)
+neck_curve = tube(_neck_path, r=0.048) | smooth(52) | vcolor(low=(0.82, 0.18, 0.12), high=(0.98, 0.68, 0.18), axis="z", ao=0.18) | mat("phoenix_orange", color=(1.0, 1.0, 1.0), roughness=0.42)
 
-head_main = sphere(0.088, segs=32, rings=22) | scale(0.92, 1.12, 0.95) | move(0.0, -0.182, 1.118) | smooth(52) | vcolor(low=(0.94, 0.48, 0.14), high=(0.99, 0.82, 0.28), axis="z", ao=0.12) | mat("phoenix_gold", color=(1.0, 1.0, 1.0), metallic=0.18, roughness=0.38)
+_head_core = ellipsoid(0.082, 0.098, 0.084) | move(0.0, -0.182, 1.118)
+_eye_sock_l = ellipsoid(0.022, 0.020, 0.020) | move(-0.064, -0.238, 1.135)
+_eye_sock_r = ellipsoid(0.022, 0.020, 0.020) | move(0.064, -0.238, 1.135)
+_brow_l = capsule(0.011, 0.036) | rot(15, 78, -18) | move(-0.046, -0.246, 1.158)
+_brow_r = capsule(0.011, 0.036) | rot(15, -78, 18) | move(0.046, -0.246, 1.158)
+head_main = _head_core | smooth_cut(_eye_sock_l, r=0.010, voxel_size=0.008) | smooth_cut(_eye_sock_r, r=0.010, voxel_size=0.008) | smooth_add(_brow_l, r=0.010, voxel_size=0.008) | smooth_add(_brow_r, r=0.010, voxel_size=0.008) | smooth(52) | vcolor(low=(0.94, 0.48, 0.14), high=(0.99, 0.84, 0.30), axis="z", ao=0.24) | mat("phoenix_gold", color=(1.0, 1.0, 1.0), metallic=0.18, roughness=0.38)
 
 # Curved eagle/phoenix beak pointing forward toward -Y
 _beak_path = bezier([
@@ -73,40 +78,40 @@ _beak_path = bezier([
     (0.0, -0.315, 1.112),
     (0.0, -0.355, 1.078)
 ], segs=16)
-beak_upper = sweep([(-0.026, 0.0), (0.0, 0.028), (0.026, 0.0), (0.0, -0.018)], _beak_path, scale_end=0.10) | smooth(45) | mat("beak_amber", color=(0.98, 0.80, 0.26), metallic=0.35, roughness=0.25)
+beak_upper = sweep([(-0.026, 0.0), (0.0, 0.028), (0.026, 0.0), (0.0, -0.018)], _beak_path, scales=[1.0, 0.72, 0.12], cap="round_tip") | smooth(45) | mat("beak_amber", color=(0.98, 0.80, 0.26), metallic=0.35, roughness=0.25)
 
 _eye_proto = sphere(0.018, segs=20, rings=14) | scale(0.85, 0.85, 1.0) | smooth(45) | mat("eye_gloss", color=(0.06, 0.07, 0.10), roughness=0.08)
 eye_left_gloss = inst(_eye_proto, at=[(-0.062, -0.236, 1.135)], name="eye_left_gloss")
 eye_right_gloss = inst(_eye_proto, at=[(0.062, -0.236, 1.135)], name="eye_right_gloss")
 
-# Triple flowing crown crest plumes embedded into skull (sculpted teardrop flame plumes)
+# Triple flowing crown crest plumes embedded into skull (Sculta 0.5.1 variable-scale round-tip sweeps)
 _crest_prof = [(-0.034, 0.0), (-0.024, 0.018), (0.0, 0.024), (0.024, 0.018), (0.034, 0.0), (0.022, -0.014), (0.0, -0.018), (-0.022, -0.014)]
-crest_center = sweep(_crest_prof, bezier([(0.0, -0.165, 1.175), (0.0, -0.105, 1.295), (0.0, -0.010, 1.365)], segs=18), scale_end=0.16) | smooth(48) | mat("phoenix_crimson", color=(0.86, 0.16, 0.10), roughness=0.38)
-crest_left = sweep(_crest_prof, bezier([(-0.028, -0.165, 1.170), (-0.062, -0.115, 1.268), (-0.088, -0.035, 1.312)], segs=16), scale_end=0.16) | smooth(48) | mat("phoenix_gold", color=(0.98, 0.74, 0.18), metallic=0.25, roughness=0.35)
-crest_right = sweep(_crest_prof, bezier([(0.028, -0.165, 1.170), (0.062, -0.115, 1.268), (0.088, -0.035, 1.312)], segs=16), scale_end=0.16) | smooth(48) | mat("phoenix_gold", color=(0.98, 0.74, 0.18), metallic=0.25, roughness=0.35)
+crest_center = sweep(_crest_prof, nurbs([(0.0, -0.165, 1.175), (0.0, -0.105, 1.295), (0.0, -0.010, 1.365)], segs=20), scales=[0.85, 1.15, 0.65, 0.14], cap="round_tip") | smooth(48) | mat("phoenix_crimson", color=(0.86, 0.16, 0.10), roughness=0.38)
+crest_left = sweep(_crest_prof, nurbs([(-0.028, -0.165, 1.170), (-0.062, -0.115, 1.268), (-0.088, -0.035, 1.312)], segs=18), scales=[0.82, 1.08, 0.60, 0.14], cap="round_tip") | smooth(48) | mat("phoenix_gold", color=(0.98, 0.74, 0.18), metallic=0.25, roughness=0.35)
+crest_right = sweep(_crest_prof, nurbs([(0.028, -0.165, 1.170), (0.062, -0.115, 1.268), (0.088, -0.035, 1.312)], segs=18), scales=[0.82, 1.08, 0.60, 0.14], cap="round_tip") | smooth(48) | mat("phoenix_gold", color=(0.98, 0.74, 0.18), metallic=0.25, roughness=0.35)
 
-# ---- 4. Separable 3-Layer Fanned Left & Right Wings (overlapping cambered airfoil feathers, zero spider-gaps) ----
+# ---- 4. Separable 3-Layer Fanned Left & Right Wings (overlapping cambered airfoil feathers, variable-scale twist sweeps) ----
 _wing_prof_lg = [(-0.125, 0.0), (-0.088, 0.044), (0.0, 0.056), (0.088, 0.040), (0.125, 0.0), (0.084, -0.028), (0.0, -0.038), (-0.084, -0.028)]
 _wing_prof_md = [(-0.105, 0.0), (-0.074, 0.038), (0.0, 0.048), (0.074, 0.034), (0.105, 0.0), (0.070, -0.024), (0.0, -0.032), (-0.070, -0.024)]
 _wing_prof_sm = [(-0.086, 0.0), (-0.060, 0.032), (0.0, 0.040), (0.060, 0.028), (0.086, 0.0), (0.056, -0.020), (0.0, -0.026), (-0.056, -0.020)]
 
-def make_wing_primary(s=1) = sweep(_wing_prof_lg, bezier([(s*0.090, 0.005, 0.665), (s*0.330, 0.030, 0.870), (s*0.610, 0.065, 1.045), (s*0.840, 0.045, 1.155)], segs=24), scale_end=0.18) | smooth(48)
-def make_wing_secondary(s=1) = sweep(_wing_prof_md, bezier([(s*0.095, 0.022, 0.625), (s*0.320, 0.055, 0.790), (s*0.560, 0.088, 0.920), (s*0.745, 0.080, 0.990)], segs=22), scale_end=0.20) | smooth(48)
-def make_wing_covert(s=1) = sweep(_wing_prof_sm, bezier([(s*0.098, 0.038, 0.585), (s*0.295, 0.072, 0.715), (s*0.495, 0.102, 0.800), (s*0.630, 0.098, 0.840)], segs=20), scale_end=0.22) | smooth(48)
+def make_wing_primary(s=1) = sweep(_wing_prof_lg, nurbs([(s*0.090, 0.005, 0.665), (s*0.330, 0.030, 0.870), (s*0.610, 0.065, 1.045), (s*0.840, 0.045, 1.155)], segs=24), scales=[0.78, 1.12, 0.84, 0.16], twist=s*12, cap="round_tip") | smooth(48)
+def make_wing_secondary(s=1) = sweep(_wing_prof_md, nurbs([(s*0.095, 0.022, 0.625), (s*0.320, 0.055, 0.790), (s*0.560, 0.088, 0.920), (s*0.745, 0.080, 0.990)], segs=22), scales=[0.80, 1.08, 0.78, 0.18], twist=s*10, cap="round_tip") | smooth(48)
+def make_wing_covert(s=1) = sweep(_wing_prof_sm, nurbs([(s*0.098, 0.038, 0.585), (s*0.295, 0.072, 0.715), (s*0.495, 0.102, 0.800), (s*0.630, 0.098, 0.840)], segs=20), scales=[0.82, 1.05, 0.74, 0.20], twist=s*8, cap="round_tip") | smooth(48)
 
-left_wing_primary = make_wing_primary(-1) | vcolor(low=(0.76, 0.12, 0.12), high=(0.99, 0.66, 0.16), axis="z", ao=0.12) | mat("phoenix_crimson", color=(1.0, 1.0, 1.0), roughness=0.42)
-left_wing_secondary = make_wing_secondary(-1) | vcolor(low=(0.88, 0.28, 0.10), high=(0.99, 0.78, 0.24), axis="z", ao=0.12) | mat("phoenix_orange", color=(1.0, 1.0, 1.0), roughness=0.40)
-left_wing_covert = make_wing_covert(-1) | vcolor(low=(0.94, 0.56, 0.14), high=(1.0, 0.88, 0.36), axis="z", ao=0.12) | mat("phoenix_gold", color=(1.0, 1.0, 1.0), metallic=0.30, roughness=0.32)
+left_wing_primary = make_wing_primary(-1) | vcolor(low=(0.76, 0.12, 0.12), high=(0.99, 0.66, 0.16), axis="z", ao=0.20) | mat("phoenix_crimson", color=(1.0, 1.0, 1.0), roughness=0.42)
+left_wing_secondary = make_wing_secondary(-1) | vcolor(low=(0.88, 0.28, 0.10), high=(0.99, 0.78, 0.24), axis="z", ao=0.18) | mat("phoenix_orange", color=(1.0, 1.0, 1.0), roughness=0.40)
+left_wing_covert = make_wing_covert(-1) | vcolor(low=(0.94, 0.56, 0.14), high=(1.0, 0.88, 0.36), axis="z", ao=0.18) | mat("phoenix_gold", color=(1.0, 1.0, 1.0), metallic=0.30, roughness=0.32)
 
-right_wing_primary = make_wing_primary(1) | vcolor(low=(0.76, 0.12, 0.12), high=(0.99, 0.66, 0.16), axis="z", ao=0.12) | mat("phoenix_crimson", color=(1.0, 1.0, 1.0), roughness=0.42)
-right_wing_secondary = make_wing_secondary(1) | vcolor(low=(0.88, 0.28, 0.10), high=(0.99, 0.78, 0.24), axis="z", ao=0.12) | mat("phoenix_orange", color=(1.0, 1.0, 1.0), roughness=0.40)
-right_wing_covert = make_wing_covert(1) | vcolor(low=(0.94, 0.56, 0.14), high=(1.0, 0.88, 0.36), axis="z", ao=0.12) | mat("phoenix_gold", color=(1.0, 1.0, 1.0), metallic=0.30, roughness=0.32)
+right_wing_primary = make_wing_primary(1) | vcolor(low=(0.76, 0.12, 0.12), high=(0.99, 0.66, 0.16), axis="z", ao=0.20) | mat("phoenix_crimson", color=(1.0, 1.0, 1.0), roughness=0.42)
+right_wing_secondary = make_wing_secondary(1) | vcolor(low=(0.88, 0.28, 0.10), high=(0.99, 0.78, 0.24), axis="z", ao=0.18) | mat("phoenix_orange", color=(1.0, 1.0, 1.0), roughness=0.40)
+right_wing_covert = make_wing_covert(1) | vcolor(low=(0.94, 0.56, 0.14), high=(1.0, 0.88, 0.36), axis="z", ao=0.18) | mat("phoenix_gold", color=(1.0, 1.0, 1.0), metallic=0.30, roughness=0.32)
 
-# ---- 5. Flowing 3-Plume Tail Embedded Deeply into Lower Torso (smooth 8-point feather profile) ----
+# ---- 5. Flowing 3-Plume Tail Embedded Deeply into Lower Torso (variable-scale round-tip feather sweeps) ----
 _tail_prof = [(-0.056, 0.0), (-0.038, 0.014), (0.0, 0.019), (0.038, 0.014), (0.056, 0.0), (0.036, -0.010), (0.0, -0.014), (-0.036, -0.010)]
-tail_center = sweep(_tail_prof, bezier([(0.0, 0.115, 0.445), (0.0, 0.340, 0.360), (0.0, 0.560, 0.185), (0.0, 0.760, 0.140)], segs=26), scale_end=0.14) | smooth(45) | mat("phoenix_gold", color=(0.98, 0.74, 0.18), metallic=0.30, roughness=0.32)
-tail_left = sweep(_tail_prof, bezier([(-0.035, 0.110, 0.435), (-0.145, 0.310, 0.340), (-0.260, 0.480, 0.190), (-0.340, 0.620, 0.130)], segs=24), scale_end=0.15) | smooth(45) | mat("phoenix_orange", color=(0.94, 0.40, 0.12), roughness=0.40)
-tail_right = sweep(_tail_prof, bezier([(0.035, 0.110, 0.435), (0.145, 0.310, 0.340), (0.260, 0.480, 0.190), (0.340, 0.620, 0.130)], segs=24), scale_end=0.15) | smooth(45) | mat("phoenix_orange", color=(0.94, 0.40, 0.12), roughness=0.40)
+tail_center = sweep(_tail_prof, nurbs([(0.0, 0.115, 0.445), (0.0, 0.340, 0.360), (0.0, 0.560, 0.185), (0.0, 0.760, 0.140)], segs=26), scales=[0.75, 1.15, 0.85, 0.14], cap="round_tip") | smooth(45) | mat("phoenix_gold", color=(0.98, 0.74, 0.18), metallic=0.30, roughness=0.32)
+tail_left = sweep(_tail_prof, nurbs([(-0.035, 0.110, 0.435), (-0.145, 0.310, 0.340), (-0.260, 0.480, 0.190), (-0.340, 0.620, 0.130)], segs=24), scales=[0.75, 1.10, 0.80, 0.15], twist=-14, cap="round_tip") | smooth(45) | mat("phoenix_orange", color=(0.94, 0.40, 0.12), roughness=0.40)
+tail_right = sweep(_tail_prof, nurbs([(0.035, 0.110, 0.435), (0.145, 0.310, 0.340), (0.260, 0.480, 0.190), (0.340, 0.620, 0.130)], segs=24), scales=[0.75, 1.10, 0.80, 0.15], twist=14, cap="round_tip") | smooth(45) | mat("phoenix_orange", color=(0.94, 0.40, 0.12), roughness=0.40)
 
 # ---- 6. Separable Left & Right Avian Legs + 3-Toe Talons Gripping Perch Rock ----
 def make_avian_leg(s=1) = (

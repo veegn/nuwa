@@ -390,16 +390,38 @@ export function analyzeGeometryQuality(
     }
   }
 
-  // Detect excessive repetitive `inst(..., at=[...])` micro-texture tile grids (e.g. 35 floating chest scales)
-  const instAtRe = /\binst\s*\([^;]*?\bat\s*=\s*\[([^\]]+)\]/g;
+  // Detect excessive repetitive `inst(..., at=[...])` micro-texture tile grids (e.g. 12-35 floating chest scales)
+  const instAtRe = /([^\n;]*\binst\s*\([^;]*?\bat\s*=\s*\[([^\]]+)\])/g;
   let im: RegExpExecArray | null;
+  let flaggedMicroGrid = false;
   while ((im = instAtRe.exec(scultaSource)) !== null) {
-    const tupleCount = (im[1].match(/\([^)]+\)/g) || []).length;
-    if (tupleCount >= 16) {
-      const msg = `Detected repetitive micro-texture grid via inst() with ${tupleCount} instances. NEVER fake fur/feather surface texture with large inst() grids (causes floating washboard artifacts and bloated files) — use smooth sculpted shells + vcolor gradients instead.`;
+    const stmt = im[1];
+    const tupleCount = (im[2].match(/\([^)]+\)/g) || []).length;
+    const isOrganicTextureGrid = /(scale|feather|plume|fur|tile|spike|chest|breast|tuft)/i.test(stmt);
+    if (tupleCount >= 16 || (isOrganicTextureGrid && tupleCount >= 10)) {
+      const msg = `Detected repetitive micro-texture grid via inst() with ${tupleCount} instances. NEVER fake fur/feather surface texture with repetitive inst() scale grids (causes floating washboard artifacts) — use smooth sculpted shells, smooth_add/map_surface reliefs, and vcolor(ao=0.28) gradients instead.`;
       warnings.push(msg);
       severeWarnings.push(msg);
+      flaggedMicroGrid = true;
       break;
+    }
+  }
+  if (!flaggedMicroGrid) {
+    const organicPartPrefixCounts = new Map<string, number>();
+    for (const pName of partBounds.keys()) {
+      const m = pName.match(/^([a-zA-Z_]*?(?:scale|feather|plume|fur|tile|tuft)[a-zA-Z_]*?)[_-]?\d+$/i);
+      if (m) {
+        const key = m[1].toLowerCase();
+        organicPartPrefixCounts.set(key, (organicPartPrefixCounts.get(key) ?? 0) + 1);
+      }
+    }
+    for (const [prefix, count] of organicPartPrefixCounts.entries()) {
+      if (count >= 10) {
+        const msg = `Detected ${count} repetitive micro-scale parts ("${prefix}_*") faking surface texture. Delete tiny floating scale grids and represent plumage with smooth sculpted shells, map_surface reliefs, and vcolor(ao=0.28) gradients instead.`;
+        warnings.push(msg);
+        severeWarnings.push(msg);
+        break;
+      }
     }
   }
 

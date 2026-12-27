@@ -684,11 +684,17 @@ export async function runIndependentVisualCritique(options: {
           `BEFORE/AFTER EDIT REGRESSION AUDIT (CRITICAL): Image ${parentIdx} is the PREVIOUS version (BEFORE) and Image ${previewIdx} is the NEW version (AFTER). Verify TWO things simultaneously: (a) the requested edit/refinement visibly improved or fulfilled the target changes, AND (b) untouched parts or previously working features from Image ${parentIdx} (silhouette, head/face, pedestal, grounding, intact limbs/colors) did NOT regress or break! Flag any before->after regression explicitly in \`issues\`${refBlock ? " and `mismatchedFeatures`" : ""}.`,
         ]
       : []),
-    ...(preservedFeatures.length > 0
+    ...(options.editInstruction
       ? [
-          `PREVIOUSLY MATCHED FEATURES TO PROTECT: The previous version already matched these features — check Image ${previewIdx}${hasBackView ? ` & Image ${backIdx}` : ""} and penalize/report any regression if any of them was lost or degraded: ${preservedFeatures.join("; ")}.`,
+          `USER EDIT OVERRIDES REFERENCE (CRITICAL): The user explicitly requested an incremental edit: "${options.editInstruction}". Wherever this edit intentionally changes, adds, or removes something compared to the original reference image (e.g. removing a pedestal, changing colors, adding a hat/accessory), OBEY THE USER EDIT AS HIGHEST AUTHORITY — do NOT penalize \`referenceConsistency\`, do NOT flag the intentional change as a mismatch, and IGNORE any \`preservedFeatures\` item that conflicts with the user edit! Only penalize if the edit was NOT executed or if unrelated parts regressed.`,
         ]
       : []),
+    ...(preservedFeatures.length > 0
+      ? [
+          `PREVIOUSLY MATCHED FEATURES TO PROTECT (except any item superseded by the User Edit Instruction): The previous version already matched these features — check Image ${previewIdx}${hasBackView ? ` & Image ${backIdx}` : ""} and penalize/report any unintended regression: ${preservedFeatures.join("; ")}.`,
+        ]
+      : []),
+    "CONCISENESS BUDGET: Keep `matchedFeatures`, `mismatchedFeatures`, and `issues` concise (at most 5 items per array, <= 40 characters per item) so the JSON response is compact and never truncated.",
     "Return ONLY valid JSON (no markdown fence, no extra prose) matching this exact schema:",
     refBlock
       ? '{"silhouette":0-100,"proportion":0-100,"partSeparation":0-100,"grounding":0-100,"palette":0-100,"referenceConsistency":0-100,"frontMatch":"high|medium|low|na","sideMatch":"high|medium|low|na","backMatch":"high|medium|low|na","matchedFeatures":["brief Chinese/English matched detail"],"mismatchedFeatures":["brief concrete mismatch vs reference"],"pass":true|false,"summary":"1 concise Chinese sentence summarizing quality & reference consistency","issues":["concrete actionable Sculta geometry/color fix to match reference"]}'
@@ -740,7 +746,7 @@ export async function runIndependentVisualCritique(options: {
       },
       {
         apiKey,
-        maxTokens: 800,
+        maxTokens: 1800,
         reasoning: "low",
         signal: controller.signal,
       },

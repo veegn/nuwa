@@ -411,10 +411,15 @@ function buildAuthoringPrompt(
       parentMatched.length > 0
         ? [
             "",
-            `=== ALREADY-MATCHED FEATURES FROM v${editContext.parentVersion} (MUST PRESERVE — DO NOT REGRESS!) ===`,
+            `=== ALREADY-MATCHED FEATURES FROM v${editContext.parentVersion} (PRESERVE UNLESS SUPERSEDED BY USER EDIT!) ===`,
+            "(CRITICAL OVERRIDE: If any item below conflicts with the User Edit Instruction—e.g. the user asks to remove a pedestal, change color, or change pose—ALWAYS follow the User Edit Instruction and ignore the conflicting item!)",
             ...parentMatched.map((f, i) => `${i + 1}. ${f}`),
           ]
         : [];
+    const removesBaseOrPedestal =
+      /(去除|删除|去掉|移除|不要|取消|无底座|remove|delete|drop).{0,8}(石座|底座|台座|基座|石头|pedestal|base|stand|rock)/i.test(
+        prompt,
+      );
     return [
       "You are the Nuwa SaaS 3D Modeling Agent performing a **TARGETED SECONDARY EDIT** on an already-compiled, watertight 3D model.",
       `Editing lineage: \`${editContext.parentName}\` (v${editContext.parentVersion}) -> **v${editContext.nextVersion}**${parentScoreBits.length > 0 ? ` (v${editContext.parentVersion} scores: ${parentScoreBits.join(", ")})` : ""}.`,
@@ -447,8 +452,13 @@ function buildAuthoringPrompt(
             `0. ${editContext.parentPreviewFilename ? `Optional: call \`read("${editContext.parentPreviewFilename}")\` to inspect v${editContext.parentVersion} BEFORE state. ` : ""}DO NOT call \`read("source.sculta")\` — the complete file is already provided above.`,
           ]),
       isConsistencyRebuildRequest
-        ? "1. **STRUCTURAL REBUILD AUTHORIZED (PROTECT MATCHED FEATURES)**: The user explicitly flagged poor reference consistency. Do NOT timidly nudge a few numbers on crude sphere/stick primitives! Reshape defective core silhouettes (use `revolve` for streamlined bodies, smooth 8-point sculpted profiles for wings/crests/tails, ensure wings/accessories sit OUTSIDE the torso X/Y bounding box and are clearly visible from Front, Side, and Back, NEVER paste >= 16 tiny `inst()` scales/feathers to fake surface texture, and seat feet/claws firmly onto the perch/floor) while preserving any already-matched features and grounded coordinates above."
-        : "1. **PRESERVE UNTOUCHED QUALITY**: Modify the specific parts, colors, sizes, poses, or accessories requested by the user while preserving ALL already-matched features, untouched body proportions, grounding (`z = 0`), and material quality.",
+        ? "1. **STRUCTURAL REBUILD AUTHORIZED (PROTECT MATCHED FEATURES)**: The user explicitly flagged poor reference consistency. Do NOT timidly nudge a few numbers on crude sphere/stick primitives! Reshape defective core silhouettes (use `revolve` + `smooth_add`/`smooth_cut` for sculpted bodies, smooth 8-point sculpted profiles with `sweep(..., scales=[...], cap=\"round_tip\")` for wings/crests/tails, ensure wings/accessories sit OUTSIDE the torso X/Y bounding box and are clearly visible from Front, Side, and Back, NEVER paste repetitive tiny `inst()` scales/feathers to fake surface texture, and seat feet/claws firmly onto the perch/floor) while preserving any already-matched features and grounded coordinates above."
+        : "1. **HONOR USER EDIT & PRESERVE UNTOUCHED QUALITY**: Execute the User Edit Instruction completely (it ALWAYS overrides any conflicting reference/parent detail), while preserving ALL non-conflicting matched features, untouched body proportions, grounding (`z = 0`), and material quality.",
+      ...(removesBaseOrPedestal
+        ? [
+            "1b. **PEDESTAL REMOVAL GROUNDING RULE (CRITICAL)**: Delete the pedestal/base part completely AND shift ALL remaining body/head/wing/tail/leg parts and `# @joint` Z coordinates down by the exact pedestal height (e.g. `dz = -pedestal_top_z`) so the feet/claws rest cleanly on `z = 0` (`minZ == 0.000`, zero floating gap, zero underground clipping)! NEVER leave the pedestal in the script just to keep `minZ = 0`.",
+          ]
+        : []),
       "2. **PRESERVE & EXTEND RIGGING**: Keep existing `# @archetype`, `# @joint`, and `# @bind` lines intact. Whenever you add a new named part, add a matching `# @bind <part_name> <nearest_joint>` comment.",
       "3. **VALID SCULTA 0.5.1 SYNTAX**: Use `#` comments (never `//`), leverage `smooth_add`/`smooth_cut`, `map_surface`, `fillet2d`+`extrude2d(..., plane=\"xz\"|\"yz\")`, `ellipsoid`, `capsule`, `hull`, and `sweep(..., scales=[...], cap=\"round_tip\")` where helpful, and keep movable left/right limbs/ears/wings as separate named parts.",
       "4. Call `sculta_build_and_qa` to compile and verify `WT=ok NM=0 B=0` and zero `severeWarnings`.",

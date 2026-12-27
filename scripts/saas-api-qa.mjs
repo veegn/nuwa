@@ -1339,6 +1339,10 @@ async function main() {
           capturedPromptText.includes("BEFORE/AFTER EDIT REGRESSION AUDIT"),
           "Edit job VLM system prompt must activate BEFORE/AFTER regression audit",
         );
+        assert.ok(
+          capturedPromptText.includes("USER EDIT OVERRIDES REFERENCE"),
+          "Edit job VLM system prompt must assert that user edit overrides conflicting reference details",
+        );
         const vcmp = v2VerifyJson.job?.telemetry?.versionComparison;
         assert.equal(vcmp?.regressed, true, "v2 score 26 < v1 score 38 must flag versionComparison.regressed=true");
         assert.equal(vcmp?.bestLineageJobId, jobId, "bestLineageJobId must point back to higher-scoring v1");
@@ -1595,6 +1599,63 @@ head_main = sphere(0.08)`,
     assert.equal(regressedCmp?.regressed, true, "Regressed v2 (58->41) must trigger regression warning");
     assert.equal(regressedCmp?.bestLineageJobId, "job_v1");
     assert.equal(regressedCmp?.referenceConsistencyDelta, -17);
+
+    // Unverified deterministic fallback (overall=87) MUST NOT outrank verified VLM score (overall=66, rc=58)!
+    const mockV2Unverified = {
+      ...mockV1,
+      id: "job_v2_unverified",
+      version: 2,
+      parentJobId: "job_v1",
+      referenceAsset: { id: "imgllm:demo", provider: "image-llm", title: "4-view" },
+      telemetry: {
+        ...mockV1.telemetry,
+        visualCritique: {
+          mode: "deterministic_fallback",
+          verificationStatus: "unverified",
+          pass: false,
+          threshold: 75,
+          scores: { silhouette: 82, proportion: 82, partSeparation: 92, grounding: 95, palette: 92, overall: 87 },
+          summary: "unverified fallback",
+          issues: ["VLM 评审输出无法解析"],
+          elapsedMs: 1000,
+        },
+      },
+    };
+    const unvCmp = evaluateVersionComparison(mockV2Unverified, mockV1, [mockV1, mockV2Unverified]);
+    assert.equal(
+      unvCmp?.bestLineageJobId,
+      "job_v1",
+      "Unverified deterministic fallback (87) must NEVER outrank verified VLM job (66/58)",
+    );
+    assert.equal(unvCmp?.currentOverall, undefined, "Unverified fallback must not populate verified currentOverall");
+
+    // 12-item organic breast_scales inst() grid and 12 named chest_scale_N parts must both emit severeWarnings
+    const organicGrid12 = analyzeGeometryQuality(
+      `torso_body = sphere(0.17) | mat("a", color=(1,0.5,0))
+breast_scales = inst(_s, at=[${Array.from({ length: 12 }, (_, i) => `(0,-0.2,${(0.4 + i * 0.01).toFixed(2)})`).join(",")}], name="breast_scales")`,
+      `- torso_body: V=100 F=100 WT=ok NM=0 B=0 bbox=[-0.17,-0.17,0.30]..[0.17,0.17,0.90]`,
+      2,
+      6,
+      2,
+    );
+    assert.ok(
+      organicGrid12.severeWarnings.some((w) => w.includes("repetitive micro-texture grid")),
+      "12-instance organic breast_scales inst() grid must emit severeWarning",
+    );
+    const namedScales12 = analyzeGeometryQuality(
+      `torso_body = sphere(0.17) | mat("a", color=(1,0.5,0))`,
+      [
+        `- torso_body: V=100 F=100 WT=ok NM=0 B=0 bbox=[-0.17,-0.17,0.30]..[0.17,0.17,0.90]`,
+        ...Array.from({ length: 12 }, (_, i) => `- chest_scale_${i}: V=20 F=20 WT=ok NM=0 B=0 bbox=[-0.02,-0.20,0.50]..[0.02,-0.18,0.52]`),
+      ].join("\n"),
+      13,
+      6,
+      13,
+    );
+    assert.ok(
+      namedScales12.severeWarnings.some((w) => w.includes("repetitive micro-scale parts")),
+      "12 separately named chest_scale_* parts must emit severeWarning",
+    );
 
     // Verify spread-wings avian prompt preserves user pose instead of forcing "neatly folded"
     const spreadPrompt = buildTurnaroundImagePrompt("一只展翅停栖在黑曜石底座上的火焰金色凤凰雕塑", {

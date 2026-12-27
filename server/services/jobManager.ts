@@ -137,23 +137,31 @@ export interface VersionComparisonReport {
 
 function getVerifiedRefConsistency(job?: JobRecord | null): number | undefined {
   const vc = job?.telemetry?.visualCritique;
-  if (!vc || vc.verificationStatus === "unverified") return undefined;
+  if (!vc || vc.verificationStatus === "unverified" || vc.mode !== "vlm") return undefined;
   return typeof vc.scores?.referenceConsistency === "number"
     ? vc.scores.referenceConsistency
     : undefined;
 }
 
+function getVerifiedOverall(job?: JobRecord | null): number | undefined {
+  const vc = job?.telemetry?.visualCritique;
+  if (!vc || vc.verificationStatus === "unverified") return undefined;
+  // When a reference asset exists, deterministic fallback overall is uncalibrated and must NOT outrank VLM scores
+  if (job?.referenceAsset && vc.mode !== "vlm") return undefined;
+  return typeof vc.scores?.overall === "number" ? vc.scores.overall : undefined;
+}
+
 function getJobLineageRankScore(job: JobRecord): number {
-  const vc = job.telemetry?.visualCritique;
   const rc = getVerifiedRefConsistency(job);
-  const overall = typeof vc?.scores?.overall === "number" ? vc.scores.overall : undefined;
+  const overall = getVerifiedOverall(job);
   const rigScore = job.telemetry?.rigQa?.score ?? 70;
   const rigBonus = job.telemetry?.rigQa?.ok === false ? -6 : 4;
+  // Verified VLM evaluations ALWAYS sit in a higher tier (+100) than unverified deterministic fallbacks
   if (typeof rc === "number" && typeof overall === "number") {
-    return rc * 0.52 + overall * 0.38 + rigScore * 0.1 + rigBonus;
+    return 100 + rc * 0.52 + overall * 0.38 + rigScore * 0.1 + rigBonus;
   }
   if (typeof overall === "number") {
-    return overall * 0.8 + rigScore * 0.2 + rigBonus;
+    return 100 + overall * 0.8 + rigScore * 0.2 + rigBonus;
   }
   return rigScore * 0.6 + rigBonus;
 }
@@ -192,8 +200,8 @@ export function evaluateVersionComparison(
   const baseRefJob = parentJob || (bestJob.id !== currentJob.id ? bestJob : null);
   if (!baseRefJob) return null;
 
-  const parentOverall = baseRefJob.telemetry?.visualCritique?.scores?.overall;
-  const currentOverall = currentJob.telemetry?.visualCritique?.scores?.overall;
+  const parentOverall = getVerifiedOverall(baseRefJob);
+  const currentOverall = getVerifiedOverall(currentJob);
   const overallDelta =
     typeof parentOverall === "number" && typeof currentOverall === "number"
       ? currentOverall - parentOverall
@@ -235,7 +243,7 @@ export function evaluateVersionComparison(
   }
 
   // Also flag when an earlier ancestor in the lineage substantially outperforms the latest version
-  const bestOverall = bestJob.telemetry?.visualCritique?.scores?.overall;
+  const bestOverall = getVerifiedOverall(bestJob);
   const bestRc = getVerifiedRefConsistency(bestJob);
   if (bestJob.id !== currentJob.id && bestJob.id !== baseRefJob.id) {
     if (typeof bestRc === "number" && typeof currentRc === "number" && bestRc - currentRc >= 4) {
@@ -1365,7 +1373,18 @@ export class SaasJobManager {
       return null;
     }
 
-    // Cross-Version Best-of-N base selection: if current job regressed vs a better lineage version, fork from that best version!
+    // Cross-Version Best-of-N base selection:
+    // Preserve any explicit user edit directive (e.g. "去除底部的石座") so auto-refine NEVER silently reverts user intent!
+    const manualEditDirective =
+      job.mode === "edit" &&
+      !job.autoTriggeredByConsistency &&
+      job.editInstruction &&
+      !/(一致性|参考图|四视图|对齐|重做|重构|consistency|align|rebuild)/i.test(job.editInstruction)
+        ? job.editInstruction.trim()
+        : undefined;
+
+    // If current job regressed vs a better lineage version, fork from that best version
+    // (for manual targeted edits, still carry the user's edit directive at highest priority!).
     let baseJobForFork = job;
     let rolledBackFromRegressed = false;
     const vcReport = job.telemetry?.versionComparison;
@@ -1410,6 +1429,11 @@ export class SaasJobManager {
     const nextAttempt = currentRetry + 1;
     const refLabel = critique.referenceKind === "single-view" ? "参考图" : "原 4 视图参考图";
     const instruction = [
+      ...(manualEditDirective
+        ? [
+            `【最高优先级·必须保留用户编辑需求】${manualEditDirective}（如与旧参考图或旧底座/旧颜色冲突，一律以该用户编辑需求为准，严禁还原被用户要求删除或更改的内容！）`,
+          ]
+        : []),
       rolledBackFromRegressed
         ? `【自动一致性精修 #${nextAttempt}/${maxRetries} · 跨版本防回退】上一轮 v${job.version ?? 2} 回退至 ${rc}/100，已自动回退到历史最高分底稿 v${baseJobForFork.version ?? 1} (${vcReport?.bestLineageReferenceConsistency ?? "--"}/100) 重新精修以达到门槛 ${threshold}/100：`
         : `【自动一致性精修 #${nextAttempt}/${maxRetries}】当前模型与${refLabel}的一致性评分仅 ${rc}/100（低于门槛 ${threshold}/100），请对照 ref_thumb 进行结构级重构与对齐：`,
