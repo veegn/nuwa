@@ -2118,7 +2118,7 @@ async function initStudio() {
     }
 
     launcherAssetsGrid.innerHTML = "";
-    for (const job of filtered.slice(0, 24)) {
+    for (const job of filtered.slice(0, 30)) {
       const card = document.createElement("button");
       card.type = "button";
       card.className = "launcher-asset-card";

@@ -3449,9 +3449,11 @@ button:disabled {
 .launcher-assets-grid {
   display: grid;
   grid-template-columns: repeat(2, minmax(0, 1fr));
+  grid-auto-rows: max-content;
   gap: 10px;
   overflow-y: auto;
-  padding-right: 3px;
+  padding-right: 4px;
+  padding-bottom: 4px;
   flex: 1;
   min-height: 0;
   align-content: start;
@@ -3460,6 +3462,8 @@ button:disabled {
 .launcher-asset-card {
   display: flex;
   flex-direction: column;
+  width: 100%;
+  min-height: 186px;
   border: 1px solid var(--border-subtle);
   border-radius: 10px;
   background: #0f121b;
@@ -3479,7 +3483,10 @@ button:disabled {
 
 .launcher-asset-thumb {
   position: relative;
+  flex: 0 0 116px;
+  width: 100%;
   height: 116px;
+  min-height: 116px;
   background: #f5f1e8;
   display: flex;
   align-items: center;
@@ -3547,6 +3554,9 @@ button:disabled {
 }
 
 .launcher-asset-body {
+  flex: 0 0 auto;
+  width: 100%;
+  min-width: 0;
   padding: 8px 10px 9px;
   display: flex;
   flex-direction: column;
