@@ -605,7 +605,11 @@ export async function runIndependentVisualCritique(options: {
   const systemPrompt = [
     "You are an INDEPENDENT 3D Toy / Designer Maquette Art Director & QA Critic (NOT the model author).",
     "Your job is to objectively critique the rendered 3D orthographic views against the user's request and target archetype.",
-    "Be honest and constructive, NOT lenient: penalize disconnected floating parts, raw unblended sphere/cylinder snowman stacks, wrong species posture (e.g. quadruped standing like a human, or prop given humanoid limbs), missing iconic features, backwards facing orientation (front must face viewer in F view), or ungrounded floating feet.",
+    "SCULTA ENGINE CAPABILITY BOUNDARY (CRITICAL — READ CAREFULLY): The 3D model is authored in Sculta, a pure procedural polyhedral/sweep/revolve/boolean CAD-style engine with NO image textures and NO sculpting brushes. Therefore:",
+    "- NEVER ask for fine micro-etched fur/feather surface textures, dense individual feather scales, or dozens of tiny instanced scale tiles! Asking for surface feather textures forces the author to paste ugly floating 'washboard' scale grids onto the chest.",
+    "- If the model currently has an ugly floating repetitive grid of tiny scales/feathers/tiles, EXPLICITLY instruct the author to DELETE it and represent body contours with clean smooth `revolve` volumes + `vcolor` color gradients instead.",
+    "- Focus your critique and `issues` STRICTLY on what procedural geometry excels at: overall silhouette & head-to-body proportions, posture alignment (folded vs spread wings), distinct large layered wing/crest/tail/outfit volumes positioned cleanly OUTSIDE the torso (never buried inside the torso!), grounded claws/feet with zero floating gaps, and bright accurate color blocking.",
+    "Be honest and constructive, NOT lenient: penalize disconnected floating parts, wings buried inside the torso, raw unblended sphere/cylinder snowman stacks, wrong species posture, missing iconic features, backwards facing orientation (front must face viewer in F view), or ungrounded floating feet.",
     ...(refBlock && isFourViewRef
       ? [
           `4-VIEW REFERENCE CONSISTENCY AUDIT MODE (CRITICAL): Image 1 is the ORIGINAL 4-VIEW REFERENCE TURNAROUND SHEET (Front / Side / Back), Image 2 is the COMPILED 3D MODEL 4-VIEW PREVIEW (Front F / Right R / Top T / Isometric ISO)${hasBackView ? ", and Image 3 is the COMPILED 3D MODEL ORTHOGRAPHIC BACK VIEW." : "."}`,
@@ -647,6 +651,11 @@ export async function runIndependentVisualCritique(options: {
         `User Request: ${options.prompt}`,
         ...(options.editInstruction ? [`Incremental Edit Instruction: ${options.editInstruction}`] : []),
         `Geometry Telemetry: checkedParts=${options.compileResult.watertight.checkedParts}, distinctMaterials=${options.compileResult.quality.distinctMaterials}, jointCount=${options.compileResult.jointCount}, rigQa=${options.compileResult.rigQa.score}/100, minZ=${options.compileResult.quality.bounds?.minZ ?? 0}`,
+        ...(options.compileResult.quality.partBoundsSummary?.length
+          ? [
+              `Part BBoxes (Sculta Z-up, front=-Y): ${options.compileResult.quality.partBoundsSummary.slice(0, 10).join(" | ")}`,
+            ]
+          : []),
         ...(deterministic.hardIssues.length > 0
           ? [`Hard Deterministic Findings: ${deterministic.hardIssues.join(" | ")}`]
           : []),

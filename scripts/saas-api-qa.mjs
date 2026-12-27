@@ -39,7 +39,7 @@ import {
   applyRigAutoPatch,
   runRigQaValidation,
 } from "../dist-server/services/rigQaValidator.js";
-import { parseRigMetadata } from "../dist-server/services/scultaCompiler.js";
+import { analyzeGeometryQuality, parseRigMetadata } from "../dist-server/services/scultaCompiler.js";
 import { SqliteJobStore } from "../dist-server/services/jobStore.js";
 import { SaasJobManager } from "../dist-server/services/jobManager.js";
 import { markStageResumed, runStagePipeline } from "../dist-server/services/modelingPipeline.js";
@@ -1414,6 +1414,30 @@ async function main() {
     const cancelApiData = await cancelApiRes.json();
     assert.equal(cancelApiData.ok, true);
     assert.equal(cancelApiData.job.status, "cancelled");
+
+    // Verify buried-wing BBox diagnostic + excessive repetitive inst() washboard anti-pattern detection
+    const buriedDiag = analyzeGeometryQuality(
+      `torso_body = sphere(0.17) | mat("a", color=(1,0.5,0))
+left_wing_primary = sphere(0.05) | mat("b", color=(1,0.3,0))
+breast_scales = inst(_s, at=[${Array.from({ length: 20 }, (_, i) => `(0,-0.2,${(0.4 + i * 0.01).toFixed(2)})`).join(",")}], name="breast_scales")`,
+      `- torso_body: V=100 F=100 WT=ok NM=0 B=0 bbox=[-0.17,-0.17,0.30]..[0.17,0.17,0.90]
+- left_wing_primary: V=80 F=80 WT=ok NM=0 B=0 bbox=[-0.15,-0.05,0.45]..[-0.10,0.10,0.80]`,
+      3,
+      8,
+      3,
+    );
+    assert.ok(
+      buriedDiag.severeWarnings.some((w) => w.includes("swallowed inside the torso")),
+      "Buried wing inside torso X half-width must emit a severeWarning",
+    );
+    assert.ok(
+      buriedDiag.severeWarnings.some((w) => w.includes("repetitive micro-texture grid")),
+      "20-instance inst() washboard grid must emit a severeWarning",
+    );
+    assert.ok(
+      (buriedDiag.partBoundsSummary?.length ?? 0) >= 2,
+      "partBoundsSummary must expose parsed part BBoxes for VLM critic & refine",
+    );
 
     // Verify spread-wings avian prompt preserves user pose instead of forcing "neatly folded"
     const spreadPrompt = buildTurnaroundImagePrompt("一只展翅停栖在黑曜石底座上的火焰金色凤凰雕塑", {

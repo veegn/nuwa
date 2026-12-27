@@ -271,6 +271,7 @@ interface ModelingPipelineContext {
   latestCompile: ScultaCompileResult | null;
   previewIteration: number;
   visualCritique: VisualCritiqueResult | null;
+  critiqueComputedAtCompile: ScultaCompileResult | null;
   snapshots: SnapshotCandidate[];
   bestSnapshotRestored?: { iteration: number; compositeScore: number };
   rigAutoPatched: string[];
@@ -278,9 +279,21 @@ interface ModelingPipelineContext {
   sessionHandle: SandboxedPiSessionHandle | null;
   assistantSummary: string;
   getOrCreateSession: () => Promise<SandboxedPiSessionHandle>;
+  resetSession: () => void;
   saveSnapshotIfValid: (label?: string) => void;
   finalizeKitbashIfNeeded: (emitProgress?: boolean) => boolean;
 }
+
+const SCULTA_COMPACT_CHEATSHEET = [
+  "=== SCULTA-PIPE COMPACT SYNTAX & PITFALL GUARD (call `sculta_spec` ONLY if you need advanced operators) ===",
+  "- Coordinate space: Z-up, front = `-Y`, left = `-X`, right = `+X`, floor = `z = 0`, units = meters (`units(\"m\")`).",
+  "- Comments: ALWAYS `#`, NEVER `//` (`//` is integer division!).",
+  "- NO Python list comprehensions (`[... for ...]`) and NO `capsule()` (not supported — use explicit point lists, `def` macros, `tube()`, `revolve()`, `sweep()`, `extrude2d()`, `sphere()`, `cone()`).",
+  "- Smooth organic forms: `revolve([(r,z),...], segs=36)`, `sweep(profile_8pts, bezier([...], segs=20), scale_end=0.2)`, `| add(...) | remesh(voxel_size=0.012) | smooth(48)`.",
+  "- Color gradients: `| vcolor(low=(r,g,b), high=(r,g,b), axis=\"z\", ao=0.16) | mat(\"name\", color=(1,1,1), roughness=0.45)` (ALWAYS `color=(1,1,1)` with `vcolor`).",
+  "- NO repetitive micro-texture `inst()` grids (>= 16 items) to fake feathers/fur — causes floating washboard artifacts! Express color/feather shading via smooth sculpted volumes + `vcolor`.",
+  "- Rigging headers: keep `# @archetype`, `# @joint`, and `# @bind <part_name> <joint>` for EVERY named top-level part; keep left/right limbs/wings separate.",
+].join("\n");
 
 /**
  * Stage helper: build the structured authoring / incremental-edit prompt.
@@ -360,7 +373,7 @@ function buildAuthoringPrompt(
           ]
         : []),
       "",
-      `=== CURRENT v${editContext.parentVersion} \`source.sculta\` (ALREADY IN WORKSPACE — DO NOT RE-READ UNLESS NEEDED) ===`,
+      `=== CURRENT v${editContext.parentVersion} \`source.sculta\` (COMPLETE FILE INLINE — DO NOT CALL \`read("source.sculta")\`!) ===`,
       "```sculta",
       existingEditSource,
       "```",
@@ -369,19 +382,18 @@ function buildAuthoringPrompt(
         ? "=== REFERENCE CONSISTENCY REBUILD RULES (MUST FOLLOW) ==="
         : "=== STRICT INCREMENTAL EDIT RULES (MUST FOLLOW) ===",
       ...(diskRefThumbFilename
-        ? [`0. FIRST call \`read("${diskRefThumbFilename}")\` to inspect the reference image side-by-side with the current geometry.`]
-        : []),
+        ? [`0. FIRST call \`read("${diskRefThumbFilename}")\` to inspect the reference image side-by-side with the current geometry (DO NOT waste a turn calling \`read("source.sculta")\` — it is already above).`]
+        : ["0. DO NOT call `read(\"source.sculta\")` — the complete file is already provided above."]),
       isConsistencyRebuildRequest
-        ? "1. **STRUCTURAL REBUILD AUTHORIZED**: The user explicitly flagged poor reference consistency. Do NOT timidly nudge a few numbers on crude sphere/stick primitives! Reshape defective core silhouettes (use `revolve` for streamlined bodies, smooth 8-point sculpted profiles for wings/crests/tails, ensure wings/accessories sit OUTSIDE the torso bounding box and are clearly visible from Front, Side, and Back, and seat feet/claws firmly onto the perch/floor)."
+        ? "1. **STRUCTURAL REBUILD AUTHORIZED**: The user explicitly flagged poor reference consistency. Do NOT timidly nudge a few numbers on crude sphere/stick primitives! Reshape defective core silhouettes (use `revolve` for streamlined bodies, smooth 8-point sculpted profiles for wings/crests/tails, ensure wings/accessories sit OUTSIDE the torso X/Y bounding box and are clearly visible from Front, Side, and Back, NEVER paste >= 16 tiny `inst()` scales/feathers to fake surface texture, and seat feet/claws firmly onto the perch/floor)."
         : "1. **SURGICAL DIFF FIRST**: Go straight to calling `edit` on `source.sculta` to modify ONLY the specific parts, colors, sizes, poses, or accessories requested by the user! Preserve ALL untouched body parts, proportions, materials, and grounding (`z = 0`).",
       "2. **PRESERVE & EXTEND RIGGING**: Keep existing `# @archetype`, `# @joint`, and `# @bind` lines intact. Whenever you add a new named part, add a matching `# @bind <part_name> <nearest_joint>` comment.",
-      "3. **USE `#` COMMENTS ONLY**: Never write `//` comments in Sculta-Pipe 0.4.7 (`//` is integer division). Keep movable left/right limbs/ears/wings as separate named parts.",
+      "3. **VALID SCULTA SYNTAX ONLY**: Use `#` comments (never `//`), NEVER write Python list comprehensions (`[... for ...]`), and keep movable left/right limbs/ears/wings as separate named parts.",
       "4. Call `sculta_build_and_qa` to compile and verify `WT=ok NM=0 B=0` and zero `severeWarnings`.",
       `5. Call \`read("preview.png")\` (and \`read("preview_back.png")\` if present) to visually verify the NEW v${editContext.nextVersion} views (Front/Right/Top/ISO/Back).`,
       "6. End your final reply with `QA_VERDICT: PASS` ONLY if `preview.png` genuinely matches the request and reference with zero glaring defects; otherwise state remaining gaps honestly and end with `QA_VERDICT: NEEDS_REFINEMENT`.",
       "",
-      "=== SCULTA-PIPE 0.4.7 SYNTAX REFERENCE ===",
-      scultaSpecBundle,
+      SCULTA_COMPACT_CHEATSHEET,
       "",
       `User Edit Instruction (v${editContext.parentVersion} -> v${editContext.nextVersion}): ${prompt}`,
     ].join("\n");
@@ -409,6 +421,7 @@ function buildAuthoringPrompt(
     "- **NEVER stack raw spheres & cylinders!** Melt organic body clusters (cranium + cheeks + snout, chest + waist + haunch, upper leg + paw) seamlessly via `revolve([...])` or `| add(...) | remesh(voxel_size=0.011) | smooth(55)` so silhouettes read like sculpted vinyl/clay toys.",
     "- **Use expressive curves & deformations**: use `deform(\"bend\", axis=\"x\", angle=16, subdivs=8)` and `deform(\"taper\", axis=\"z\", factor=...)` for curved ears, bushy teardrop tails (`revolve(...) | deform(\"bend\", ...)`), scarves, capes, horns, and hair tufts.",
     "- **Use smooth 8+ point cross-sections for `sweep(...)`** (never crude 4-point diamond sticks) and `extrude2d` + `bevel` for crisp props/clothing/pedestals.",
+    "- **NO micro-texture `inst()` grids & NO Python list comprehensions**: NEVER place >= 16 repeated `inst()` scales/feathers to fake fur/feather texture (use smooth sculpted shells + `vcolor` gradients instead), and NEVER write Python `[... for ...]` loops inside lists.",
     "- **Bake smooth fur/color gradients & subtle crevice AO** on major organic parts via `| vcolor(low=(r,g,b), high=(r,g,b), axis=\"z\", ao=0.16) | mat(\"name\", color=(1.0, 1.0, 1.0), roughness=0.88)` (ALWAYS use `color=(1.0, 1.0, 1.0)` on `mat(...)` when `vcolor` is applied).",
     "- **Expressive faces**: give eyes tiny bright white catchlight spheres (`eye_catch_left` / `eye_catch_right`) and sculpted brows/muzzle contours; note `capsule()` does NOT exist in Sculta 0.4.7 (use `tube(...)` or scaled `sphere(...)` instead).",
     "",
@@ -830,6 +843,7 @@ export async function runSandboxedPiModelingAgent(
     latestCompile: null,
     previewIteration: 0,
     visualCritique: null,
+    critiqueComputedAtCompile: null,
     snapshots: [],
     rigAutoPatched: [],
     tokenUsage: {
@@ -847,12 +861,22 @@ export async function runSandboxedPiModelingAgent(
       }
       return ctx.sessionHandle;
     },
+    resetSession: () => {
+      if (ctx.sessionHandle) {
+        try {
+          ctx.sessionHandle.dispose();
+        } catch {
+          // Ignore disposal errors
+        }
+        ctx.sessionHandle = null;
+      }
+    },
     saveSnapshotIfValid: () => {
       if (!ctx.latestCompile || !ctx.latestCompile.ok) return;
       const iter = ctx.snapshots.length + 1;
       const snapDir = path.join(jobDir, ".snapshots", `iter_${iter}`);
       fs.mkdirSync(snapDir, { recursive: true });
-      for (const fname of ["source.sculta", "model.glb", "preview.png", "blueprint.svg", "rig.json"]) {
+      for (const fname of ["source.sculta", "model.glb", "preview.png", "preview_back.png", "blueprint.svg", "rig.json"]) {
         const src = path.join(jobDir, fname);
         if (fs.existsSync(src)) {
           fs.copyFileSync(src, path.join(snapDir, fname));
@@ -1076,8 +1100,10 @@ export async function runSandboxedPiModelingAgent(
           );
         }
 
-        const goldenTemplateSource = baseScultaSource || readArchetypeTemplateSource(c.route);
-        const scultaSpecBundle = await getScultaSpecBundle(config.scultaBin);
+        const goldenTemplateSource = editContext
+          ? undefined
+          : baseScultaSource || readArchetypeTemplateSource(c.route);
+        const scultaSpecBundle = editContext ? "" : await getScultaSpecBundle(config.scultaBin);
         const fullPrompt = buildAuthoringPrompt(c, scultaSpecBundle, goldenTemplateSource);
 
         const handle = await c.getOrCreateSession();
@@ -1138,6 +1164,15 @@ export async function runSandboxedPiModelingAgent(
               referenceConsistencyThreshold: effectiveRefThreshold,
               editInstruction: editContext ? prompt : undefined,
             });
+            c.critiqueComputedAtCompile = c.latestCompile;
+            if (c.visualCritique.tokenUsage) {
+              c.tokenUsage.critic.input += c.visualCritique.tokenUsage.input;
+              c.tokenUsage.critic.output += c.visualCritique.tokenUsage.output;
+              c.tokenUsage.critic.total += c.visualCritique.tokenUsage.total;
+              c.tokenUsage.totalInput += c.visualCritique.tokenUsage.input;
+              c.tokenUsage.totalOutput += c.visualCritique.tokenUsage.output;
+              c.tokenUsage.totalTokens += c.visualCritique.tokenUsage.total;
+            }
             const rc = c.visualCritique.scores.referenceConsistency;
             const verdictLbl =
               c.visualCritique.verificationStatus === "unverified"
@@ -1160,6 +1195,18 @@ export async function runSandboxedPiModelingAgent(
                 issues: c.visualCritique.issues,
               },
             );
+            if (
+              effectiveRefThreshold > 0 &&
+              c.visualCritique.verificationStatus === "verified" &&
+              typeof rc === "number" &&
+              rc < effectiveRefThreshold
+            ) {
+              onProgress(
+                "visual_refinement",
+                `四视图一致性 ${rc}/100 低于门槛 ${effectiveRefThreshold}/100，自动跳过人工暂停并直接进入精修阶段...`,
+                { referenceConsistency: rc, threshold: effectiveRefThreshold },
+              );
+            }
           }
         }
         return {
@@ -1176,6 +1223,16 @@ export async function runSandboxedPiModelingAgent(
       },
       hitlCheckpoint: (c) => {
         if (!pauseForHumanVisualQa || !c.latestCompile?.ok) return null;
+        // P0: Never stall a low-consistency (< threshold) draft in HITL Gate 2 — let `refine` auto-fix first!
+        const rc = c.visualCritique?.scores.referenceConsistency;
+        if (
+          effectiveRefThreshold > 0 &&
+          c.visualCritique?.verificationStatus === "verified" &&
+          typeof rc === "number" &&
+          rc < effectiveRefThreshold
+        ) {
+          return null;
+        }
         const artifactBase = jobId ? `/api/v1/jobs/${jobId}/artifacts` : "";
         const refThumb = c.preparedRef?.thumbPath || findExistingRefThumb();
         const refThumbFilename = refThumb ? path.basename(refThumb) : undefined;
@@ -1213,6 +1270,21 @@ export async function runSandboxedPiModelingAgent(
             scultaBin: config.scultaBin,
             skipRigQa: c.effectiveRemixMode === "kitbash",
           });
+        }
+        // Reuse fresh Gate 2 pre-critique if build stage already evaluated the exact same compile (saves 12s & VLM tokens!)
+        if (c.visualCritique && c.critiqueComputedAtCompile && c.critiqueComputedAtCompile === c.latestCompile) {
+          c.saveSnapshotIfValid("critique");
+          const rcCached = c.visualCritique.scores.referenceConsistency;
+          return {
+            summary: `${c.visualCritique.scores.overall}/100${rcCached !== undefined ? ` · RefMatch ${rcCached}/100` : ""} (${c.visualCritique.pass ? "PASS" : "REVISE"} · reused)`,
+            output: {
+              mode: c.visualCritique.mode,
+              pass: c.visualCritique.pass,
+              scores: c.visualCritique.scores,
+              referenceComparison: c.visualCritique.referenceComparison,
+              issues: c.visualCritique.issues,
+            },
+          };
         }
         const parentPreviewPath = editContext?.parentPreviewFilename
           ? path.join(jobDir, editContext.parentPreviewFilename)
@@ -1339,15 +1411,24 @@ export async function runSandboxedPiModelingAgent(
             ? `Rubric Scores — Silhouette: ${c.visualCritique.scores.silhouette}, Proportion: ${c.visualCritique.scores.proportion}, Part Separation: ${c.visualCritique.scores.partSeparation}, Grounding: ${c.visualCritique.scores.grounding}, Palette: ${c.visualCritique.scores.palette}${refScore !== undefined ? `, Reference Consistency: ${refScore}/100 (Front=${rcObj?.frontMatch}, Side=${rcObj?.sideMatch}, Back=${rcObj?.backMatch})` : ""} (Overall: ${c.visualCritique.scores.overall}/${c.visualCritique.threshold}).`
             : "";
 
+          const latestSourceInline = fs.existsSync(c.sourcePath)
+            ? fs.readFileSync(c.sourcePath, "utf8")
+            : "";
+          const bboxLines = c.latestCompile?.quality.partBoundsSummary || [];
           const fixPrompt = [
             `Independent Visual Critic Refinement Round ${round}/${config.maxRefinementRounds} — DO NOT STOP YET.`,
+            `Original Request: ${editContext?.parentPrompt || prompt}`,
             scoreLine,
+            ...(bboxLines.length > 0
+              ? ["Current Part BBoxes (Sculta Z-up, front=-Y):", ...bboxLines.map((b) => `  - ${b}`)]
+              : []),
             ...(needsStructuralRebuild
               ? [
-                  "CRITICAL — **STRUCTURAL REBUILD REQUIRED (Score < 55)**: Small coordinate tweaks on crude sphere/stick primitives will NOT fix this! Rewrite the weak anatomy in `source.sculta` cleanly:",
+                  "CRITICAL — **STRUCTURAL REBUILD REQUIRED (Score < Threshold)**: Small coordinate tweaks on crude sphere/stick primitives will NOT fix this! Rewrite the weak anatomy in `source.sculta` cleanly:",
                   "  • Sculpt streamlined bodies with `revolve([...])` or `remesh` (NOT bloated spheres with cylinder necks).",
                   "  • Ensure wings, sleeves, armor, crests, and tails sit cleanly OUTSIDE the torso X/Y bounding box (NEVER swallowed inside the torso!).",
                   "  • Use smooth 8-point sculpted airfoil/teardrop sweep cross-sections (NEVER thin 4-point diamond sticks).",
+                  "  • DELETE any repetitive micro-texture `inst()` grids (>= 16 tiny scales/feathers) — use smooth sculpted forms + `vcolor` gradients instead.",
                   "  • Seat feet/claws firmly onto the perch or floor with zero floating gap.",
                 ]
               : []),
@@ -1365,6 +1446,13 @@ export async function runSandboxedPiModelingAgent(
             "An independent art-director visual review of your latest renders identified these concrete issues to fix:",
             ...issues.map((item, idx) => `${idx + 1}. ${item}`),
             "",
+            "=== LATEST `source.sculta` (INLINE — DO NOT CALL `read(\"source.sculta\")`) ===",
+            "```sculta",
+            latestSourceInline,
+            "```",
+            "",
+            SCULTA_COMPACT_CHEATSHEET,
+            "",
             "Required actions right now:",
             ...(refThumbFile ? [`- Call \`read("${refThumbFile}")\` to double-check the exact Front/Side/Back reference details.`] : []),
             ...(hasBackPreview ? ['- Call `read("preview_back.png")` to check for missing/swallowed wings, tail, or back details.'] : []),
@@ -1374,6 +1462,8 @@ export async function runSandboxedPiModelingAgent(
             "- End your reply with `QA_VERDICT: PASS` ONLY if the new renders genuinely resolve the mismatches; otherwise state remaining gaps honestly and end with `QA_VERDICT: NEEDS_REFINEMENT`.",
           ].join("\n");
 
+          // Start a fresh, lean Pi session per refine round so token usage never snowballs across multi-round histories!
+          c.resetSession();
           const handle = await c.getOrCreateSession();
           await handle.promptWithTimeout(fixPrompt);
           completedRounds = round;

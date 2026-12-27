@@ -1660,7 +1660,8 @@ async function initStudio() {
         headers: getApiHeaders(),
         body: JSON.stringify({
           instruction: fixInstruction,
-          interactive: hitlModeChk.checked,
+          // Targeted consistency fix already carries concrete VLM diffs — run full author->critique->refine without stalling at Gate 2!
+          interactive: false,
           preset: currentPreset,
           referenceConsistencyThreshold: consistencyThreshold,
         }),

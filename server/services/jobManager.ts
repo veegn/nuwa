@@ -6,6 +6,7 @@ import type { SaasConfig } from "../config.js";
 import {
   compileScultaInJobDir,
   renderScultaBackView,
+  renderScultaBlueprintSvg,
   type ScultaCompileResult,
 } from "./scultaCompiler.js";
 import { runSandboxedPiModelingAgent, type JobTokenUsageSummary } from "./piAgentRunner.js";
@@ -468,6 +469,28 @@ export class SaasJobManager {
     return fullPath;
   }
 
+  /**
+   * Lazily render & cache `blueprint.svg` on download if missing or stale vs `source.sculta`.
+   */
+  async ensureBlueprintArtifact(tenantId: string, jobId: string): Promise<string | null> {
+    const jobDir = this.getJobDir(tenantId, jobId);
+    const sourcePath = path.join(jobDir, "source.sculta");
+    const svgPath = path.join(jobDir, "blueprint.svg");
+    if (!fs.existsSync(sourcePath)) {
+      return fs.existsSync(svgPath) ? svgPath : null;
+    }
+    const needsRegen =
+      !fs.existsSync(svgPath) ||
+      fs.statSync(svgPath).mtimeMs < fs.statSync(sourcePath).mtimeMs;
+    if (!needsRegen) return svgPath;
+    const generated = await renderScultaBlueprintSvg({
+      jobDir,
+      scultaBin: this.config.scultaBin,
+      timeoutMs: 25000,
+    });
+    return generated || (fs.existsSync(svgPath) ? svgPath : null);
+  }
+
   subscribe(tenantId: string, jobId: string, listener: (event: JobEventEntry, job: JobRecord) => void): () => void {
     const channel = `${tenantId}:${jobId}`;
     this.emitter.on(channel, listener);
@@ -534,10 +557,13 @@ export class SaasJobManager {
         urls[filename] = `/api/v1/jobs/${jobId}/artifacts/${filename}`;
       }
     }
-    // Advertise lazy-generated 3D print STL & AR USDZ download URLs whenever `model.glb` is present
+    // Advertise lazy-generated 3D print STL, AR USDZ & orthographic SVG blueprint URLs
     if (urls["model.glb"]) {
       urls["model.stl"] = `/api/v1/jobs/${jobId}/artifacts/model.stl`;
       urls["model.usdz"] = `/api/v1/jobs/${jobId}/artifacts/model.usdz`;
+    }
+    if (urls["source.sculta"] && !urls["blueprint.svg"]) {
+      urls["blueprint.svg"] = `/api/v1/jobs/${jobId}/artifacts/blueprint.svg`;
     }
     return urls;
   }
@@ -718,7 +744,7 @@ export class SaasJobManager {
     this.emitProgress(
       job,
       "queued",
-      `二次编辑任务已入队：基于 ${parent.name} (v${parentVersion}) 生成 v${nextVersion}`,
+      `二次编辑任务已入队：基于 ${baseName} (v${parentVersion}) 生成 v${nextVersion}`,
       { parentJobId: parent.id, parentVersion, version: nextVersion },
     );
     this.enqueueDurableTask("model", input.tenantId, id);

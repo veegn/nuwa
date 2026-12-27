@@ -1124,7 +1124,10 @@ export function createSaasServer(config: SaasConfig = loadConfig()) {
             sendJson(res, 404, { error: "Unsupported artifact" });
             return;
           }
-          const artifactPath = jobs.resolveArtifactPath(tenantId, jobId, filename);
+          let artifactPath = jobs.resolveArtifactPath(tenantId, jobId, filename);
+          if (!artifactPath && filename === "blueprint.svg") {
+            artifactPath = await jobs.ensureBlueprintArtifact(tenantId, jobId);
+          }
           if (!artifactPath) {
             sendJson(res, 404, { error: "Artifact not found" });
             return;

@@ -31,6 +31,7 @@ export interface ScultaQualityReport {
   bounds: SceneBounds | null;
   partCount: number;
   distinctMaterials: number;
+  partBoundsSummary?: string[];
   warnings: string[];
   severeWarnings: string[];
 }
@@ -52,7 +53,7 @@ export interface ScultaCompileResult {
     modelGlb: string;
     previewPng: string;
     previewBackPng?: string;
-    blueprintSvg: string;
+    blueprintSvg?: string;
     rigJson: string;
   };
   stdout: string;
@@ -189,7 +190,26 @@ function parseSceneBounds(output: string): SceneBounds | null {
   return matched ? { minX, minY, minZ, maxX, maxY, maxZ } : null;
 }
 
-function analyzeGeometryQuality(
+function parsePartBounds(output: string): Map<string, SceneBounds> {
+  const map = new Map<string, SceneBounds>();
+  const lineRe =
+    /^-\s+([a-zA-Z0-9_]+):.*?bbox=\[\s*(-?\d+(?:\.\d+)?),\s*(-?\d+(?:\.\d+)?),\s*(-?\d+(?:\.\d+)?)\s*\]\.\.\[\s*(-?\d+(?:\.\d+)?),\s*(-?\d+(?:\.\d+)?),\s*(-?\d+(?:\.\d+)?)\s*\]/;
+  for (const raw of output.split(/\r?\n/)) {
+    const m = raw.trim().match(lineRe);
+    if (!m) continue;
+    map.set(m[1], {
+      minX: Number(m[2]),
+      minY: Number(m[3]),
+      minZ: Number(m[4]),
+      maxX: Number(m[5]),
+      maxY: Number(m[6]),
+      maxZ: Number(m[7]),
+    });
+  }
+  return map;
+}
+
+export function analyzeGeometryQuality(
   scultaSource: string,
   output: string,
   checkedParts: number,
@@ -197,6 +217,7 @@ function analyzeGeometryQuality(
   bindCount: number,
 ): ScultaQualityReport {
   const bounds = parseSceneBounds(output);
+  const partBounds = parsePartBounds(output);
   const warnings: string[] = [];
   const severeWarnings: string[] = [];
 
@@ -245,9 +266,59 @@ function analyzeGeometryQuality(
     severeWarnings.push(msg);
   }
 
+  // Detect wings buried inside torso X half-width (e.g. wing max|X| <= torso max|X|)
+  let torsoHalfX = 0;
+  let torsoName = "";
+  for (const [pName, pb] of partBounds.entries()) {
+    if (/(torso|body)/i.test(pName) && !/(wing|tail|leg|scale|crest|head)/i.test(pName)) {
+      const hx = Math.max(Math.abs(pb.minX), Math.abs(pb.maxX));
+      if (hx > torsoHalfX) {
+        torsoHalfX = hx;
+        torsoName = pName;
+      }
+    }
+  }
+  if (torsoHalfX > 0.05) {
+    const buriedWings: string[] = [];
+    for (const [pName, pb] of partBounds.entries()) {
+      if (!/wing/i.test(pName)) continue;
+      const wingOuterX = Math.max(Math.abs(pb.minX), Math.abs(pb.maxX));
+      if (wingOuterX <= torsoHalfX * 1.03) {
+        buriedWings.push(`${pName} (max|X|=${wingOuterX.toFixed(3)}m <= ${torsoName} half-width ${torsoHalfX.toFixed(3)}m)`);
+      }
+    }
+    if (buriedWings.length > 0) {
+      const msg = `Wing geometry is swallowed inside the torso silhouette: ${buriedWings.slice(0, 4).join(", ")}. Move wing outer X beyond ±${(torsoHalfX + 0.03).toFixed(3)}m so wings read clearly in Front, Side, and Back views.`;
+      warnings.push(msg);
+      severeWarnings.push(msg);
+    }
+  }
+
+  // Detect excessive repetitive `inst(..., at=[...])` micro-texture tile grids (e.g. 35 floating chest scales)
+  const instAtRe = /\binst\s*\([^;]*?\bat\s*=\s*\[([^\]]+)\]/g;
+  let im: RegExpExecArray | null;
+  while ((im = instAtRe.exec(scultaSource)) !== null) {
+    const tupleCount = (im[1].match(/\([^)]+\)/g) || []).length;
+    if (tupleCount >= 16) {
+      const msg = `Detected repetitive micro-texture grid via inst() with ${tupleCount} instances. NEVER fake fur/feather surface texture with large inst() grids (causes floating washboard artifacts and bloated files) — use smooth sculpted shells + vcolor gradients instead.`;
+      warnings.push(msg);
+      severeWarnings.push(msg);
+      break;
+    }
+  }
+
   if (checkedParts >= 4 && (jointCount === 0 || bindCount === 0)) {
     warnings.push(
       `No rig metadata found (joints=${jointCount}, binds=${bindCount}). Add # @joint <name> <x> <y> <z> and # @bind <part> <joint> headers (e.g., hips, chest, head, left_shoulder/right_shoulder, left_ear/right_ear, tail, left_hip/right_hip) and keep left/right movable limbs or wings as separate parts (do NOT merge movable wings/arms/ears/legs with mirror("x")) so WebGL actions animate cleanly.`,
+    );
+  }
+
+  // Concise BBox summary for key structural parts (fed into VLM critic & Pi refine so fixes use exact coordinates)
+  const partBoundsSummary: string[] = [];
+  for (const [pName, pb] of partBounds.entries()) {
+    if (partBoundsSummary.length >= 14) break;
+    partBoundsSummary.push(
+      `${pName}: X[${pb.minX.toFixed(2)}..${pb.maxX.toFixed(2)}] Y[${pb.minY.toFixed(2)}..${pb.maxY.toFixed(2)}] Z[${pb.minZ.toFixed(2)}..${pb.maxZ.toFixed(2)}]`,
     );
   }
 
@@ -255,6 +326,7 @@ function analyzeGeometryQuality(
     bounds,
     partCount: checkedParts,
     distinctMaterials,
+    ...(partBoundsSummary.length > 0 ? { partBoundsSummary } : {}),
     warnings,
     severeWarnings,
   };
@@ -396,8 +468,30 @@ export async function renderScultaBackView(options: {
 }
 
 /**
+ * Render an orthographic 3-view SVG blueprint (`blueprint.svg`) lazily on demand
+ * so iterative modeling builds don't waste CPU/disk emitting multi-megabyte SVGs every compile.
+ */
+export async function renderScultaBlueprintSvg(options: {
+  jobDir: string;
+  scultaBin: string;
+  timeoutMs?: number;
+}): Promise<string | undefined> {
+  const { jobDir, scultaBin, timeoutMs = 25000 } = options;
+  const sourcePath = path.join(jobDir, "source.sculta");
+  if (!fs.existsSync(sourcePath)) return undefined;
+  const svgPath = path.join(jobDir, "blueprint.svg");
+  const args = ["draw", "--scene", "--no-strict", "--out", svgPath, sourcePath];
+  const proc = await runScultaCli(scultaBin, args, jobDir, timeoutMs);
+  if (proc.code === 0 && fs.existsSync(svgPath) && fs.statSync(svgPath).size > 64) {
+    return svgPath;
+  }
+  return undefined;
+}
+
+/**
  * Compile a `.sculta` source string inside an isolated job directory.
- * Produces `source.sculta`, `model.glb`, `preview.png`, `preview_back.png`, `blueprint.svg`, and `rig.json`.
+ * Produces `source.sculta`, `model.glb`, `preview.png`, `preview_back.png`, and `rig.json`.
+ * (`blueprint.svg` is lazily generated on download unless `includeBlueprint: true`).
  */
 export async function compileScultaInJobDir(options: {
   jobDir: string;
@@ -407,6 +501,7 @@ export async function compileScultaInJobDir(options: {
   previewSize?: number;
   timeoutMs?: number;
   skipRigQa?: boolean;
+  includeBlueprint?: boolean;
 }): Promise<ScultaCompileResult> {
   const {
     jobDir,
@@ -416,6 +511,7 @@ export async function compileScultaInJobDir(options: {
     previewSize = 1024,
     timeoutMs = 45000,
     skipRigQa = false,
+    includeBlueprint = false,
   } = options;
 
   fs.mkdirSync(jobDir, { recursive: true });
@@ -439,8 +535,7 @@ export async function compileScultaInJobDir(options: {
     String(previewSize),
     "--view",
     "quad",
-    "--draw",
-    svgPath,
+    ...(includeBlueprint ? ["--draw", svgPath] : []),
     sourcePath,
   ];
 
@@ -494,8 +589,7 @@ export async function compileScultaInJobDir(options: {
     fs.statSync(glbPath).size > 0 &&
     fs.existsSync(pngPath) &&
     fs.statSync(pngPath).size > 0 &&
-    fs.existsSync(svgPath) &&
-    fs.statSync(svgPath).size > 0;
+    (!includeBlueprint || (fs.existsSync(svgPath) && fs.statSync(svgPath).size > 0));
 
   const ok = proc.code === 0 && watertight.allWatertight && outputsReady;
 
@@ -530,7 +624,7 @@ export async function compileScultaInJobDir(options: {
       modelGlb: glbPath,
       previewPng: pngPath,
       ...(previewBackPng ? { previewBackPng } : {}),
-      blueprintSvg: svgPath,
+      ...(includeBlueprint && fs.existsSync(svgPath) ? { blueprintSvg: svgPath } : {}),
       rigJson: rigPath,
     },
     stdout: proc.stdout.trim(),
