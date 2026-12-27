@@ -352,9 +352,10 @@ export function analyzeGeometryQuality(
 
   // Detect degenerate "disconnected sphere chain" anti-pattern
   const sphereCount = (scultaSource.match(/\bsphere\s*\(/g) || []).length;
-  const hasSculptedPrims = /\b(revolve|sweep|loft|extrude2d|tube|cone|bezier|nurbs|arc_tube)\s*\(/.test(
-    scultaSource,
-  );
+  const hasSculptedPrims =
+    /\b(revolve|sweep|loft|extrude2d|tube|cone|bezier|nurbs|nurbs_surface|arc_tube|smooth_add|sadd|smooth_cut|scut|smooth_intersect|sintersect|map_surface|hull|ellipsoid|capsule|fillet2d|deform|subsurf|solidify|icosphere)\s*\(/.test(
+      scultaSource,
+    );
   if (sphereCount >= 10 && !hasSculptedPrims) {
     const msg = `Detected degenerate primitive-sphere stacking (${sphereCount} sphere() calls and 0 sculpted curves/surfaces). Use revolve(), bezier()+sweep(), tube(), cone(), and extrude2d() for smooth organic silhouettes.`;
     warnings.push(msg);
@@ -488,9 +489,20 @@ async function runScultaCli(
  * Fetch and cache an official `sculta-3d spec [topic]` documentation snippet.
  * Safe read-only helper so sandboxed Pi sessions never need `bash`.
  */
+export type ScultaSpecTopic =
+  | "main"
+  | "curves"
+  | "scene"
+  | "deform"
+  | "uv"
+  | "remesh"
+  | "patterns"
+  | "stdlib"
+  | "limits";
+
 export async function getScultaSpecTopic(
   scultaBin: string,
-  topic: "main" | "curves" | "scene" | "deform" | "uv" | "remesh" = "main",
+  topic: ScultaSpecTopic = "main",
 ): Promise<string> {
   const cacheKey = `${scultaBin}:${topic}`;
   const cached = specCache.get(cacheKey);
@@ -506,24 +518,32 @@ export async function getScultaSpecTopic(
 }
 
 /**
- * Fetch and cache the essential Sculta-Pipe syntax bundle (core + curves + scene)
+ * Fetch and cache the essential Sculta-Pipe 0.5.1 syntax bundle (core + curves + deform/sculpt + patterns + scene)
  * to pre-inject into headless Pi 3D modeling prompts.
  */
 export async function getScultaSpecBundle(scultaBin: string): Promise<string> {
-  const [mainSpec, curvesSpec, sceneSpec] = await Promise.all([
+  const [mainSpec, curvesSpec, deformSpec, patternsSpec, sceneSpec] = await Promise.all([
     getScultaSpecTopic(scultaBin, "main"),
     getScultaSpecTopic(scultaBin, "curves"),
+    getScultaSpecTopic(scultaBin, "deform"),
+    getScultaSpecTopic(scultaBin, "patterns"),
     getScultaSpecTopic(scultaBin, "scene"),
   ]);
 
   return [
-    "### Sculta-Pipe Core Spec",
+    "### Sculta-Pipe 0.5.1 Core Spec",
     mainSpec,
     "",
-    "### Sculta-Pipe Curves & Sweeps",
+    "### Sculta-Pipe Curves, 2D Booleans & Variable-Scale Sweeps",
     curvesSpec,
     "",
-    "### Sculta-Pipe Multi-Part Scene & Instancing",
+    "### Sculta-Pipe Sculpting, SDF Smooth Booleans (`smooth_add`/`smooth_cut`), `map_surface` & Deform",
+    deformSpec,
+    "",
+    "### Sculta-Pipe Complex Modeling Patterns",
+    patternsSpec,
+    "",
+    "### Sculta-Pipe Multi-Part Scene, Contracts & Instancing",
     sceneSpec,
   ].join("\n");
 }

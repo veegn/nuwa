@@ -1603,6 +1603,38 @@ head_main = sphere(0.08)`,
     assert.match(spreadPrompt.prompt, /outstretched spread wings/i, "Spread-wings avian prompt must NOT force folded wings");
     assert.match(spreadPrompt.prompt, /NO tiny engraved feather noise/i, "Turnaround prompt must guide Sculta-friendly smooth blocks");
 
+    // Verify Sculta 0.5.1 sculpting & relief operators (`smooth_add`, `smooth_cut`, `map_surface`, `ellipsoid`, `capsule`, `hull`, `fillet2d` per-corner, `extrude2d` plane="xz", `deform("noise")`, `sweep` scales+round_tip) compile strictly watertight via SaaS API
+    const sculpt051Source = `# @archetype prop
+# @joint hips 0.00 0.00 0.28
+# @bind main_sculpt hips
+# @bind rock_base hips
+# @bind side_fin hips
+# @bind horn hips
+# @bind crest_hull hips
+units("m")
+_body = revolve([(0, 0.0), (0.18, 0.05), (0.16, 0.35), (0.12, 0.52), (0, 0.56)], segs=32)
+_socket = ellipsoid(0.04, 0.03, 0.035) | move(0.06, -0.14, 0.40)
+_brow = capsule(0.015, 0.08) | rot(0, 90, 0) | move(0, -0.15, 0.46)
+_carved = _body | smooth_cut(_socket, r=0.015, voxel_size=0.012) | smooth_add(_brow, r=0.012, voxel_size=0.012)
+_relief = fillet2d([(-0.04,-0.04,0.01), (0.04,-0.04,0.01), (0.04,0.04,0.01), (-0.04,0.04,0.01)]) | extrude2d(0, 0.012) | move(0, 0, 0.22) | map_surface(_carved, mode="project", dir="front", offset=-0.005)
+main_sculpt = _carved | smooth_add(_relief, r=0.005, voxel_size=0.012) | align_z0(0.0) | smooth(45) | vcolor(low=(0.75,0.68,0.6), high=(0.94,0.89,0.82), axis="z", ao=0.28) | mat("clay", color=(1,1,1), roughness=0.75)
+rock_base = icosphere(0.18, subdiv=3) | scale(1.2, 1.2, 0.28) | deform("noise", amount=0.008, scale=8.0, octaves=3, seed=5) | align_z0(0.0) | flat() | mat("rock", color=(0.45,0.44,0.48), roughness=0.85)
+side_fin = fillet2d([(0,0,0.01), (0.14,0.02,0.02), (0.10,0.16,0.02), (0,0.12,0.01)]) | extrude2d(-0.012, 0.012, plane="xz") | move(0.14, 0, 0.18) | mat("fin", color=(0.88,0.48,0.32), roughness=0.45)
+horn = sweep([(-0.02,0),(0,0.014),(0.02,0),(0,-0.014)], nurbs([(0,0,0.52),(0.08,0,0.64),(0.14,0.04,0.72)], segs=20), scales=[1.0, 0.65, 0.15], twist=20, cap="round_tip") | smooth(45) | mat("horn", color=(0.95,0.82,0.45), roughness=0.35)
+crest_hull = hull([sphere(0.03, at=(0, 0, 0.56)), sphere(0.02, at=(0, 0.08, 0.64)), sphere(0.015, at=(0, -0.05, 0.62))]) | smooth(45) | mat("crest", color=(0.92,0.35,0.22), roughness=0.4)
+`;
+    const sculptRes = await fetch(`${baseUrl}/api/v1/jobs/generate`, {
+      method: "POST",
+      headers: { "Content-Type": "application/json", "X-API-Key": "sk_test_tenant_a" },
+      body: JSON.stringify({ name: "sculpt-051-showcase", scultaSource: sculpt051Source }),
+    });
+    assert.equal(sculptRes.status, 202);
+    const sculptJobId = (await sculptRes.json()).job.id;
+    const doneSculpt = await waitForJobDone(baseUrl, sculptJobId, "sk_test_tenant_a");
+    assert.equal(doneSculpt.status, "succeeded", `Sculta 0.5.1 sculpting showcase failed: ${doneSculpt.error}`);
+    assert.equal(doneSculpt.telemetry?.watertight, true);
+    assert.equal(doneSculpt.telemetry?.checkedParts, 5);
+
     // Verify new `prop`, `mecha`, and upgraded `avian` Golden Templates compile watertight & pass Rig Self-QA via SaaS API
     for (const [tplName, tplPath, expectedArch] of [
       ["prop-lantern", "sculta/templates/prop-object.sculta", "prop"],
@@ -1676,6 +1708,7 @@ head_main = sphere(0.08)`,
             "cloudflare_workers_ai_image_ok",
             "reference_4view_consistency_rubric_and_verify_endpoint_ok",
             "parent_visual_anchor_geometry_anchors_and_cross_version_regression_guard_ok",
+            "sculta_051_sculpting_and_relief_operators_watertight_ok",
           ],
         },
         null,

@@ -1,15 +1,15 @@
 ---
 name: sculta-3d-modeling
-description: 使用 Sculta-Pipe 0.4.7 构建严格水密（WT=ok NM=0 B=0）、多部件分色、高质量造型的 3D 模型（支持人形可绑骨角色、神兽飞禽、有机生物与硬表面道具），并执行强制四视图视觉自检与纠偏闭环。
+description: 使用 Sculta-Pipe 0.5.1 构建严格水密（WT=ok NM=0 B=0）、具备黏土雕刻/曲面浮雕质感、多部件分色、高质量造型的 3D 模型（支持人形可绑骨角色、神兽飞禽、有机生物与硬表面道具），并执行强制四视图视觉自检与纠偏闭环。
 ---
 
 # Sculta 3D 建模与视觉自检规范
 
 > **合规划界**：`sculta-3d` 采用 GPL-3.0 协议，仅作为外部 CLI 工具运行（编译输出 `.glb` / `.png` / `.svg`），绝不可导入或打包进前端 `src/`。
 
-## 1. 语法铁律与防错要点（Sculta 0.4.7）
+## 1. 语法铁律与防错要点（Sculta 0.5.1）
 
-1. **先查再写**：如不确定操作符参数，先调用 `sculta_spec` 工具（或本地 `npx -y sculta-3d spec [curves|scene|deform]`），**严禁凭空猜测语法**。
+1. **先查再写**：如不确定操作符参数，先调用 `sculta_spec` 工具（支持 `main|curves|scene|deform|uv|remesh|patterns|stdlib|limits`），**严禁凭空猜测语法**。
 2. **注释与临时变量**：
    - 注释**只能用 `#`**，严禁 `//`（`//` 是整除运算符）。
    - 临时辅助几何体用 `_` 前缀命名（如 `_wing_half = ...`），`--scene` 不会导出下划线变量。
@@ -25,11 +25,13 @@ description: 使用 Sculta-Pipe 0.4.7 构建严格水密（WT=ok NM=0 B=0）、�
 
 **严禁退化为「散落球体串联 / 糖葫芦」**：绝不允许用一堆不相连或仅点接触的 `sphere()` 串成翅膀、尾羽或身体！必须善用 Sculta-Pipe 的曲线与曲面原语：
 
-- **流线型躯干 / 胸腹 / 器皿**：`revolve([(0, z0), (r1, z1), ..., (0, zn)], segs=36) | scale(sx, sy, sz) | smooth(45)`（首尾半径用 `0` 消除警告并自动封口）。
+- **黏土融合与软挖槽（0.5.1 雕刻核心）**：使用 `smooth_add(other, r=0.02, voxel_size=0.010)`（简写 `sadd`）与 `smooth_cut(other, r=0.018, voxel_size=0.010)`（简写 `scut`）自然融合眉弓、脸颊、肌肉与眼窝凹槽，天然水密 `WT=ok`；`voxel_size` 保持 `>= 0.008` 控制面数。
+- **曲面共形浮雕 / 阴刻（0.5.1 新算子）**：用 `detail | map_surface(target, mode="project"|"wrap"|"radial", dir="front", offset=-0.004)` 把徽章、铠甲饰边、衣领或 `text3d` 共形贴合到弧面，再 `smooth_add`（阳刻）或 `cut`（阴刻）。
+- **流线型躯干 / 胸腹 / 器皿**：`revolve([(0, z0), (r1, z1), ..., (0, zn)], segs=36) | scale(sx, sy, sz) | smooth(45)`、或 `ellipsoid(rx, ry, rz)`、`capsule(r, h)`、`hull([...])`、或双向正交 `fillet2d([(x,y,r),...]) | extrude2d(..., plane="xz"|"yz")` 求 `intersect()`。
 - **弯曲脖颈 / 飘逸尾羽 / 弧形主翼骨 / 龙身 / 触角**：
-  - `bezier([(x0,y0,z0), (x1,y1,z1), ...], segs=24)` 生成 3D 样条路径；
-  - 配合 `sweep(profile2d, path3d, scale_end=0.15)` 扫掠出**由粗渐细的优雅羽片/翼面/尾翎**（例如菱形/叶形截面 `[(-w, 0), (0, t), (w, 0), (0, -t)]`），或 `tube(path3d, r=...)` 扫掠圆管。
-- **层叠羽毛 / 冠羽 / 鳍片 / 硬表面轮廓**：`extrude2d([(x,y), ...], z0, z1)` + `bevel("all", ...)` 或多片渐变角度/长度的 `sweep` 羽片叠层，并通过不同 `mat()` 营造红 → 橙 → 金等丰富色彩层次。
+  - `bezier(...)` / `nurbs(..., segs=24)` 生成 3D 样条路径；
+  - 配合 `sweep(profile2d_8pts, path3d, scales=[0.4, 1.15, 0.85, 0.12], twist=20, cap="round_tip")` 扫掠出**变截面、带扭转与圆润收尖的羽片/翼面/尾翎/发束**，或 `tube(path3d, r=...)` 扫掠圆管。
+- **程序化泥塑/石雕肌理与凹槽着色**：在干净的高细分几何体（如 `icosphere(r, subdiv=3)`）或 `smooth_add` 之前使用 `deform("noise", amount=0.004..0.012, scale=8..16, octaves=3, seed=...)`；配合 `vcolor(low=..., high=..., axis="z", ao=0.28) | mat("name", color=(1,1,1), roughness=0.72)` 烘焙雕刻凹槽 AO。
 - **鸟喙 / 利爪 / 犄角 / 尖刺**：`cone(r0, r1, h, segs=20)` 配合 `rot(rx, ry, rz)` 精准朝向 `-Y`（正面）。
 - **连接处严丝合缝**：相邻部件（头-颈-胸-腹、翼根-胸侧、尾羽根-尾椎、腿-躯干-爪/底座）必须在几何上**深度重叠嵌入 15%~30%**，彻底杜绝任何悬空缝隙！
 

@@ -33,7 +33,7 @@ RUN apt-get update && apt-get install -y --no-install-recommends \
     && rm -rf /var/lib/apt/lists/*
 
 # Install sculta-3d strictly as a standalone external CLI binary (GPL-3.0 boundary)
-RUN npm install -g sculta-3d@0.4.7
+RUN npm install -g sculta-3d@0.5.1
 
 WORKDIR /app
 

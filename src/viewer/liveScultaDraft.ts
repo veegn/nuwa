@@ -645,9 +645,19 @@ export class LiveScultaDraftRenderer {
     // Geometry primitives (all constructed in Sculta Z-up)
     const defaultMat = createDraftMaterial();
 
-    if (name === "sphere") {
+    if (name === "sphere" || name === "icosphere") {
       const r = Math.max(0.002, evalNumber(args.named.r ?? args.positional[0] ?? "0.1", 0.1));
       const mesh = new THREE.Mesh(new THREE.SphereGeometry(r, 22, 16), defaultMat);
+      return { kind: "object", obj: wrapInTransform(mesh) };
+    }
+
+    if (name === "ellipsoid") {
+      const rx = Math.max(0.002, evalNumber(args.named.rx ?? args.positional[0] ?? "0.1", 0.1));
+      const ry = Math.max(0.002, evalNumber(args.named.ry ?? args.positional[1] ?? String(rx), rx));
+      const rz = Math.max(0.002, evalNumber(args.named.rz ?? args.positional[2] ?? String(rx), rx));
+      const geom = new THREE.SphereGeometry(1, 22, 16);
+      geom.scale(rx, ry, rz);
+      const mesh = new THREE.Mesh(geom, defaultMat);
       return { kind: "object", obj: wrapInTransform(mesh) };
     }
 
@@ -713,6 +723,7 @@ export class LiveScultaDraftRenderer {
       if (outerTuples.length < 3) return null;
       const z0 = evalNumber(args.positional[1] ?? "0", 0);
       const z1 = evalNumber(args.positional[2] ?? "0.05", 0.05);
+      const plane = (args.named.plane || "xy").replace(/['"]/g, "").toLowerCase();
       const shape = new THREE.Shape();
       shape.moveTo(outerTuples[0][0] || 0, outerTuples[0][1] || 0);
       for (let i = 1; i < outerTuples.length; i++) {
@@ -722,8 +733,25 @@ export class LiveScultaDraftRenderer {
       const depth = Math.max(0.002, Math.abs(z1 - z0));
       const geom = new THREE.ExtrudeGeometry(shape, { depth, bevelEnabled: false });
       geom.translate(0, 0, Math.min(z0, z1));
+      if (plane === "xz") {
+        geom.rotateX(Math.PI / 2);
+      } else if (plane === "yz") {
+        geom.rotateY(Math.PI / 2);
+        geom.rotateX(Math.PI / 2);
+      }
       const mesh = new THREE.Mesh(geom, defaultMat);
       return { kind: "object", obj: wrapInTransform(mesh) };
+    }
+
+    if (name === "hull") {
+      const listRaw = (args.positional[0] || "").trim().replace(/^\[/, "").replace(/\]$/, "");
+      const items = splitTopLevel(listRaw, ",");
+      const g = new THREE.Group();
+      for (const item of items) {
+        const val = this.evaluateExpr(item, env, macros, depth + 1);
+        if (val && val.kind === "object") g.add(val.obj);
+      }
+      return g.children.length > 0 ? { kind: "object", obj: g } : null;
     }
 
     if (name === "tube") {
@@ -885,7 +913,7 @@ export class LiveScultaDraftRenderer {
       return container;
     }
 
-    if (name === "add" || name === "union") {
+    if (name === "add" || name === "union" || name === "smooth_add" || name === "sadd" || name === "merge") {
       const otherExpr = args.positional[0] || "";
       const otherVal = this.evaluateExpr(otherExpr, env, macros, depth + 1);
       if (otherVal && otherVal.kind === "object") {

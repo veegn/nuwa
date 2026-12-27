@@ -191,7 +191,7 @@ export interface PiAgentRunResult {
 }
 
 const VERIFIED_SCULTA_MINI_EXAMPLE = `
-# Verified Sculta-Pipe 0.4.7 Multi-Part Organic & Rigged Sculpting Idioms (compiles cleanly with --scene --strict):
+# Verified Sculta-Pipe 0.5.1 Multi-Part Organic & Sculpted Rigging Idioms (compiles cleanly with --scene --strict):
 # === Joint & Part Binding Contract (REQUIRED for animated characters, birds, and animals!) ===
 # @joint hips 0.00 0.00 0.34
 # @joint chest 0.00 0.00 0.54
@@ -293,14 +293,17 @@ interface ModelingPipelineContext {
 }
 
 const SCULTA_COMPACT_CHEATSHEET = [
-  "=== SCULTA-PIPE COMPACT SYNTAX & PITFALL GUARD (call `sculta_spec` ONLY if you need advanced operators) ===",
+  "=== SCULTA-PIPE 0.5.1 COMPACT SCULPTING & SYNTAX GUARD (call `sculta_spec` if you need details) ===",
   "- Coordinate space: Z-up, front = `-Y`, left = `-X`, right = `+X`, floor = `z = 0`, units = meters (`units(\"m\")`).",
-  "- Comments: ALWAYS `#`, NEVER `//` (`//` is integer division!).",
-  "- NO Python list comprehensions (`[... for ...]`) and NO `capsule()` (not supported — use explicit point lists, `def` macros, `tube()`, `revolve()`, `sweep()`, `extrude2d()`, `sphere()`, `cone()`).",
-  "- Smooth organic forms: `revolve([(r,z),...], segs=36)`, `sweep(profile_8pts, bezier([...], segs=20), scale_end=0.2)`, `| add(...) | remesh(voxel_size=0.012) | smooth(48)`.",
-  "- Color gradients: `| vcolor(low=(r,g,b), high=(r,g,b), axis=\"z\", ao=0.16) | mat(\"name\", color=(1,1,1), roughness=0.45)` (ALWAYS `color=(1,1,1)` with `vcolor`).",
-  "- NO repetitive micro-texture `inst()` grids (>= 16 items) to fake feathers/fur — causes floating washboard artifacts! Express color/feather shading via smooth sculpted volumes + `vcolor`.",
-  "- Rigging headers: keep `# @archetype`, `# @joint`, and `# @bind <part_name> <joint>` for EVERY named top-level part; keep left/right limbs/wings separate.",
+  "- Comments: ALWAYS `#`, NEVER `//` (`//` is integer division!). Supports list comprehensions `[e for i in range(n) if c]`, `a if c else b`, and multi-line `+`.",
+  "- **Clay & Relief Sculpting (v0.5.1)**:",
+  "  • Seamless clay blends / recessed sockets: `| smooth_add(other, r=0.02, voxel_size=0.010)` (`sadd`), `| smooth_cut(other, r=0.018, voxel_size=0.010)` (`scut`), `| smooth_intersect(other, r=0.02)` (guaranteed `WT=ok`; keep `voxel_size >= 0.008` for speed & <200k faces).",
+  "  • Conformal curved-surface relief/engraving: `detail | map_surface(target, mode=\"project\"|\"wrap\"|\"radial\", dir=\"front\"|\"top\", offset=-0.004)` then `target | smooth_add(mapped, r=0.004)` (emboss) or `target | cut(mapped)` (engrave).",
+  "  • Sculpted silhouettes & hulls: `fillet2d([(x,y,r),...]) | extrude2d(-w/2, w/2, plane=\"xz\"|\"yz\")`, `ellipsoid(rx, ry, rz)`, `capsule(r, h)`, `hull([...])`, `solidify(t)`, `subsurf(levels=1)`.",
+  "  • Organic curves & surface texture: `sweep(profile_8pts, nurbs([...], segs=24), scales=[0.4, 1.1, 0.7, 0.12], twist=20, cap=\"round_tip\")`, `deform(\"lattice\"|\"curve\"|\"bend\"|\"taper\"|\"shear\"|\"noise\", ...)` (NOTE: apply `deform(\"noise\")` on clean subdivided meshes like `icosphere(r, subdiv=3)` or BEFORE `smooth_add` to avoid `--strict` self-intersection!).",
+  "- Crevice AO & shading: `| vcolor(low=(r,g,b), high=(r,g,b), axis=\"z\", ao=0.26) | mat(\"name\", color=(1,1,1), roughness=0.55)` (ALWAYS `color=(1,1,1)` when `vcolor` is applied).",
+  "- NO repetitive floating micro-texture `inst()` grids (>= 16 tiny scales/feathers) — use `smooth_add`/`map_surface`/`vcolor` instead.",
+  "- Rigging headers: keep `# @archetype`, `# @joint`, and `# @bind <part_name> <joint>` for EVERY named top-level part; keep left/right movable limbs/wings separate.",
 ].join("\n");
 
 /**
@@ -447,7 +450,7 @@ function buildAuthoringPrompt(
         ? "1. **STRUCTURAL REBUILD AUTHORIZED (PROTECT MATCHED FEATURES)**: The user explicitly flagged poor reference consistency. Do NOT timidly nudge a few numbers on crude sphere/stick primitives! Reshape defective core silhouettes (use `revolve` for streamlined bodies, smooth 8-point sculpted profiles for wings/crests/tails, ensure wings/accessories sit OUTSIDE the torso X/Y bounding box and are clearly visible from Front, Side, and Back, NEVER paste >= 16 tiny `inst()` scales/feathers to fake surface texture, and seat feet/claws firmly onto the perch/floor) while preserving any already-matched features and grounded coordinates above."
         : "1. **PRESERVE UNTOUCHED QUALITY**: Modify the specific parts, colors, sizes, poses, or accessories requested by the user while preserving ALL already-matched features, untouched body proportions, grounding (`z = 0`), and material quality.",
       "2. **PRESERVE & EXTEND RIGGING**: Keep existing `# @archetype`, `# @joint`, and `# @bind` lines intact. Whenever you add a new named part, add a matching `# @bind <part_name> <nearest_joint>` comment.",
-      "3. **VALID SCULTA SYNTAX ONLY**: Use `#` comments (never `//`), NEVER write Python list comprehensions (`[... for ...]`), and keep movable left/right limbs/ears/wings as separate named parts.",
+      "3. **VALID SCULTA 0.5.1 SYNTAX**: Use `#` comments (never `//`), leverage `smooth_add`/`smooth_cut`, `map_surface`, `fillet2d`+`extrude2d(..., plane=\"xz\"|\"yz\")`, `ellipsoid`, `capsule`, `hull`, and `sweep(..., scales=[...], cap=\"round_tip\")` where helpful, and keep movable left/right limbs/ears/wings as separate named parts.",
       "4. Call `sculta_build_and_qa` to compile and verify `WT=ok NM=0 B=0` and zero `severeWarnings`.",
       `5. Call \`read("preview.png")\` (and \`read("preview_back.png")\` if present) to visually verify the NEW v${editContext.nextVersion} views (Front/Right/Top/ISO/Back) and confirm ZERO regression vs v${editContext.parentVersion}.`,
       "6. End your final reply with `QA_VERDICT: PASS` ONLY if `preview.png` genuinely matches the request and reference with zero glaring defects; otherwise state remaining gaps honestly and end with `QA_VERDICT: NEEDS_REFINEMENT`.",
@@ -476,15 +479,16 @@ function buildAuthoringPrompt(
           "```",
           "",
         ]),
-    "=== ORGANIC SCULPTING & CRAFTSMANSHIP RULES (ANTI-PRIMITIVE QUALITY BAR) ===",
-    "- **NEVER stack raw spheres & cylinders!** Melt organic body clusters (cranium + cheeks + snout, chest + waist + haunch, upper leg + paw) seamlessly via `revolve([...])` or `| add(...) | remesh(voxel_size=0.011) | smooth(55)` so silhouettes read like sculpted vinyl/clay toys.",
-    "- **Use expressive curves & deformations**: use `deform(\"bend\", axis=\"x\", angle=16, subdivs=8)` and `deform(\"taper\", axis=\"z\", factor=...)` for curved ears, bushy teardrop tails (`revolve(...) | deform(\"bend\", ...)`), scarves, capes, horns, and hair tufts.",
-    "- **Use smooth 8+ point cross-sections for `sweep(...)`** (never crude 4-point diamond sticks) and `extrude2d` + `bevel` for crisp props/clothing/pedestals.",
-    "- **NO micro-texture `inst()` grids & NO Python list comprehensions**: NEVER place >= 16 repeated `inst()` scales/feathers to fake fur/feather texture (use smooth sculpted shells + `vcolor` gradients instead), and NEVER write Python `[... for ...]` loops inside lists.",
-    "- **Bake smooth fur/color gradients & subtle crevice AO** on major organic parts via `| vcolor(low=(r,g,b), high=(r,g,b), axis=\"z\", ao=0.16) | mat(\"name\", color=(1.0, 1.0, 1.0), roughness=0.88)` (ALWAYS use `color=(1.0, 1.0, 1.0)` on `mat(...)` when `vcolor` is applied).",
-    "- **Expressive faces**: give eyes tiny bright white catchlight spheres (`eye_catch_left` / `eye_catch_right`) and sculpted brows/muzzle contours; note `capsule()` does NOT exist in Sculta 0.4.7 (use `tube(...)` or scaled `sphere(...)` instead).",
+    "=== SCULTA 0.5.1 ORGANIC SCULPTING, RELIEF & CRAFTSMANSHIP RULES (ANTI-PRIMITIVE QUALITY BAR) ===",
+    "- **NEVER stack raw spheres & cylinders!** Sculpt organic anatomy (cranium + cheeks + brow ridges + recessed eye sockets, chest + waist + haunch, muzzle + nose) with C¹ SDF smooth booleans **`| smooth_add(part, r=0.02, voxel_size=0.010)`** (`sadd`) and **`| smooth_cut(socket, r=0.018, voxel_size=0.010)`** (`scut`), or `revolve([...])` / `hull([...])` / orthogonal `extrude2d(..., plane=\"xz\") | intersect(extrude2d(..., plane=\"yz\"))`.",
+    "- **Conformal surface reliefs & engravings (`map_surface`)**: For curved emblems, armor trim, collars, vents, belts, runes, or `text3d(...)`, build flat 2D/3D detail and project/wrap it conformally onto the curved body with `detail | map_surface(target, mode=\"project\"|\"wrap\"|\"radial\", dir=\"front\", offset=-0.004)`, then `smooth_add` (raised relief) or `cut` (engraving).",
+    "- **Expressive variable-scale curves & FFD**: Use `sweep(profile_8pts, nurbs([...], segs=24), scales=[0.4, 1.15, 0.85, 0.12], twist=20, cap=\"round_tip\")` for dynamic wings, crests, hair locks, horns, scarves, and tails; use `deform(\"bend\"|\"taper\"|\"twist\"|\"shear\"|\"curve\"|\"lattice\", ...)` and `ellipsoid(rx, ry, rz)` / `capsule(r, h)` for organic forms.",
+    "- **Procedural clay/stone/wood relief (`deform(\"noise\")`)**: For rock pedestals, bark, or hand-sculpted clay feel, apply `deform(\"noise\", amount=0.004..0.012, scale=8..16, octaves=3, seed=...)` on clean subdivided meshes (e.g. `icosphere(r, subdiv=3)` or BEFORE `smooth_add` — avoid chaining `noise` AFTER grazing `smooth_add`/`map_surface` overlaps under `--strict`).",
+    "- **NO floating micro-texture `inst()` washboard grids**: NEVER place >= 16 repeated tiny `inst()` scales/feathers on a chest to fake surface texture — use smooth sculpted shells, `smooth_add` layered forms, `map_surface` reliefs, and `vcolor` crevice AO instead.",
+    "- **Bake smooth color gradients & sculptural crevice AO** via `| vcolor(low=(r,g,b), high=(r,g,b), axis=\"z\", ao=0.26) | mat(\"name\", color=(1.0, 1.0, 1.0), roughness=0.78)` (ALWAYS use `color=(1.0, 1.0, 1.0)` on `mat(...)` when `vcolor` is applied).",
+    "- **Expressive faces**: Carve subtle eye sockets via `smooth_cut`, add sculpted brows/cheeks via `smooth_add`, and give glossy eyes bright white catchlight spheres (`eye_catch_left` / `eye_catch_right`).",
     "",
-    "=== SCULTA-PIPE 0.4.7 SYNTAX REFERENCE ===",
+    "=== SCULTA-PIPE 0.5.1 SYNTAX REFERENCE ===",
     scultaSpecBundle,
     "",
     "=== FAST EXECUTION & VISUAL SELF-QA PROTOCOL ===",
@@ -520,10 +524,11 @@ async function createSandboxedPiSession(
 
   const scultaSpecTool = defineTool({
     name: "sculta_spec",
-    label: "Read Sculta-Pipe 0.4.7 Syntax Spec",
+    label: "Read Sculta-Pipe 0.5.1 Syntax Spec",
     description:
-      "Read official Sculta-Pipe 0.4.7 syntax documentation for a topic (`main`, `curves`, `scene`, `deform`, `uv`, `remesh`) without shell access.",
-    promptSnippet: "Inspect Sculta-Pipe 0.4.7 operators and parameters for main/curves/scene/deform/uv/remesh.",
+      "Read official Sculta-Pipe 0.5.1 syntax documentation for a topic (`main`, `curves`, `scene`, `deform`, `uv`, `remesh`, `patterns`, `stdlib`, `limits`) without shell access.",
+    promptSnippet:
+      "Inspect Sculta-Pipe 0.5.1 operators and parameters for main/curves/scene/deform/uv/remesh/patterns/stdlib/limits.",
     parameters: Type.Object({
       topic: Type.Optional(
         Type.Union([
@@ -533,6 +538,9 @@ async function createSandboxedPiSession(
           Type.Literal("deform"),
           Type.Literal("uv"),
           Type.Literal("remesh"),
+          Type.Literal("patterns"),
+          Type.Literal("stdlib"),
+          Type.Literal("limits"),
         ]),
       ),
     }),
