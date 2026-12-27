@@ -293,6 +293,23 @@ async function initStudio() {
   const params = new URLSearchParams(window.location.search);
   const initialModelUrl = params.get("model") || "/nuwa-mascot.glb";
   const initialRigUrl = params.get("rig") || "/nuwa-rig.json";
+  const deepLinkJobId = params.get("job")?.trim() || null;
+  const hasDeepLinkParams =
+    params.has("model") ||
+    params.has("job") ||
+    params.has("action") ||
+    params.has("preset") ||
+    params.has("cam") ||
+    params.has("skeleton") ||
+    params.has("t") ||
+    params.get("drawer") === "1" ||
+    params.get("inspector") === "1" ||
+    params.get("home") === "0";
+  // Landing on `/` opens the Start Hub (Open Existing Asset / Create New) instead of displaying the default mascot!
+  // Standalone Vite :5173 (browser QA) & explicit deep-links keep direct viewport boot cleanly.
+  const shouldShowHomeLauncherOnBoot =
+    params.get("home") === "1" || (window.location.port !== "5173" && !hasDeepLinkParams);
+  let hasLoadedAnyModel = false;
 
   let currentAction: ActionName = (params.get("action") as ActionName) || "idle";
   let currentPreset: MaterialPresetId = (params.get("preset") as MaterialPresetId) || "plush";
@@ -324,6 +341,7 @@ async function initStudio() {
   const applyLiveDraftCode = (fullCode: string, keepBaseVisible = false) => {
     const res = liveDraft.updateFromCode(fullCode, clock.getElapsedTime());
     if (res.partCount > 0) {
+      viewportEmptyStateEl?.classList.add("hidden");
       if (autoRig && !keepBaseVisible) {
         autoRig.root.visible = false;
       }
@@ -605,6 +623,28 @@ async function initStudio() {
   const clock = new THREE.Clock();
 
   // DCC Workbench Elements (Outliner, Inspector, Topbar, Gizmo, Selection)
+  const openHomeLauncherBtn = document.getElementById("btn-open-home-launcher") as HTMLButtonElement;
+  const viewportEmptyStateEl = document.getElementById("viewport-empty-state") as HTMLElement;
+  const emptyOpenHomeBtn = document.getElementById("btn-empty-open-home") as HTMLButtonElement;
+  const emptyLoadDemoBtn = document.getElementById("btn-empty-load-demo") as HTMLButtonElement;
+
+  // Home Start Hub Modal (Choose: Open Existing Asset or Create New)
+  const homeLauncherModal = document.getElementById("home-launcher-modal") as HTMLElement;
+  const closeHomeLauncherBtn = document.getElementById("btn-close-home-launcher") as HTMLButtonElement;
+  const launcherLoadDemoBtn = document.getElementById("btn-launcher-load-demo") as HTMLButtonElement;
+  const launcherApiSettingsBtn = document.getElementById("btn-launcher-api-settings") as HTMLButtonElement;
+  const launcherPromptInput = document.getElementById("launcher-prompt-input") as HTMLTextAreaElement;
+  const launcherAutoRefChk = document.getElementById("launcher-auto-ref") as HTMLInputElement;
+  const launcherStartCreateBtn = document.getElementById("btn-launcher-start-create") as HTMLButtonElement;
+  const launcherNewChatBtn = document.getElementById("btn-launcher-new-chat") as HTMLButtonElement;
+  const launcherNewScultaBtn = document.getElementById("btn-launcher-new-sculta") as HTMLButtonElement;
+  const launcherRefreshBtn = document.getElementById("btn-launcher-refresh") as HTMLButtonElement;
+  const launcherSearchInput = document.getElementById("launcher-search-input") as HTMLInputElement;
+  const launcherAssetsGrid = document.getElementById("launcher-assets-grid") as HTMLElement;
+  const launcherAssetsCount = document.getElementById("launcher-assets-count") as HTMLElement;
+  let latestJobsList: SaasJobDto[] = [];
+  let jobsFetchState: "loading" | "ready" | "auth_needed" | "offline" = "loading";
+
   const topbarAssetName = document.getElementById("topbar-asset-name") as HTMLElement;
   const topbarAssetVer = document.getElementById("topbar-asset-ver") as HTMLElement;
   const topbarJobId = document.getElementById("topbar-job-id") as HTMLButtonElement;
@@ -906,6 +946,10 @@ async function initStudio() {
     });
 
     autoRig = buildAutoRig(gltf.scene, rigConfig);
+    hasLoadedAnyModel = true;
+    viewportEmptyStateEl.classList.add("hidden");
+    topbarAssetVer.classList.remove("hidden");
+    closeHomeLauncherBtn.classList.remove("hidden");
     scene.add(autoRig.root);
     applyMaterialPreset(autoRig.root, currentPreset, currentPartMaterials);
     if (wireframeEnabled) setMeshWireframe(autoRig.root, true);
@@ -1798,6 +1842,7 @@ async function initStudio() {
     }
     topbarAssetName.textContent = job.name;
     topbarAssetVer.textContent = `v${job.version ?? 1}`;
+    topbarAssetVer.classList.remove("hidden");
     topbarJobId.textContent = job.id;
     topbarJobId.dataset.jobId = job.id;
     topbarJobId.classList.remove("hidden");
@@ -2001,24 +2046,221 @@ async function initStudio() {
     }
   };
 
+  const formatRelativeTime = (iso?: string): string => {
+    if (!iso) return "";
+    const ms = Date.now() - new Date(iso).getTime();
+    if (!Number.isFinite(ms) || ms < 0) return "刚刚";
+    const mins = Math.floor(ms / 60000);
+    if (mins < 1) return "刚刚";
+    if (mins < 60) return `${mins} 分钟前`;
+    const hrs = Math.floor(mins / 60);
+    if (hrs < 24) return `${hrs} 小时前`;
+    return `${Math.floor(hrs / 24)} 天前`;
+  };
+
+  const closeHomeLauncher = () => {
+    homeLauncherModal.classList.add("hidden");
+    if (!hasLoadedAnyModel && !liveDraft.active) {
+      viewportEmptyStateEl.classList.remove("hidden");
+    }
+  };
+
+  const openHomeLauncher = () => {
+    closeHomeLauncherBtn.classList.toggle("hidden", !hasLoadedAnyModel);
+    homeLauncherModal.classList.remove("hidden");
+    renderHomeLauncherAssets();
+    if (saasApiAvailable) {
+      void refreshJobs();
+    }
+  };
+
+  const openJobFromLauncher = (job: SaasJobDto) => {
+    closeHomeLauncher();
+    activateRailPanel("create", true);
+    if (job.status === "waiting_for_input" || job.status === "running" || job.status === "queued") {
+      setSaasTab("prompt");
+      watchJobEvents(job.id, job.name, job.mode === "sculta" ? "sculta" : "prompt");
+      return;
+    }
+    void loadJobChainIntoChat(job);
+  };
+
+  const renderHomeLauncherAssets = () => {
+    const q = (launcherSearchInput?.value || "").trim().toLowerCase();
+    const filtered = q
+      ? latestJobsList.filter(
+          (j) => j.name.toLowerCase().includes(q) || j.id.toLowerCase().includes(q),
+        )
+      : latestJobsList;
+    launcherAssetsCount.textContent = String(latestJobsList.length);
+    launcherApiSettingsBtn.classList.toggle(
+      "hidden",
+      jobsFetchState !== "auth_needed" && jobsFetchState !== "offline",
+    );
+
+    if (jobsFetchState === "loading") {
+      launcherAssetsGrid.innerHTML = `<div class="launcher-empty-box">正在连接服务并加载历史资产...</div>`;
+      return;
+    }
+    if (jobsFetchState === "auth_needed") {
+      launcherAssetsGrid.innerHTML = `<div class="launcher-empty-box">当前服务开启了 API Key 鉴权。<br/>请先点击右上角「⚙ 配置 API」填写密钥后加载已有资产。</div>`;
+      return;
+    }
+    if (jobsFetchState === "offline") {
+      launcherAssetsGrid.innerHTML = `<div class="launcher-empty-box">当前处于离线静态预览模式，未检测到后端资产库。<br/>可点击右上角「👁 体验示例模型」或启动 SaaS 服务端。</div>`;
+      return;
+    }
+    if (filtered.length === 0) {
+      launcherAssetsGrid.innerHTML = q
+        ? `<div class="launcher-empty-box">未找到匹配 “${escapeHtmlInline(q)}” 的资产，请尝试其他关键词或 Job ID。</div>`
+        : `<div class="launcher-empty-box">暂无已创建的 3D 资产。<br/>在左侧输入描述即可开始创建你的第一个 3D 角色！</div>`;
+      return;
+    }
+
+    launcherAssetsGrid.innerHTML = "";
+    for (const job of filtered.slice(0, 24)) {
+      const card = document.createElement("button");
+      card.type = "button";
+      card.className = "launcher-asset-card";
+      card.dataset.testid = "launcher-asset-card";
+      card.dataset.jobId = job.id;
+
+      const thumbRaw = job.artifacts["preview.png"] || getJobReferenceThumbUrl(job);
+      const thumbHtml = thumbRaw
+        ? `<img src="${withApiKeyQuery(thumbRaw)}" alt="${escapeHtmlInline(job.name)}" loading="lazy" />`
+        : `<div class="launcher-asset-thumb-empty" aria-hidden="true">🧊</div>`;
+      const rc = job.telemetry?.visualCritique?.scores.referenceConsistency;
+      const scoreHtml =
+        typeof rc === "number" ? `<span class="launcher-asset-score">🎯 ${rc}/100</span>` : "";
+      const verText = `v${job.version ?? 1}`;
+      const jointsMeta = job.telemetry ? `${job.telemetry.jointCount} joints` : job.mode;
+      const timeMeta = formatRelativeTime(job.createdAt);
+
+      card.innerHTML = `
+        <div class="launcher-asset-thumb">
+          ${thumbHtml}
+          <div class="launcher-asset-badges">
+            <span class="asset-ver-badge">${verText}</span>
+            <span class="badge-status badge-${job.status}">${job.status}</span>
+          </div>
+          ${scoreHtml}
+        </div>
+        <div class="launcher-asset-body">
+          <div class="launcher-asset-name" title="${escapeHtmlInline(job.name)}">${escapeHtmlInline(job.name)}</div>
+          <div class="launcher-asset-id">${escapeHtmlInline(job.id)}</div>
+          <div class="launcher-asset-meta">
+            <span>${escapeHtmlInline(jointsMeta)}</span>
+            <span>${escapeHtmlInline(timeMeta)}</span>
+          </div>
+        </div>
+      `;
+      card.addEventListener("click", () => openJobFromLauncher(job));
+      launcherAssetsGrid.appendChild(card);
+    }
+  };
+
+  const loadSampleMascotDemo = async () => {
+    closeHomeLauncher();
+    topbarAssetName.textContent = "Nuwa Mascot (示例)";
+    topbarAssetVer.textContent = "v1";
+    topbarAssetVer.classList.remove("hidden");
+    topbarJobId.classList.add("hidden");
+    await loadAsset("/nuwa-mascot.glb", "/nuwa-rig.json");
+  };
+
+  const startCreateFromLauncher = (overridePrompt?: string) => {
+    const text = (overridePrompt ?? launcherPromptInput.value).trim();
+    if (!text) {
+      launcherPromptInput.focus();
+      return;
+    }
+    autoRefChk.checked = launcherAutoRefChk.checked;
+    launcherPromptInput.value = "";
+    closeHomeLauncher();
+    resetConversationThread();
+    activateRailPanel("create", true);
+    setSaasTab("prompt");
+    void sendConversationalMessage(text);
+  };
+
+  openHomeLauncherBtn.addEventListener("click", openHomeLauncher);
+  emptyOpenHomeBtn.addEventListener("click", openHomeLauncher);
+  emptyLoadDemoBtn.addEventListener("click", () => void loadSampleMascotDemo());
+  launcherLoadDemoBtn.addEventListener("click", () => void loadSampleMascotDemo());
+  closeHomeLauncherBtn.addEventListener("click", closeHomeLauncher);
+  homeLauncherModal.addEventListener("click", (ev) => {
+    if (ev.target === homeLauncherModal && hasLoadedAnyModel) {
+      closeHomeLauncher();
+    }
+  });
+  launcherApiSettingsBtn.addEventListener("click", () => {
+    closeHomeLauncher();
+    openApiSettings();
+  });
+  launcherStartCreateBtn.addEventListener("click", () => startCreateFromLauncher());
+  launcherPromptInput.addEventListener("keydown", (ev) => {
+    if (ev.key === "Enter" && !ev.shiftKey && !ev.isComposing) {
+      ev.preventDefault();
+      startCreateFromLauncher();
+    }
+  });
+  launcherNewChatBtn.addEventListener("click", () => {
+    closeHomeLauncher();
+    resetConversationThread();
+    activateRailPanel("create", true);
+    setSaasTab("prompt");
+    promptInput.focus();
+  });
+  launcherNewScultaBtn.addEventListener("click", () => {
+    closeHomeLauncher();
+    activateRailPanel("create", true);
+    setSaasTab("sculta");
+    scultaInput.focus();
+  });
+  launcherRefreshBtn.addEventListener("click", () => {
+    if (!saasApiAvailable) {
+      void detectSaasBackend();
+    } else {
+      void refreshJobs();
+    }
+  });
+  launcherSearchInput.addEventListener("input", renderHomeLauncherAssets);
+  document.querySelectorAll<HTMLButtonElement>("[data-launcher-starter]").forEach((btn) => {
+    btn.addEventListener("click", () => {
+      const p = btn.dataset.launcherStarter;
+      if (p) startCreateFromLauncher(p);
+    });
+  });
+
   const refreshJobs = async () => {
-    if (!saasApiAvailable) return;
+    if (!saasApiAvailable) {
+      jobsFetchState = "offline";
+      renderHomeLauncherAssets();
+      return;
+    }
     try {
-      const res = await fetch("/api/v1/jobs?limit=25", { headers: getApiHeaders() });
+      const res = await fetch("/api/v1/jobs?limit=30", { headers: getApiHeaders() });
       if (!res.ok) {
         jobsListFullEl.innerHTML = `<li class="jobs-empty">需要有效 API Key (${res.status})</li>`;
         if (res.status === 401) {
+          jobsFetchState = "auth_needed";
           setApiStatusUi("auth_needed", "需 API Key", "需要 API Key（点击前往填写）");
         }
+        renderHomeLauncherAssets();
         return;
       }
       const data = (await res.json()) as { jobs: SaasJobDto[] };
-      if (!data.jobs || data.jobs.length === 0) {
+      latestJobsList = data.jobs || [];
+      jobsFetchState = "ready";
+      renderHomeLauncherAssets();
+      if (latestJobsList.length === 0) {
         jobsListFullEl.innerHTML = '<li class="jobs-empty">暂无任务记录，在对话台输入描述开始创作</li>';
         return;
       }
-      renderJobsIntoList(jobsListFullEl, data.jobs);
+      renderJobsIntoList(jobsListFullEl, latestJobsList);
     } catch {
+      jobsFetchState = "offline";
+      renderHomeLauncherAssets();
       jobsListFullEl.innerHTML = '<li class="jobs-empty">无法连接 SaaS API</li>';
     }
   };
@@ -2391,8 +2633,28 @@ async function initStudio() {
         );
       }
       await refreshJobs();
+      if (deepLinkJobId) {
+        const existing = cachedJobsById.get(deepLinkJobId);
+        if (existing) {
+          void openJobFromLauncher(existing);
+        } else {
+          try {
+            const jr = await fetch(`/api/v1/jobs/${encodeURIComponent(deepLinkJobId)}`, {
+              headers: getApiHeaders(),
+            });
+            if (jr.ok) {
+              const jd = (await jr.json()) as { job?: SaasJobDto };
+              if (jd.job) void openJobFromLauncher(jd.job);
+            }
+          } catch {
+            // Ignore failed deep-link lookup
+          }
+        }
+      }
     } catch {
       saasApiAvailable = false;
+      jobsFetchState = "offline";
+      renderHomeLauncherAssets();
       setApiStatusUi(
         "offline",
         "静态预览",
@@ -3675,6 +3937,11 @@ async function initStudio() {
       closeRefLightbox();
       return;
     }
+    if (ev.key === "Escape" && !homeLauncherModal.classList.contains("hidden") && hasLoadedAnyModel) {
+      ev.preventDefault();
+      closeHomeLauncher();
+      return;
+    }
     const tag = (ev.target as HTMLElement | null)?.tagName;
     if (tag === "INPUT" || tag === "TEXTAREA" || tag === "SELECT") return;
     if (ev.metaKey || ev.ctrlKey || ev.altKey) return;
@@ -3722,10 +3989,17 @@ async function initStudio() {
     }
   });
 
-  // Auto-connect SaaS backend cleanly (skip on standalone Vite :5173 unless ?drawer=1 so qa:browser has zero console errors)
-  if (window.location.port !== "5173" || params.get("drawer") === "1") {
+  // Show Home Start Hub immediately on landing `/` (unless standalone :5173 QA or deep-linked)
+  if (shouldShowHomeLauncherOnBoot) {
+    homeLauncherModal.classList.remove("hidden");
+    renderHomeLauncherAssets();
+  }
+
+  // Auto-connect SaaS backend cleanly (skip on standalone Vite :5173 unless ?drawer=1 or ?home=1 so qa:browser has zero console errors)
+  if (window.location.port !== "5173" || params.get("drawer") === "1" || params.get("home") === "1") {
     void detectSaasBackend();
   } else {
+    jobsFetchState = "offline";
     setApiStatusUi("offline", "静态预览", "静态预览模式（独立前端展示）");
   }
 
@@ -3952,7 +4226,15 @@ async function initStudio() {
         }
       }
 
-      await loadAsset(initialModelUrl, initialRigUrl);
+      if (shouldShowHomeLauncherOnBoot || deepLinkJobId) {
+        // Keep the 3D stage clean until the user opens an existing asset, creates a new one, or opts into the sample demo!
+        telemetryEl.textContent = "等待打开或创建资产";
+      } else {
+        topbarAssetName.textContent = params.get("model") ? "Custom Asset" : "Nuwa Mascot";
+        topbarAssetVer.textContent = "v1";
+        topbarAssetVer.classList.remove("hidden");
+        await loadAsset(initialModelUrl, initialRigUrl);
+      }
     } catch (err) {
       console.error("[NuwaStudio] WebGL init failed:", err);
       showWebglFallback(

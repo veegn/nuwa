@@ -15,15 +15,23 @@
       <!-- TOP DCC HEADER BAR -->
       <header class="dcc-topbar">
         <div class="topbar-left">
-          <h1 class="brand-compact">
-            <span class="brand-dot" aria-hidden="true"></span>
-            <span class="brand-name">NUWA</span>
-            <span class="brand-tag">3D STUDIO</span>
-          </h1>
+          <button
+            class="brand-home-btn"
+            id="btn-open-home-launcher"
+            data-testid="btn-open-home-launcher"
+            type="button"
+            title="返回启动首页（打开已有资产或新建资产）"
+          >
+            <h1 class="brand-compact">
+              <span class="brand-dot" aria-hidden="true"></span>
+              <span class="brand-name">NUWA</span>
+              <span class="brand-tag">3D STUDIO</span>
+            </h1>
+          </button>
           <span class="topbar-divider" aria-hidden="true"></span>
           <div class="asset-breadcrumb" id="asset-breadcrumb">
-            <span class="asset-title" id="topbar-asset-name">Nuwa Mascot</span>
-            <span class="asset-ver-badge" id="topbar-asset-ver">v1</span>
+            <span class="asset-title" id="topbar-asset-name">未打开资产</span>
+            <span class="asset-ver-badge hidden" id="topbar-asset-ver">v1</span>
             <button
               class="job-id-pill hidden"
               id="topbar-job-id"
@@ -473,6 +481,23 @@
         <main class="viewport-stage" id="viewport-stage">
           <canvas id="studio-canvas"></canvas>
 
+          <!-- Clean Empty-Stage Prompt (shown when entering Create mode with no 3D asset loaded yet) -->
+          <div class="viewport-empty-state hidden" id="viewport-empty-state" data-testid="viewport-empty-state">
+            <div class="viewport-empty-card">
+              <div class="viewport-empty-icon" aria-hidden="true">✦</div>
+              <h3>等待创建或打开 3D 资产</h3>
+              <p>在左侧对话框输入描述开始 AI 建模，或打开已有历史资产进入 3D 视口预览与精修。</p>
+              <div class="viewport-empty-actions">
+                <button class="btn btn-primary btn-compact" id="btn-empty-open-home" type="button">
+                  📂 选择已有资产
+                </button>
+                <button class="btn btn-compact" id="btn-empty-load-demo" type="button">
+                  👁 加载示例模型
+                </button>
+              </div>
+            </div>
+          </div>
+
           <!-- Graceful WebGL Fallback Overlay (P0: keeps UI 100% responsive if WebGL fails or loses context) -->
           <div class="webgl-fallback hidden" id="webgl-fallback" data-testid="webgl-fallback" role="alert">
             <div class="webgl-fallback-card">
@@ -802,6 +827,176 @@
           </div>
           <div class="ref-consistency-summary" id="ref-consistency-summary"></div>
           <div class="ref-consistency-lists" id="ref-consistency-lists"></div>
+        </div>
+      </div>
+    </div>
+
+    <!-- HOME START HUB (Open Existing Asset or Create New 3D Asset — replaces default mascot on landing) -->
+    <div
+      class="home-launcher-backdrop hidden"
+      id="home-launcher-modal"
+      data-testid="home-launcher-modal"
+      role="dialog"
+      aria-modal="true"
+      aria-labelledby="home-launcher-heading"
+    >
+      <div class="home-launcher-dialog">
+        <header class="home-launcher-header">
+          <div class="home-launcher-brand">
+            <span class="brand-dot" aria-hidden="true"></span>
+            <div>
+              <h2 id="home-launcher-heading">Nuwa 3D Studio</h2>
+              <p class="home-launcher-subtitle">选择打开已有 3D 资产继续精修，或创建一个全新的程序化绑骨模型</p>
+            </div>
+          </div>
+          <div class="home-launcher-header-actions">
+            <button
+              class="btn btn-compact"
+              id="btn-launcher-load-demo"
+              data-testid="btn-launcher-load-demo"
+              type="button"
+              title="加载内置 Nuwa Mascot 示例模型体验 3D 视口与动作"
+            >
+              👁 体验示例模型
+            </button>
+            <button
+              class="btn btn-compact hidden"
+              id="btn-launcher-api-settings"
+              type="button"
+            >
+              ⚙ 配置 API
+            </button>
+            <button
+              class="icon-btn hidden"
+              id="btn-close-home-launcher"
+              data-testid="btn-close-home-launcher"
+              type="button"
+              aria-label="返回当前工作台"
+              title="返回当前工作台 (Esc)"
+            >
+              <svg width="16" height="16" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" aria-hidden="true">
+                <path d="M4 4l8 8M12 4l-8 8" />
+              </svg>
+            </button>
+          </div>
+        </header>
+
+        <div class="home-launcher-grid">
+          <!-- LEFT COLUMN: CREATE NEW ASSET -->
+          <section class="launcher-col launcher-create-col" aria-label="新增 3D 资产">
+            <div class="launcher-col-head">
+              <h3>✨ 新增 3D 资产</h3>
+              <span class="launcher-col-tag">AI 建模 / Sculta</span>
+            </div>
+
+            <div class="launcher-quick-box">
+              <textarea
+                id="launcher-prompt-input"
+                data-testid="launcher-prompt-input"
+                rows="3"
+                placeholder="描述你想生成的 3D 模型，例如：一只戴着护目镜和围巾的 Q 版四足小柴犬..."
+              ></textarea>
+              <div class="launcher-quick-bar">
+                <label class="checkbox-label" title="自动先用图像模型生成四视图参考图，再按四视图雕塑 3D 模型">
+                  <input id="launcher-auto-ref" type="checkbox" checked />
+                  <span>先生成四视图参考</span>
+                </label>
+                <button
+                  class="btn btn-primary"
+                  id="btn-launcher-start-create"
+                  data-testid="btn-launcher-start-create"
+                  type="button"
+                >
+                  ✨ 开始 AI 创作
+                </button>
+              </div>
+            </div>
+
+            <div class="launcher-mode-cards">
+              <button
+                class="launcher-mode-card"
+                id="btn-launcher-new-chat"
+                data-testid="btn-launcher-new-chat"
+                type="button"
+              >
+                <span class="launcher-mode-icon">🤖</span>
+                <div>
+                  <strong>新建 AI 对话建模</strong>
+                  <small>进入空白对话台，支持参考图与多轮精修</small>
+                </div>
+              </button>
+              <button
+                class="launcher-mode-card"
+                id="btn-launcher-new-sculta"
+                data-testid="btn-launcher-new-sculta"
+                type="button"
+              >
+                <span class="launcher-mode-icon">&lt;/&gt;</span>
+                <div>
+                  <strong>Sculta 代码直编</strong>
+                  <small>直接编写或粘贴参数化脚本编译水密 GLB</small>
+                </div>
+              </button>
+            </div>
+
+            <div class="launcher-presets">
+              <div class="launcher-presets-label">快速起稿预设</div>
+              <div class="launcher-preset-chips">
+                <button
+                  class="launcher-preset-chip"
+                  type="button"
+                  data-launcher-starter="生成一个Q版可爱的四足小柴犬角色，佩戴暖橙色围巾，四肢自然着地且可摇尾"
+                >
+                  🐕 Q 版四足小柴犬
+                </button>
+                <button
+                  class="launcher-preset-chip"
+                  type="button"
+                  data-launcher-starter="生成一个学院风圆润小熊手办，穿鼠尾草青毛衣配暖橙围巾"
+                >
+                  🧸 学院风小熊手办
+                </button>
+                <button
+                  class="launcher-preset-chip"
+                  type="button"
+                  data-launcher-starter="一只展翅停栖在黑曜石底座上的火焰金色凤凰雕塑"
+                >
+                  🦅 展翅金色凤凰
+                </button>
+              </div>
+            </div>
+          </section>
+
+          <!-- RIGHT COLUMN: OPEN EXISTING ASSETS -->
+          <section class="launcher-col launcher-assets-col" aria-label="打开已有资产">
+            <div class="launcher-col-head">
+              <div class="launcher-assets-title">
+                <h3>📂 打开已有资产</h3>
+                <span class="launcher-count-pill" id="launcher-assets-count">0</span>
+              </div>
+              <button
+                class="btn-link"
+                id="btn-launcher-refresh"
+                data-testid="btn-launcher-refresh"
+                type="button"
+              >
+                ↻ 刷新
+              </button>
+            </div>
+
+            <div class="launcher-search-row">
+              <input
+                id="launcher-search-input"
+                data-testid="launcher-search-input"
+                type="text"
+                placeholder="搜索资产名称或完整 jobId..."
+              />
+            </div>
+
+            <div class="launcher-assets-grid" id="launcher-assets-grid" data-testid="launcher-assets-grid">
+              <div class="launcher-empty-box">正在加载已有资产列表...</div>
+            </div>
+          </section>
         </div>
       </div>
     </div>
