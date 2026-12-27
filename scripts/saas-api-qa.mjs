@@ -39,9 +39,13 @@ import {
   applyRigAutoPatch,
   runRigQaValidation,
 } from "../dist-server/services/rigQaValidator.js";
-import { analyzeGeometryQuality, parseRigMetadata } from "../dist-server/services/scultaCompiler.js";
+import {
+  analyzeGeometryQuality,
+  extractParentGeometryAnchors,
+  parseRigMetadata,
+} from "../dist-server/services/scultaCompiler.js";
 import { SqliteJobStore } from "../dist-server/services/jobStore.js";
-import { SaasJobManager } from "../dist-server/services/jobManager.js";
+import { evaluateVersionComparison, SaasJobManager } from "../dist-server/services/jobManager.js";
 import { markStageResumed, runStagePipeline } from "../dist-server/services/modelingPipeline.js";
 import {
   buildDeterministicCritique,
@@ -1140,6 +1144,7 @@ async function main() {
 
     // 15.3 Verify REAL VLM 3-Image Path (Reference + Quad Preview + Back View) + Auto-Refine Below Threshold
     let capturedVisionImages = 0;
+    let capturedPromptText = "";
     let mockVlmConsistencyScore = 84;
     const mockVlmServer = http.createServer((vReq, vRes) => {
       if (vReq.method === "POST" && (vReq.url || "").includes("/chat/completions")) {
@@ -1151,9 +1156,18 @@ async function main() {
           try {
             const payload = JSON.parse(raw || "{}");
             const msgs = Array.isArray(payload.messages) ? payload.messages : [];
+            capturedVisionImages = 0;
+            capturedPromptText = "";
             for (const m of msgs) {
-              if (Array.isArray(m.content)) {
+              if (typeof m.content === "string") {
+                capturedPromptText += `\n${m.content}`;
+              } else if (Array.isArray(m.content)) {
                 capturedVisionImages += m.content.filter((p) => p?.type === "image_url").length;
+                for (const p of m.content) {
+                  if (p?.type === "text" && typeof p.text === "string") {
+                    capturedPromptText += `\n${p.text}`;
+                  }
+                }
               }
             }
           } catch {
@@ -1276,6 +1290,73 @@ async function main() {
         assert.equal(dupVerifyRes.status, 200);
         const dupVerifyJson = await dupVerifyRes.json();
         assert.equal(dupVerifyJson.autoRefineJob, null, "Must not fork a duplicate auto-refine job for the same parent");
+
+        // Verify 4-Image Before/After VLM Critique + Cross-Version Regression Guard + Best-of-N Auto-Refine Fork Base!
+        const regChildId = lowVerifyJson.autoRefineJob.id;
+        await waitForJobDone(baseUrl, regChildId, "sk_test_tenant_a");
+        const v1Dir = path.join(tmpDataDir, "tenants", "tenant_a", "jobs", jobId);
+        const v2Dir = path.join(tmpDataDir, "tenants", "tenant_a", "jobs", regChildId);
+        fs.copyFileSync(path.join(v1Dir, "model.glb"), path.join(v2Dir, "model.glb"));
+        fs.copyFileSync(path.join(v1Dir, "preview.png"), path.join(v2Dir, "preview.png"));
+        fs.copyFileSync(path.join(v1Dir, "preview_back.png"), path.join(v2Dir, "preview_back.png"));
+        fs.copyFileSync(path.join(v1Dir, "rig.json"), path.join(v2Dir, "rig.json"));
+        const v2JobJsonPath = path.join(v2Dir, "job.json");
+        const v2Record = JSON.parse(fs.readFileSync(v2JobJsonPath, "utf8"));
+        v2Record.status = "succeeded";
+        v2Record.error = undefined;
+        v2Record.telemetry = {
+          watertight: true,
+          checkedParts: 10,
+          jointCount: 15,
+          rigQa: { ok: true, score: 100, unboundCount: 0 },
+        };
+        const dbProbe = new SqliteJobStore(tmpDataDir);
+        try {
+          dbProbe.saveJob(v2Record);
+        } finally {
+          dbProbe.close();
+        }
+        fs.writeFileSync(v2JobJsonPath, JSON.stringify(v2Record, null, 2), "utf8");
+
+        mockVlmConsistencyScore = 26;
+        const v2VerifyRes = await fetch(`${baseUrl}/api/v1/jobs/${regChildId}/verify-reference`, {
+          method: "POST",
+          headers: { "Content-Type": "application/json", "X-API-Key": "sk_test_tenant_a" },
+          body: JSON.stringify({ referenceConsistencyThreshold: 50, autoRefineIfBelow: true }),
+        });
+        assert.equal(v2VerifyRes.status, 200);
+        const v2VerifyJson = await v2VerifyRes.json();
+        assert.equal(
+          capturedVisionImages,
+          4,
+          "Edit job VLM verification must receive 4 images: reference + parent BEFORE + current AFTER + back view",
+        );
+        assert.ok(
+          capturedPromptText.includes("主色调一致"),
+          "Edit job VLM prompt must include parent's matchedFeatures as preserved features",
+        );
+        assert.ok(
+          capturedPromptText.includes("BEFORE/AFTER EDIT REGRESSION AUDIT"),
+          "Edit job VLM system prompt must activate BEFORE/AFTER regression audit",
+        );
+        const vcmp = v2VerifyJson.job?.telemetry?.versionComparison;
+        assert.equal(vcmp?.regressed, true, "v2 score 26 < v1 score 38 must flag versionComparison.regressed=true");
+        assert.equal(vcmp?.bestLineageJobId, jobId, "bestLineageJobId must point back to higher-scoring v1");
+        assert.equal(vcmp?.referenceConsistencyDelta, -12, "referenceConsistencyDelta must equal 26 - 38 = -12");
+        assert.ok(
+          v2VerifyJson.autoRefineJob?.id?.startsWith("job_"),
+          "Regressed v2 below threshold must auto-fork retry #2",
+        );
+        assert.equal(
+          v2VerifyJson.autoRefineJob.parentJobId,
+          jobId,
+          "Cross-Version Best-of-N auto-refine MUST fork v3 from best ancestor v1 instead of regressed v2!",
+        );
+        assert.equal(
+          v2VerifyJson.autoRefineJob.version,
+          (lowVerifyJson.autoRefineJob.version ?? 2) + 1,
+          "Forking from v1 after a higher version exists in lineage must monotonically increment version (never collide)",
+        );
       } finally {
         config.enablePiAgent = prevPiEnabled;
       }
@@ -1439,6 +1520,82 @@ breast_scales = inst(_s, at=[${Array.from({ length: 20 }, (_, i) => `(0,-0.2,${(
       "partBoundsSummary must expose parsed part BBoxes for VLM critic & refine",
     );
 
+    // Verify Pre-Edit Geometry Anchor Extraction & Cross-Version Regression Evaluator
+    const anchors = extractParentGeometryAnchors({
+      scultaSource: `# @archetype avian
+# @joint hips 0.00 0.00 0.34
+# @joint head 0.00 -0.14 0.86
+# @bind body hips
+# @bind head_main head
+body = sphere(0.15)
+head_main = sphere(0.08)`,
+      partBoundsSummary: [
+        "body: X[-0.15..0.15] Y[-0.15..0.15] Z[0.19..0.49]",
+        "head_main: X[-0.08..0.08] Y[-0.22..-0.06] Z[0.78..0.94]",
+      ],
+      sceneBounds: { minX: -0.15, maxX: 0.15, minY: -0.22, maxY: 0.15, minZ: 0.0, maxZ: 0.94 },
+    });
+    assert.ok(anchors.overallBoundsLine?.includes("H=0.940m"), "Parent geometry anchor must include exact height");
+    assert.equal(anchors.partBoundsSummary.length, 2);
+    assert.equal(anchors.jointAnchors.length, 2);
+    assert.equal(anchors.boundPartsCount, 2);
+
+    const mockV1 = {
+      id: "job_v1",
+      version: 1,
+      status: "succeeded",
+      telemetry: {
+        watertight: true,
+        checkedParts: 10,
+        jointCount: 12,
+        rigQa: { ok: true, score: 96, unboundCount: 0 },
+        visualCritique: {
+          mode: "vlm",
+          verificationStatus: "verified",
+          pass: false,
+          threshold: 75,
+          scores: { silhouette: 60, proportion: 60, partSeparation: 70, grounding: 95, palette: 70, referenceConsistency: 58, overall: 66 },
+          summary: "v1",
+          issues: [],
+          elapsedMs: 1000,
+        },
+      },
+    };
+    const mockV2Improved = {
+      ...mockV1,
+      id: "job_v2_good",
+      version: 2,
+      parentJobId: "job_v1",
+      telemetry: {
+        ...mockV1.telemetry,
+        visualCritique: {
+          ...mockV1.telemetry.visualCritique,
+          scores: { ...mockV1.telemetry.visualCritique.scores, referenceConsistency: 76, overall: 78 },
+        },
+      },
+    };
+    const improvedCmp = evaluateVersionComparison(mockV2Improved, mockV1, [mockV1, mockV2Improved]);
+    assert.equal(improvedCmp?.regressed, false, "Improved v2 must NOT trigger regression warning");
+    assert.equal(improvedCmp?.bestLineageJobId, "job_v2_good");
+
+    const mockV2Regressed = {
+      ...mockV1,
+      id: "job_v2_bad",
+      version: 2,
+      parentJobId: "job_v1",
+      telemetry: {
+        ...mockV1.telemetry,
+        visualCritique: {
+          ...mockV1.telemetry.visualCritique,
+          scores: { ...mockV1.telemetry.visualCritique.scores, referenceConsistency: 41, overall: 52 },
+        },
+      },
+    };
+    const regressedCmp = evaluateVersionComparison(mockV2Regressed, mockV1, [mockV1, mockV2Regressed]);
+    assert.equal(regressedCmp?.regressed, true, "Regressed v2 (58->41) must trigger regression warning");
+    assert.equal(regressedCmp?.bestLineageJobId, "job_v1");
+    assert.equal(regressedCmp?.referenceConsistencyDelta, -17);
+
     // Verify spread-wings avian prompt preserves user pose instead of forcing "neatly folded"
     const spreadPrompt = buildTurnaroundImagePrompt("一只展翅停栖在黑曜石底座上的火焰金色凤凰雕塑", {
       archetype: "avian",
@@ -1518,6 +1675,7 @@ breast_scales = inst(_s, at=[${Array.from({ length: 20 }, (_, i) => `(0,-0.2,${(
             "persistent_conversations_lineage_cancel_queue_isolation_ok",
             "cloudflare_workers_ai_image_ok",
             "reference_4view_consistency_rubric_and_verify_endpoint_ok",
+            "parent_visual_anchor_geometry_anchors_and_cross_version_regression_guard_ok",
           ],
         },
         null,

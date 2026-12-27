@@ -9,6 +9,7 @@ import { spawn } from "node:child_process";
 import fs from "node:fs";
 import path from "node:path";
 import { runRigQaValidation, type RigQaReport } from "./rigQaValidator.js";
+import { inspectGlbBounds } from "./glbKitbasher.js";
 
 export interface WatertightPartReport {
   line: string;
@@ -73,7 +74,101 @@ export interface RigMetadata {
   };
   joints: Record<string, { sculta: [number, number, number]; three: [number, number, number] }>;
   partToJoint: Record<string, string>;
+  sceneBounds?: SceneBounds | null;
+  partBoundsSummary?: string[];
   rigQa?: RigQaReport;
+}
+
+export interface ParentGeometryAnchors {
+  overallBoundsLine?: string;
+  partBoundsSummary: string[];
+  jointAnchors: string[];
+  boundPartsCount: number;
+  namedParts: string[];
+}
+
+/**
+ * Extract structured geometric & joint anchors from a parent version's `source.sculta`,
+ * persisted compile telemetry / `rig.json`, or fallback `model.glb` bounds.
+ * Fed into edit/refine prompts so even full-file rewrites stay anchored to parent proportions,
+ * grounding (z=0), and joint coordinates.
+ */
+export function extractParentGeometryAnchors(options: {
+  scultaSource: string;
+  partBoundsSummary?: string[];
+  sceneBounds?: SceneBounds | null;
+  rigJson?: Partial<RigMetadata> | null;
+  glbPath?: string;
+}): ParentGeometryAnchors {
+  const parsedRig = parseRigMetadata(options.scultaSource || "", "parent");
+  const jointsSource =
+    options.rigJson?.joints && Object.keys(options.rigJson.joints).length > 0
+      ? options.rigJson.joints
+      : parsedRig.joints;
+  const partToJoint =
+    options.rigJson?.partToJoint && Object.keys(options.rigJson.partToJoint).length > 0
+      ? options.rigJson.partToJoint
+      : parsedRig.partToJoint;
+
+  const jointAnchors = Object.entries(jointsSource)
+    .slice(0, 18)
+    .map(([jName, pos]) => {
+      const [x, y, z] = pos.sculta;
+      return `${jName}: (${Number(x).toFixed(3)}, ${Number(y).toFixed(3)}, ${Number(z).toFixed(3)})`;
+    });
+
+  const namedParts: string[] = [];
+  for (const line of (options.scultaSource || "").split(/\r?\n/)) {
+    const m = line.match(/^([a-zA-Z][a-zA-Z0-9_]*)\s*=/);
+    if (m && !m[1].startsWith("_")) namedParts.push(m[1]);
+  }
+  const uniqueParts = [...new Set(namedParts)].slice(0, 24);
+
+  const partBoundsSummary =
+    options.partBoundsSummary && options.partBoundsSummary.length > 0
+      ? options.partBoundsSummary.slice(0, 16)
+      : options.rigJson?.partBoundsSummary && options.rigJson.partBoundsSummary.length > 0
+        ? options.rigJson.partBoundsSummary.slice(0, 16)
+        : [];
+
+  let bounds: SceneBounds | null =
+    options.sceneBounds ?? options.rigJson?.sceneBounds ?? null;
+
+  // Fallback for legacy jobs that don't have persisted sceneBounds yet: read raw GLB bounds in <5ms
+  if (!bounds && options.glbPath && fs.existsSync(options.glbPath)) {
+    try {
+      const rep = inspectGlbBounds(options.glbPath);
+      const [minX, minYThree, minZThree] = rep.rawMinYUp;
+      const [maxX, maxYThree, maxZThree] = rep.rawMaxYUp;
+      // Three.js (x, y, z) -> Sculta Z-up (x, -z, y)
+      bounds = {
+        minX,
+        maxX,
+        minY: -maxZThree,
+        maxY: -minZThree,
+        minZ: minYThree,
+        maxZ: maxYThree,
+      };
+    } catch {
+      bounds = null;
+    }
+  }
+
+  let overallBoundsLine: string | undefined;
+  if (bounds) {
+    const w = Math.max(0, bounds.maxX - bounds.minX);
+    const d = Math.max(0, bounds.maxY - bounds.minY);
+    const h = Math.max(0, bounds.maxZ - bounds.minZ);
+    overallBoundsLine = `X[${bounds.minX.toFixed(3)}..${bounds.maxX.toFixed(3)}] (W=${w.toFixed(3)}m), Y[${bounds.minY.toFixed(3)}..${bounds.maxY.toFixed(3)}] (D=${d.toFixed(3)}m), Z[${bounds.minZ.toFixed(3)}..${bounds.maxZ.toFixed(3)}] (H=${h.toFixed(3)}m, floor minZ=${bounds.minZ.toFixed(3)}m)`;
+  }
+
+  return {
+    ...(overallBoundsLine ? { overallBoundsLine } : {}),
+    partBoundsSummary,
+    jointAnchors,
+    boundPartsCount: Object.keys(partToJoint).length,
+    namedParts: uniqueParts,
+  };
 }
 
 const specCache = new Map<string, string>();
@@ -608,6 +703,10 @@ export async function compileScultaInJobDir(options: {
   }
 
   rigMeta.watertight = ok;
+  rigMeta.sceneBounds = quality.bounds;
+  if (quality.partBoundsSummary && quality.partBoundsSummary.length > 0) {
+    rigMeta.partBoundsSummary = quality.partBoundsSummary;
+  }
   rigMeta.rigQa = rigQa;
   fs.writeFileSync(rigPath, `${JSON.stringify(rigMeta, null, 2)}\n`, "utf8");
 

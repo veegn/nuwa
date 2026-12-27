@@ -23,6 +23,15 @@ export interface AgentArtifactAction {
   onClick?: () => void;
 }
 
+export interface AgentRegressionNotice {
+  title: string;
+  detail: string;
+  bestLabel: string;
+  isViewingBest: boolean;
+  onRollback: () => void;
+  onCompare?: () => void;
+}
+
 export function escapeHtml(raw: string): string {
   return raw
     .replace(/&/g, "&amp;")
@@ -119,6 +128,7 @@ export interface AgentTurnView {
     onPreview?: (item: T) => void,
   ) => void;
   renderArtifacts: (actions: AgentArtifactAction[], noteText?: string) => void;
+  renderRegressionBanner: (notice: AgentRegressionNotice | null) => void;
   renderSuggestions: (
     items: Array<{ label: string; prompt: string }>,
     onPick: (prompt: string) => void,
@@ -235,6 +245,11 @@ export function createAssistantTurnView(initialReply = ""): AgentTurnView {
   hitlSlotEl.className = "chat-hitl-box hidden";
   hitlSlotEl.dataset.testid = "hitl-gate-card";
   card.appendChild(hitlSlotEl);
+
+  const regressionEl = document.createElement("div");
+  regressionEl.className = "chat-regression-banner hidden";
+  regressionEl.dataset.testid = "regression-banner";
+  card.appendChild(regressionEl);
 
   const artifactsRow = document.createElement("div");
   artifactsRow.className = "chat-artifacts-row hidden";
@@ -482,6 +497,49 @@ export function createAssistantTurnView(initialReply = ""): AgentTurnView {
       } else {
         attributionEl.classList.add("hidden");
       }
+    },
+    renderRegressionBanner(notice: AgentRegressionNotice | null) {
+      regressionEl.innerHTML = "";
+      if (!notice) {
+        regressionEl.classList.add("hidden");
+        return;
+      }
+      regressionEl.classList.remove("hidden");
+      const headEl = document.createElement("div");
+      headEl.className = "regression-banner-title";
+      headEl.textContent = notice.title;
+      const detailEl = document.createElement("div");
+      detailEl.className = "regression-banner-detail";
+      detailEl.textContent = notice.detail;
+      const actionsEl = document.createElement("div");
+      actionsEl.className = "regression-banner-actions";
+
+      const rollbackBtn = document.createElement("button");
+      rollbackBtn.type = "button";
+      rollbackBtn.className = notice.isViewingBest
+        ? "btn-regression-rollback active"
+        : "btn-regression-rollback";
+      rollbackBtn.dataset.testid = "btn-rollback-best";
+      rollbackBtn.disabled = notice.isViewingBest;
+      rollbackBtn.textContent = notice.isViewingBest
+        ? `✓ 当前正在使用最佳版本 (${notice.bestLabel})`
+        : `↩ 切回最佳版本 (${notice.bestLabel})`;
+      rollbackBtn.addEventListener("click", notice.onRollback);
+      actionsEl.appendChild(rollbackBtn);
+
+      if (notice.onCompare) {
+        const cmpBtn = document.createElement("button");
+        cmpBtn.type = "button";
+        cmpBtn.className = "btn-regression-compare";
+        cmpBtn.dataset.testid = "btn-regression-compare";
+        cmpBtn.textContent = "⚖️ 对比差异";
+        cmpBtn.addEventListener("click", notice.onCompare);
+        actionsEl.appendChild(cmpBtn);
+      }
+
+      regressionEl.appendChild(headEl);
+      regressionEl.appendChild(detailEl);
+      regressionEl.appendChild(actionsEl);
     },
     renderSuggestions(items, onPick) {
       suggestionsRow.innerHTML = "";

@@ -2585,6 +2585,95 @@ button:disabled {
   gap: 6px;
 }
 
+/* Cross-Version Regression Guard Banner */
+.chat-regression-banner {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+  padding: 9px 10px;
+  border-radius: 9px;
+  background: rgba(242, 204, 143, 0.11);
+  border: 1px solid rgba(242, 204, 143, 0.42);
+  color: #f7e4be;
+}
+
+.regression-banner-title {
+  font-size: 11.5px;
+  font-weight: 600;
+  color: #f2cc8f;
+  line-height: 1.35;
+}
+
+.regression-banner-detail {
+  font-size: 11px;
+  color: rgba(247, 228, 190, 0.88);
+  line-height: 1.45;
+}
+
+.regression-banner-actions {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 6px;
+  margin-top: 2px;
+}
+
+.btn-regression-rollback,
+.btn-regression-compare {
+  font-size: 11px;
+  font-weight: 500;
+  padding: 5px 10px;
+  min-height: 28px;
+  border-radius: 7px;
+  cursor: pointer;
+  transition: background 0.15s ease, border-color 0.15s ease;
+}
+
+.btn-regression-rollback {
+  background: rgba(224, 122, 95, 0.22);
+  border: 1px solid rgba(224, 122, 95, 0.65);
+  color: #ffe3d8;
+}
+
+.btn-regression-rollback:hover:not(:disabled) {
+  background: rgba(224, 122, 95, 0.36);
+  border-color: var(--accent);
+}
+
+.btn-regression-rollback.active,
+.btn-regression-rollback:disabled {
+  background: rgba(129, 178, 154, 0.22);
+  border-color: rgba(129, 178, 154, 0.62);
+  color: #d6f5e3;
+  opacity: 1;
+  cursor: default;
+}
+
+.btn-regression-compare {
+  background: rgba(255, 255, 255, 0.06);
+  border: 1px solid rgba(242, 204, 143, 0.35);
+  color: #f7e4be;
+}
+
+.btn-regression-compare:hover {
+  background: rgba(242, 204, 143, 0.18);
+  border-color: #f2cc8f;
+}
+
+.ref-regression-alert {
+  grid-column: 1 / -1;
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 10px;
+  padding: 8px 11px;
+  border-radius: 8px;
+  background: rgba(242, 204, 143, 0.12);
+  border: 1px solid rgba(242, 204, 143, 0.42);
+  color: #f7e4be;
+  font-size: 11.5px;
+  line-height: 1.4;
+}
+
 /* Artifact & Action Pills + Suggestions */
 .chat-artifacts-row {
   display: flex;

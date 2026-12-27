@@ -120,6 +120,8 @@ interface HitlCheckpointDto {
     jointCount: number;
     warnings: string[];
     visualCritique?: VisualCritiqueDto;
+    bestSnapshotRestored?: { iteration: number; compositeScore: number };
+    versionComparison?: VersionComparisonDto;
   };
 }
 
@@ -127,6 +129,26 @@ interface AddonsTransformDto {
   position: [number, number, number];
   rotation: [number, number, number];
   scale: [number, number, number];
+}
+
+interface VersionComparisonDto {
+  parentJobId: string;
+  parentVersion: number;
+  parentOverall?: number;
+  currentOverall?: number;
+  overallDelta?: number;
+  parentReferenceConsistency?: number;
+  currentReferenceConsistency?: number;
+  referenceConsistencyDelta?: number;
+  parentRigScore?: number;
+  currentRigScore?: number;
+  rigScoreDelta?: number;
+  regressed: boolean;
+  regressionReasons: string[];
+  bestLineageJobId: string;
+  bestLineageVersion: number;
+  bestLineageOverall?: number;
+  bestLineageReferenceConsistency?: number;
 }
 
 interface SaasJobDto {
@@ -164,6 +186,8 @@ interface SaasJobDto {
       unboundCount: number;
     };
     visualCritique?: VisualCritiqueDto;
+    bestSnapshotRestored?: { iteration: number; compositeScore: number };
+    versionComparison?: VersionComparisonDto;
   };
   artifacts: Record<string, string>;
   events?: JobEventDto[];
@@ -1499,6 +1523,12 @@ async function initStudio() {
     badges.push(
       `<span class="consistency-badge">${critique.mode === "vlm" ? `VLM: ${escapeHtmlInline(critique.model || "vision")}` : "规则预检（未对比原图）"}</span>`,
     );
+    const vcmp = job.telemetry?.versionComparison;
+    if (vcmp?.regressed) {
+      badges.push(
+        `<span class="consistency-badge fail">⚠ 较 v${vcmp.parentVersion} 回退（最佳 v${vcmp.bestLineageVersion}）</span>`,
+      );
+    }
     refConsistencyScores.innerHTML = badges.join("");
     refConsistencySummary.textContent =
       (isUnverified && critique.unverifiedReason ? `⚠ ${critique.unverifiedReason}` : "") ||
@@ -1509,7 +1539,20 @@ async function initStudio() {
     const mismatched = critique.referenceComparison?.mismatchedFeatures || [];
     const fallbackIssues = mismatched.length > 0 ? mismatched : critique.issues || [];
 
-    if (!isUnverified && (matched.length > 0 || fallbackIssues.length > 0)) {
+    const regressionAlertHtml =
+      vcmp?.regressed && vcmp.bestLineageJobId !== job.id
+        ? `
+        <div class="ref-regression-alert" data-testid="lightbox-regression-alert">
+          <div>
+            <strong>⚠ 跨版本防回退提醒：</strong>${escapeHtmlInline(vcmp.regressionReasons.join("；"))}
+          </div>
+          <button type="button" class="btn-regression-rollback" data-role="lightbox-rollback-best" data-testid="btn-lightbox-rollback-best">
+            ↩ 切回最佳版本 (v${vcmp.bestLineageVersion})
+          </button>
+        </div>`
+        : "";
+
+    if (!isUnverified && (matched.length > 0 || fallbackIssues.length > 0 || regressionAlertHtml)) {
       const matchedHtml =
         matched.length > 0
           ? matched.map((m) => `<li>${escapeHtmlInline(m)}</li>`).join("")
@@ -1519,6 +1562,7 @@ async function initStudio() {
           ? fallbackIssues.map((m) => `<li>${escapeHtmlInline(m)}</li>`).join("")
           : "<li>未发现明显结构或配色偏差</li>";
       refConsistencyLists.innerHTML = `
+        ${regressionAlertHtml}
         <div class="ref-diff-col">
           <h4>✅ 已还原特征 (${matched.length})</h4>
           <ul>${matchedHtml}</ul>
@@ -1528,6 +1572,15 @@ async function initStudio() {
           <ul>${mismatchHtml}</ul>
         </div>
       `;
+      const lbRollbackBtn = refConsistencyLists.querySelector<HTMLButtonElement>(
+        '[data-role="lightbox-rollback-best"]',
+      );
+      if (lbRollbackBtn && vcmp) {
+        lbRollbackBtn.addEventListener("click", () => {
+          closeRefLightbox();
+          void switchToBestLineageJob(vcmp.bestLineageJobId, vcmp.bestLineageVersion);
+        });
+      }
     }
 
     const showFix = canFix && !isUnverified && (fallbackIssues.length > 0 || !critique.pass);
@@ -1815,9 +1868,55 @@ async function initStudio() {
     return { actions, note };
   };
 
+  const switchToBestLineageJob = async (bestJobId: string, bestVersion: number) => {
+    let bestJob = cachedJobsById.get(bestJobId);
+    if (!bestJob && saasApiAvailable) {
+      try {
+        const res = await fetch(`/api/v1/jobs/${bestJobId}`, { headers: getApiHeaders() });
+        if (res.ok) {
+          const d = (await res.json()) as { job?: SaasJobDto };
+          if (d.job) {
+            bestJob = d.job;
+            cachedJobsById.set(d.job.id, d.job);
+          }
+        }
+      } catch {
+        // Ignore network errors
+      }
+    }
+    if (!bestJob) return;
+    await loadJobIntoViewport(bestJob, false);
+    telemetryEl.textContent = `已切回最佳版本 v${bestVersion} (${bestJob.id})`;
+  };
+
   const renderArtifactsOnTurn = (turn: AgentTurnView, job: SaasJobDto) => {
     const { actions, note } = buildArtifactsForJob(job);
     turn.renderArtifacts(actions, note);
+
+    const vcmp = job.telemetry?.versionComparison;
+    if (vcmp?.regressed && vcmp.bestLineageJobId && vcmp.bestLineageJobId !== job.id) {
+      const bestScoreParts: string[] = [];
+      if (typeof vcmp.bestLineageReferenceConsistency === "number") {
+        bestScoreParts.push(`一致 ${vcmp.bestLineageReferenceConsistency}`);
+      }
+      if (typeof vcmp.bestLineageOverall === "number") {
+        bestScoreParts.push(`总分 ${vcmp.bestLineageOverall}`);
+      }
+      const bestLabel = `v${vcmp.bestLineageVersion}${bestScoreParts.length ? ` · ${bestScoreParts.join("/")}` : ""}`;
+      const canCompare = Boolean(getJobReferenceThumbUrl(job) && job.artifacts["preview.png"]);
+      turn.renderRegressionBanner({
+        title: `⚠ 跨版本防回退提醒 (v${job.version ?? 2} 低于最佳版本 v${vcmp.bestLineageVersion})`,
+        detail: vcmp.regressionReasons.join("；"),
+        bestLabel,
+        isViewingBest: activeLoadedJob?.id === vcmp.bestLineageJobId,
+        onRollback: () => {
+          void switchToBestLineageJob(vcmp.bestLineageJobId, vcmp.bestLineageVersion);
+        },
+        ...(canCompare ? { onCompare: () => openReferenceCompareLightbox(job) } : {}),
+      });
+    } else {
+      turn.renderRegressionBanner(null);
+    }
   };
 
   const loadJobIntoViewport = async (job: SaasJobDto, animateBuildUp = false) => {
@@ -2506,7 +2605,12 @@ async function initStudio() {
           const refScoreVal = job.telemetry?.visualCritique?.scores.referenceConsistency;
           const refScoreText =
             typeof refScoreVal === "number" ? ` · 🎯 四视图一致 **${refScoreVal}/100**` : "";
-          const doneMsg = `已完成 **${job.name} (v${job.version ?? 1})**：\`${job.summary || "WT=ok"}\`${rigScoreText}${refScoreText}。你可以继续输入修改意见（或点击 3D 画布部件 @精准微调）。`;
+          const regCmp = job.telemetry?.versionComparison;
+          const regNoteText =
+            regCmp?.regressed && regCmp.bestLineageJobId !== job.id
+              ? ` · ⚠ 检测到较 v${regCmp.parentVersion} 分数回退（可在下方一键切回最佳 v${regCmp.bestLineageVersion}）`
+              : "";
+          const doneMsg = `已完成 **${job.name} (v${job.version ?? 1})**：\`${job.summary || "WT=ok"}\`${rigScoreText}${refScoreText}${regNoteText}。你可以继续输入修改意见（或点击 3D 画布部件 @精准微调）。`;
           turn.setReply(doneMsg);
           chatHistory.push({ role: "assistant", text: doneMsg });
           turn.renderSuggestions(

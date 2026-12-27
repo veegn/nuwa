@@ -5,8 +5,11 @@ import path from "node:path";
 import type { SaasConfig } from "../config.js";
 import {
   compileScultaInJobDir,
+  extractParentGeometryAnchors,
   renderScultaBackView,
   renderScultaBlueprintSvg,
+  type RigMetadata,
+  type SceneBounds,
   type ScultaCompileResult,
 } from "./scultaCompiler.js";
 import { runSandboxedPiModelingAgent, type JobTokenUsageSummary } from "./piAgentRunner.js";
@@ -112,6 +115,166 @@ export interface JobStreamChunk {
   fullCode?: string;
 }
 
+export interface VersionComparisonReport {
+  parentJobId: string;
+  parentVersion: number;
+  parentOverall?: number;
+  currentOverall?: number;
+  overallDelta?: number;
+  parentReferenceConsistency?: number;
+  currentReferenceConsistency?: number;
+  referenceConsistencyDelta?: number;
+  parentRigScore?: number;
+  currentRigScore?: number;
+  rigScoreDelta?: number;
+  regressed: boolean;
+  regressionReasons: string[];
+  bestLineageJobId: string;
+  bestLineageVersion: number;
+  bestLineageOverall?: number;
+  bestLineageReferenceConsistency?: number;
+}
+
+function getVerifiedRefConsistency(job?: JobRecord | null): number | undefined {
+  const vc = job?.telemetry?.visualCritique;
+  if (!vc || vc.verificationStatus === "unverified") return undefined;
+  return typeof vc.scores?.referenceConsistency === "number"
+    ? vc.scores.referenceConsistency
+    : undefined;
+}
+
+function getJobLineageRankScore(job: JobRecord): number {
+  const vc = job.telemetry?.visualCritique;
+  const rc = getVerifiedRefConsistency(job);
+  const overall = typeof vc?.scores?.overall === "number" ? vc.scores.overall : undefined;
+  const rigScore = job.telemetry?.rigQa?.score ?? 70;
+  const rigBonus = job.telemetry?.rigQa?.ok === false ? -6 : 4;
+  if (typeof rc === "number" && typeof overall === "number") {
+    return rc * 0.52 + overall * 0.38 + rigScore * 0.1 + rigBonus;
+  }
+  if (typeof overall === "number") {
+    return overall * 0.8 + rigScore * 0.2 + rigBonus;
+  }
+  return rigScore * 0.6 + rigBonus;
+}
+
+/**
+ * Pure Cross-Version Best-of-N & Regression Evaluator (exported for unit testing).
+ * Compares the current job against its parent and the entire succeeded version lineage
+ * to detect quality/consistency regressions and identify the highest-scoring version.
+ */
+export function evaluateVersionComparison(
+  currentJob: JobRecord,
+  parentJob: JobRecord | null,
+  lineageJobs: JobRecord[],
+): VersionComparisonReport | null {
+  if (!parentJob && lineageJobs.length <= 1) return null;
+
+  const succeededMap = new Map<string, JobRecord>();
+  for (const item of lineageJobs) {
+    if (item.status === "succeeded") succeededMap.set(item.id, item);
+  }
+  if (parentJob && parentJob.status === "succeeded") {
+    succeededMap.set(parentJob.id, parentJob);
+  }
+  if (currentJob.status === "succeeded") {
+    succeededMap.set(currentJob.id, currentJob);
+  }
+  const candidates = Array.from(succeededMap.values());
+  if (candidates.length === 0) return null;
+
+  const bestJob = [...candidates].sort((a, b) => {
+    const diff = getJobLineageRankScore(b) - getJobLineageRankScore(a);
+    if (Math.abs(diff) > 0.01) return diff;
+    return (b.version ?? 1) - (a.version ?? 1);
+  })[0];
+
+  const baseRefJob = parentJob || (bestJob.id !== currentJob.id ? bestJob : null);
+  if (!baseRefJob) return null;
+
+  const parentOverall = baseRefJob.telemetry?.visualCritique?.scores?.overall;
+  const currentOverall = currentJob.telemetry?.visualCritique?.scores?.overall;
+  const overallDelta =
+    typeof parentOverall === "number" && typeof currentOverall === "number"
+      ? currentOverall - parentOverall
+      : undefined;
+
+  const parentRc = getVerifiedRefConsistency(baseRefJob);
+  const currentRc = getVerifiedRefConsistency(currentJob);
+  const rcDelta =
+    typeof parentRc === "number" && typeof currentRc === "number"
+      ? currentRc - parentRc
+      : undefined;
+
+  const parentRig = baseRefJob.telemetry?.rigQa?.score;
+  const currentRig = currentJob.telemetry?.rigQa?.score;
+  const rigDelta =
+    typeof parentRig === "number" && typeof currentRig === "number"
+      ? currentRig - parentRig
+      : undefined;
+
+  const regressionReasons: string[] = [];
+  const baseVer = baseRefJob.version ?? 1;
+  if (typeof rcDelta === "number" && rcDelta <= -3) {
+    regressionReasons.push(
+      `四视图一致性从 v${baseVer} 的 ${parentRc}/100 回退至 ${currentRc}/100 (${rcDelta})`,
+    );
+  }
+  if (typeof overallDelta === "number" && overallDelta <= -4) {
+    regressionReasons.push(
+      `综合视觉分从 v${baseVer} 的 ${parentOverall}/100 回退至 ${currentOverall}/100 (${overallDelta})`,
+    );
+  }
+  if (
+    (typeof rigDelta === "number" && rigDelta <= -8) ||
+    (baseRefJob.telemetry?.rigQa?.ok === true && currentJob.telemetry?.rigQa?.ok === false)
+  ) {
+    regressionReasons.push(
+      `绑骨评分从 v${baseVer} 的 ${parentRig ?? "--"}/100 回退至 ${currentRig ?? "--"}/100`,
+    );
+  }
+
+  // Also flag when an earlier ancestor in the lineage substantially outperforms the latest version
+  const bestOverall = bestJob.telemetry?.visualCritique?.scores?.overall;
+  const bestRc = getVerifiedRefConsistency(bestJob);
+  if (bestJob.id !== currentJob.id && bestJob.id !== baseRefJob.id) {
+    if (typeof bestRc === "number" && typeof currentRc === "number" && bestRc - currentRc >= 4) {
+      regressionReasons.push(
+        `低于历史最佳版本 v${bestJob.version ?? 1} 的四视图一致性 (${bestRc}/100 vs ${currentRc}/100)`,
+      );
+    } else if (
+      typeof bestOverall === "number" &&
+      typeof currentOverall === "number" &&
+      bestOverall - currentOverall >= 5
+    ) {
+      regressionReasons.push(
+        `低于历史最佳版本 v${bestJob.version ?? 1} 的综合视觉分 (${bestOverall}/100 vs ${currentOverall}/100)`,
+      );
+    }
+  }
+
+  const regressed = regressionReasons.length > 0;
+  return {
+    parentJobId: baseRefJob.id,
+    parentVersion: baseVer,
+    ...(typeof parentOverall === "number" ? { parentOverall } : {}),
+    ...(typeof currentOverall === "number" ? { currentOverall } : {}),
+    ...(typeof overallDelta === "number" ? { overallDelta } : {}),
+    ...(typeof parentRc === "number" ? { parentReferenceConsistency: parentRc } : {}),
+    ...(typeof currentRc === "number" ? { currentReferenceConsistency: currentRc } : {}),
+    ...(typeof rcDelta === "number" ? { referenceConsistencyDelta: rcDelta } : {}),
+    ...(typeof parentRig === "number" ? { parentRigScore: parentRig } : {}),
+    ...(typeof currentRig === "number" ? { currentRigScore: currentRig } : {}),
+    ...(typeof rigDelta === "number" ? { rigScoreDelta: rigDelta } : {}),
+    regressed,
+    regressionReasons,
+    bestLineageJobId: bestJob.id,
+    bestLineageVersion: bestJob.version ?? 1,
+    ...(typeof bestOverall === "number" ? { bestLineageOverall: bestOverall } : {}),
+    ...(typeof bestRc === "number" ? { bestLineageReferenceConsistency: bestRc } : {}),
+  };
+}
+
 export interface JobRecord {
   id: string;
   tenantId: string;
@@ -163,6 +326,9 @@ export interface JobRecord {
     bestSnapshotRestored?: { iteration: number; compositeScore: number };
     rigAutoPatched?: string[];
     tokenUsage?: JobTokenUsageSummary;
+    sceneBounds?: SceneBounds | null;
+    partBoundsSummary?: string[];
+    versionComparison?: VersionComparisonReport;
   };
   stages?: JobStageRecord[];
   mediaReport?: Record<string, unknown> | null;
@@ -702,7 +868,11 @@ export class SaasJobManager {
     }
 
     const parentVersion = parent.version ?? 1;
-    const nextVersion = parentVersion + 1;
+    const lineage = this.getJobLineage(input.tenantId, parent.id);
+    const maxLineageVersion = lineage
+      ? lineage.versions.reduce((max, item) => Math.max(max, item.version ?? 1), parentVersion)
+      : parentVersion;
+    const nextVersion = maxLineageVersion + 1;
     const baseName = parent.name.replace(/\s*\(v\d+\)\s*$/i, "").trim() || "edited-asset";
     const resolvedName = (input.name?.trim() || `${baseName} (v${nextVersion})`).slice(0, 80);
 
@@ -838,6 +1008,7 @@ export class SaasJobManager {
           );
         }
         job.artifacts = this.buildArtifactUrls(job.id, this.getJobDir(tenantId, jobId));
+        this.computeAndAttachVersionComparison(job);
         this.emitProgress(job, "succeeded", "人工视觉验收通过，已正式交付最终 3D 模型！");
         void this.notifyWebhook(job, "job.succeeded");
         return { job };
@@ -1131,9 +1302,38 @@ export class SaasJobManager {
    * `job.telemetry.visualCritique`, and returns actionable mismatch details.
    */
   /**
+   * Compute Cross-Version Best-of-N & regression report against parent + lineage and attach to `job.telemetry`.
+   */
+  private computeAndAttachVersionComparison(job: JobRecord): VersionComparisonReport | null {
+    if (job.status !== "succeeded") return null;
+    const parentJob = job.parentJobId ? this.getJob(job.tenantId, job.parentJobId) : null;
+    const lineage = this.getJobLineage(job.tenantId, job.id);
+    const comparison = evaluateVersionComparison(job, parentJob, lineage?.versions || [job]);
+    if (!comparison) return null;
+    job.telemetry = {
+      ...job.telemetry,
+      watertight: job.telemetry?.watertight ?? true,
+      checkedParts: job.telemetry?.checkedParts ?? 1,
+      jointCount: job.telemetry?.jointCount ?? 0,
+      versionComparison: comparison,
+    };
+    if (comparison.regressed) {
+      this.emitProgress(
+        job,
+        "version_regression_detected",
+        `⚠ 跨版本防回退提醒：${comparison.regressionReasons.join("；")}（当前版本链最高分为 v${comparison.bestLineageVersion}，可一键切回）`,
+        { versionComparison: comparison },
+      );
+    }
+    return comparison;
+  }
+
+  /**
    * Automatically fork a targeted v(N+1) refinement job when verified VLM reference consistency
    * falls below the configured threshold (default 50/100), capped by `maxAutoConsistencyRetries`
    * to prevent unbounded loops.
+   * Cross-Version Best-of-N: if the latest version regressed below an earlier version in the lineage,
+   * automatically fork the next retry from the highest-scoring ancestor so degradation never compounds!
    */
   private maybeTriggerAutoConsistencyRefine(
     job: JobRecord,
@@ -1165,32 +1365,70 @@ export class SaasJobManager {
       return null;
     }
 
-    const jobDir = this.getJobDir(job.tenantId, job.id);
-    if (!fs.existsSync(path.join(jobDir, "source.sculta"))) return null;
+    // Cross-Version Best-of-N base selection: if current job regressed vs a better lineage version, fork from that best version!
+    let baseJobForFork = job;
+    let rolledBackFromRegressed = false;
+    const vcReport = job.telemetry?.versionComparison;
+    if (vcReport?.regressed && vcReport.bestLineageJobId && vcReport.bestLineageJobId !== job.id) {
+      const candidateBest = this.getJob(job.tenantId, vcReport.bestLineageJobId);
+      const bestDir = candidateBest ? this.getJobDir(job.tenantId, candidateBest.id) : "";
+      if (
+        candidateBest &&
+        candidateBest.status === "succeeded" &&
+        fs.existsSync(path.join(bestDir, "source.sculta"))
+      ) {
+        baseJobForFork = candidateBest;
+        rolledBackFromRegressed = true;
+      }
+    }
 
+    const baseDir = this.getJobDir(job.tenantId, baseJobForFork.id);
+    if (!fs.existsSync(path.join(baseDir, "source.sculta"))) return null;
+
+    const baseCritique = rolledBackFromRegressed
+      ? baseJobForFork.telemetry?.visualCritique || critique
+      : critique;
     const diffs = Array.from(
       new Set([
-        ...(critique.referenceComparison?.mismatchedFeatures || []),
-        ...(critique.issues || []),
+        ...(baseCritique.referenceComparison?.mismatchedFeatures || []),
+        ...(baseCritique.issues || []),
       ]),
     )
       .filter(Boolean)
       .slice(0, 6);
+    const failedAttemptLessons = rolledBackFromRegressed
+      ? Array.from(
+          new Set([
+            ...(critique.referenceComparison?.mismatchedFeatures || []),
+            ...(critique.issues || []),
+          ]),
+        )
+          .filter((d) => !diffs.includes(d))
+          .slice(0, 3)
+      : [];
+
     const nextAttempt = currentRetry + 1;
     const refLabel = critique.referenceKind === "single-view" ? "参考图" : "原 4 视图参考图";
     const instruction = [
-      `【自动一致性精修 #${nextAttempt}/${maxRetries}】当前模型与${refLabel}的一致性评分仅 ${rc}/100（低于门槛 ${threshold}/100），请对照 ref_thumb 进行结构级重构与对齐：`,
+      rolledBackFromRegressed
+        ? `【自动一致性精修 #${nextAttempt}/${maxRetries} · 跨版本防回退】上一轮 v${job.version ?? 2} 回退至 ${rc}/100，已自动回退到历史最高分底稿 v${baseJobForFork.version ?? 1} (${vcReport?.bestLineageReferenceConsistency ?? "--"}/100) 重新精修以达到门槛 ${threshold}/100：`
+        : `【自动一致性精修 #${nextAttempt}/${maxRetries}】当前模型与${refLabel}的一致性评分仅 ${rc}/100（低于门槛 ${threshold}/100），请对照 ref_thumb 进行结构级重构与对齐：`,
       ...(diffs.length > 0
         ? diffs.map((d, i) => `${i + 1}. ${d}`)
         : ["1. 重新雕塑核心躯干、翅膀/四肢与标志配件轮廓，确保正/侧/背三视图和配色与参考图高度一致。"]),
+      ...(failedAttemptLessons.length > 0
+        ? [
+            `【避坑提醒】上一轮 v${job.version ?? 2} 失败的原因（切勿重犯）：${failedAttemptLessons.join("；")}`,
+          ]
+        : []),
     ].join("\n");
 
     const fork = this.createEditJob({
       tenantId: job.tenantId,
-      parentJobId: job.id,
+      parentJobId: baseJobForFork.id,
       instruction,
       interactive: false,
-      preset: job.preset,
+      preset: baseJobForFork.preset || job.preset,
       referenceConsistencyThreshold: threshold,
       autoConsistencyRetryCount: nextAttempt,
       autoTriggeredByConsistency: true,
@@ -1201,10 +1439,15 @@ export class SaasJobManager {
     this.emitProgress(
       job,
       "auto_consistency_refine",
-      `一致性 ${rc}/100 低于门槛 ${threshold}/100，已自动发起第 ${nextAttempt}/${maxRetries} 次精修任务 (${fork.job.id} · v${fork.job.version ?? 2})`,
+      rolledBackFromRegressed
+        ? `一致性 ${rc}/100 低于门槛 ${threshold}/100 且较 v${baseJobForFork.version ?? 1} 回退，已自动从最佳版本 v${baseJobForFork.version ?? 1} 发起第 ${nextAttempt}/${maxRetries} 次精修 (${fork.job.id} · v${fork.job.version ?? 3})`
+        : `一致性 ${rc}/100 低于门槛 ${threshold}/100，已自动发起第 ${nextAttempt}/${maxRetries} 次精修任务 (${fork.job.id} · v${fork.job.version ?? 2})`,
       {
         followUpJobId: fork.job.id,
         followUpVersion: fork.job.version ?? 2,
+        forkedFromJobId: baseJobForFork.id,
+        forkedFromVersion: baseJobForFork.version ?? 1,
+        rolledBackFromRegressed,
         referenceConsistency: rc,
         threshold,
         attempt: nextAttempt,
@@ -1362,6 +1605,12 @@ export class SaasJobManager {
       }
 
       const referenceKind = resolveReferenceViewKind(job.referenceAsset);
+      const parentPreviewPath = fs.existsSync(path.join(jobDir, "parent_preview.png"))
+        ? path.join(jobDir, "parent_preview.png")
+        : undefined;
+      const parentJobForVerify = job.parentJobId ? this.getJob(tenantId, job.parentJobId) : null;
+      const preservedFeaturesForVerify =
+        parentJobForVerify?.telemetry?.visualCritique?.referenceComparison?.matchedFeatures;
       const critique = await runIndependentVisualCritique({
         config: this.config,
         prompt: job.prompt || job.name,
@@ -1369,10 +1618,12 @@ export class SaasJobManager {
         compileResult: syntheticCompile,
         previewPngPath: previewPath,
         previewBackPngPath: previewBackPath,
+        parentPreviewPngPath: parentPreviewPath,
         referenceThumbPath: refThumbPath,
         referenceKind,
         referenceConsistencyThreshold: effectiveRefThreshold,
         editInstruction: job.editInstruction,
+        preservedFeatures: preservedFeaturesForVerify,
       });
 
       this.verifyLastRunAt.set(lockKey, Date.now());
@@ -1411,6 +1662,8 @@ export class SaasJobManager {
           issues: critique.issues,
         },
       );
+
+      this.computeAndAttachVersionComparison(job);
 
       const autoRefineJob =
         options?.autoRefineIfBelow !== false
@@ -1702,6 +1955,28 @@ export class SaasJobManager {
           job.hitlVisualFeedback && fs.existsSync(path.join(jobDir, "source.sculta")),
         );
 
+        const buildParentAnchors = (anchorDir: string, anchorJob?: JobRecord | null) => {
+          const srcPath = path.join(anchorDir, "source.sculta");
+          const srcText = fs.existsSync(srcPath) ? fs.readFileSync(srcPath, "utf8") : "";
+          let rigJson: Partial<RigMetadata> | null = null;
+          const rigPath = path.join(anchorDir, "rig.json");
+          if (fs.existsSync(rigPath)) {
+            try {
+              rigJson = JSON.parse(fs.readFileSync(rigPath, "utf8")) as Partial<RigMetadata>;
+            } catch {
+              rigJson = null;
+            }
+          }
+          return extractParentGeometryAnchors({
+            scultaSource: srcText,
+            partBoundsSummary: anchorJob?.telemetry?.partBoundsSummary,
+            sceneBounds: anchorJob?.telemetry?.sceneBounds,
+            rigJson,
+            glbPath: path.join(anchorDir, "model.glb"),
+          });
+        };
+
+        const parentJobDir = parentJob ? this.getJobDir(job.tenantId, parentJob.id) : jobDir;
         const editContext = isVisualFeedbackResume
           ? {
               parentJobId: job.id,
@@ -1714,12 +1989,21 @@ export class SaasJobManager {
                 job.effectiveRemixMode === "kitbash" && fs.existsSync(path.join(jobDir, "ref.glb"))
                   ? path.join(jobDir, "ref.glb")
                   : undefined,
+              parentMatchedFeatures:
+                job.telemetry?.visualCritique?.referenceComparison?.matchedFeatures ||
+                job.checkpoint?.visualQa?.visualCritique?.referenceComparison?.matchedFeatures,
+              parentGeometryAnchors: buildParentAnchors(jobDir, job),
+              parentScoreSummary: {
+                overall: job.telemetry?.visualCritique?.scores?.overall,
+                referenceConsistency: job.telemetry?.visualCritique?.scores?.referenceConsistency,
+                rigScore: job.telemetry?.rigQa?.score,
+              },
             }
           : job.mode === "edit" && job.parentJobId
             ? {
                 parentJobId: job.parentJobId,
                 parentName: parentJob?.name || job.parentJobId,
-                parentVersion: (job.version ?? 2) - 1,
+                parentVersion: parentJob?.version ?? Math.max(1, (job.version ?? 2) - 1),
                 nextVersion: job.version ?? 2,
                 parentPrompt: parentJob?.prompt,
                 parentPreviewFilename: fs.existsSync(path.join(jobDir, "parent_preview.png"))
@@ -1729,6 +2013,15 @@ export class SaasJobManager {
                   job.effectiveRemixMode === "kitbash" && fs.existsSync(path.join(jobDir, "ref.glb"))
                     ? path.join(jobDir, "ref.glb")
                     : undefined,
+                parentMatchedFeatures:
+                  parentJob?.telemetry?.visualCritique?.referenceComparison?.matchedFeatures,
+                parentGeometryAnchors: buildParentAnchors(parentJobDir, parentJob),
+                parentScoreSummary: {
+                  overall: parentJob?.telemetry?.visualCritique?.scores?.overall,
+                  referenceConsistency:
+                    parentJob?.telemetry?.visualCritique?.scores?.referenceConsistency,
+                  rigScore: parentJob?.telemetry?.rigQa?.score,
+                },
               }
             : undefined;
 
@@ -1798,6 +2091,8 @@ export class SaasJobManager {
             bestSnapshotRestored: result.bestSnapshotRestored,
             rigAutoPatched: result.rigAutoPatched,
             tokenUsage: result.tokenUsage,
+            sceneBounds: result.compileResult.quality.bounds,
+            partBoundsSummary: result.compileResult.quality.partBoundsSummary,
           };
         }
 
@@ -1822,6 +2117,8 @@ export class SaasJobManager {
           job.checkpoint = null;
           job.summary = result.summary;
           job.completedAt = new Date().toISOString();
+          // Compute Cross-Version Best-of-N comparison BEFORE auto-refine & terminal `succeeded` SSE frame
+          this.computeAndAttachVersionComparison(job);
           // Trigger auto-refine BEFORE emitting `succeeded` so `job.autoFollowUpJobId` is already present on the terminal SSE frame!
           this.maybeTriggerAutoConsistencyRefine(job, result.visualCritique);
           this.emitProgress(job, "succeeded", "3D model generated and verified watertight (WT=ok NM=0 B=0)");
@@ -1912,6 +2209,8 @@ export class SaasJobManager {
               score: compile.rigQa.score,
               unboundCount: compile.rigQa.unboundParts.length,
             },
+            sceneBounds: compile.quality.bounds,
+            partBoundsSummary: compile.quality.partBoundsSummary,
           };
         }
 

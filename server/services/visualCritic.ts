@@ -486,6 +486,7 @@ export async function runIndependentVisualCritique(options: {
   referenceKind?: ReferenceViewKind;
   referenceConsistencyThreshold?: number;
   editInstruction?: string;
+  preservedFeatures?: string[];
   timeoutMs?: number;
 }): Promise<VisualCritiqueResult> {
   const startedAt = Date.now();
@@ -594,17 +595,64 @@ export async function runIndependentVisualCritique(options: {
   const backBlock = options.previewBackPngPath
     ? readImageAsBase64BlockWithReason(options.previewBackPngPath).block
     : null;
+  // Load parent preview EVEN WHEN `refBlock` is present so edit/refine VLM audits can catch before/after regressions!
   const parentBlock =
-    !refBlock && options.parentPreviewPngPath
+    options.parentPreviewPngPath &&
+    path.resolve(options.parentPreviewPngPath) !== path.resolve(options.previewPngPath || "")
       ? readImageAsBase64BlockWithReason(options.parentPreviewPngPath).block
       : null;
 
   const isFourViewRef = referenceKind === "turnaround-4view";
   const hasBackView = Boolean(backBlock);
+  const preservedFeatures = (options.preservedFeatures || [])
+    .map((s) => s.trim())
+    .filter(Boolean)
+    .slice(0, 10);
+
+  // Assign deterministic 1-based image indices so system & user prompts reference exact images
+  const imageSlots: Array<{ label: string; block: ImageContent }> = [];
+  let refIdx = 0;
+  let parentIdx = 0;
+  let previewIdx = 0;
+  let backIdx = 0;
+  if (refBlock) {
+    imageSlots.push({
+      label: isFourViewRef
+        ? "ORIGINAL 4-VIEW REFERENCE TURNAROUND SHEET (Front / Side / Back)"
+        : "SINGLE-ANGLE REFERENCE IMAGE",
+      block: refBlock,
+    });
+    refIdx = imageSlots.length;
+  }
+  if (parentBlock) {
+    imageSlots.push({
+      label: "PREVIOUS VERSION (BEFORE) 3D 4-VIEW PREVIEW",
+      block: parentBlock,
+    });
+    parentIdx = imageSlots.length;
+  }
+  imageSlots.push({
+    label: parentBlock
+      ? "NEW EDITED VERSION (AFTER) COMPILED 3D 4-VIEW PREVIEW (Front F / Right R / Top T / Isometric ISO)"
+      : "COMPILED 3D MODEL 4-VIEW PREVIEW (Front F / Right R / Top T / Isometric ISO)",
+    block: previewBlock,
+  });
+  previewIdx = imageSlots.length;
+  if (backBlock) {
+    imageSlots.push({
+      label: parentBlock
+        ? "NEW EDITED VERSION (AFTER) COMPILED 3D ORTHOGRAPHIC BACK VIEW"
+        : "COMPILED 3D MODEL ORTHOGRAPHIC BACK VIEW",
+      block: backBlock,
+    });
+    backIdx = imageSlots.length;
+  }
+  const imageManifest = imageSlots.map((slot, i) => `Image ${i + 1} = ${slot.label}`).join("; ");
 
   const systemPrompt = [
     "You are an INDEPENDENT 3D Toy / Designer Maquette Art Director & QA Critic (NOT the model author).",
     "Your job is to objectively critique the rendered 3D orthographic views against the user's request and target archetype.",
+    `IMAGE MANIFEST: ${imageManifest}.`,
     "SCULTA ENGINE CAPABILITY BOUNDARY (CRITICAL — READ CAREFULLY): The 3D model is authored in Sculta, a pure procedural polyhedral/sweep/revolve/boolean CAD-style engine with NO image textures and NO sculpting brushes. Therefore:",
     "- NEVER ask for fine micro-etched fur/feather surface textures, dense individual feather scales, or dozens of tiny instanced scale tiles! Asking for surface feather textures forces the author to paste ugly floating 'washboard' scale grids onto the chest.",
     "- If the model currently has an ugly floating repetitive grid of tiny scales/feathers/tiles, EXPLICITLY instruct the author to DELETE it and represent body contours with clean smooth `revolve` volumes + `vcolor` color gradients instead.",
@@ -612,28 +660,33 @@ export async function runIndependentVisualCritique(options: {
     "Be honest and constructive, NOT lenient: penalize disconnected floating parts, wings buried inside the torso, raw unblended sphere/cylinder snowman stacks, wrong species posture, missing iconic features, backwards facing orientation (front must face viewer in F view), or ungrounded floating feet.",
     ...(refBlock && isFourViewRef
       ? [
-          `4-VIEW REFERENCE CONSISTENCY AUDIT MODE (CRITICAL): Image 1 is the ORIGINAL 4-VIEW REFERENCE TURNAROUND SHEET (Front / Side / Back), Image 2 is the COMPILED 3D MODEL 4-VIEW PREVIEW (Front F / Right R / Top T / Isometric ISO)${hasBackView ? ", and Image 3 is the COMPILED 3D MODEL ORTHOGRAPHIC BACK VIEW." : "."}`,
+          `4-VIEW REFERENCE CONSISTENCY AUDIT MODE (CRITICAL): Compare Image ${refIdx} (ORIGINAL 4-VIEW REFERENCE) directly against Image ${previewIdx} (COMPILED 3D 4-VIEW F/R/T/ISO)${hasBackView ? ` and Image ${backIdx} (COMPILED 3D BACK VIEW)` : ""}.`,
           "Perform a strict panel-by-panel orthographic consistency comparison:",
-          "1) Front View (Image 1 Front vs Image 2 F): head/ear shape, face markings, torso silhouette, jacket/outfit/collar/buttons, headwear/goggles, leg stance.",
-          "2) Side Profile (Image 1 Side vs Image 2 R): snout protrusion, back curvature, sleeve/backpack/tail depth, boot/paw profile.",
+          `1) Front View (Image ${refIdx} Front vs Image ${previewIdx} F): head/ear shape, face markings, torso silhouette, jacket/outfit/collar/buttons, headwear/goggles, leg stance.`,
+          `2) Side Profile (Image ${refIdx} Side vs Image ${previewIdx} R): snout protrusion, back curvature, sleeve/backpack/tail depth, boot/paw profile.`,
           hasBackView
-            ? "3) Back View (Image 1 Back vs Image 3 Back): hair/jacket back, tail shape & placement, backpack/wings/cape, rear color block transitions."
+            ? `3) Back View (Image ${refIdx} Back vs Image ${backIdx} Back): hair/jacket back, tail shape & placement, backpack/wings/cape, rear color block transitions.`
             : '3) Back View: NO rear 3D render is provided — set `"backMatch": "na"` and do NOT hallucinate unseen back-side defects or matches.',
-          "4) Color & Material fidelity: compare primary/secondary/accent colors directly against Image 1.",
-          "Score `referenceConsistency` strictly (0-100): < 65 if major clothing/headwear/ears/tail/color blocks from Image 1 are missing or distorted; >= 80 ONLY when all iconic silhouette, accessory, and color details clearly match Image 1.",
+          `4) Color & Material fidelity: compare primary/secondary/accent colors directly against Image ${refIdx}.`,
+          `Score \`referenceConsistency\` strictly (0-100): < 65 if major clothing/headwear/ears/tail/color blocks from Image ${refIdx} are missing or distorted; >= 80 ONLY when all iconic silhouette, accessory, and color details clearly match Image ${refIdx}.`,
         ]
       : []),
     ...(refBlock && !isFourViewRef
       ? [
-          `SINGLE-VIEW REFERENCE CONSISTENCY AUDIT MODE: Image 1 is a SINGLE-ANGLE REFERENCE IMAGE/RENDER (NOT a 4-view sheet), Image 2 is the COMPILED 3D MODEL 4-VIEW PREVIEW (F / R / T / ISO)${hasBackView ? ", and Image 3 is the COMPILED 3D MODEL BACK VIEW." : "."}`,
-          "Do NOT treat Image 1's camera angle as a literal Front view if it shows a 3/4 or side angle. Instead compare overall silhouette, species/character proportions, iconic accessories, color blocking, and style fidelity.",
-          'For views not explicitly shown in Image 1 (or if no back render is provided), set the corresponding view match ("frontMatch"/"sideMatch"/"backMatch") to "na" rather than guessing.',
-          "Score `referenceConsistency` strictly (0-100) based on visible features in Image 1.",
+          `SINGLE-VIEW REFERENCE CONSISTENCY AUDIT MODE: Image ${refIdx} is a SINGLE-ANGLE REFERENCE IMAGE (NOT a 4-view sheet); compare overall silhouette, species/character proportions, iconic accessories, color blocking, and style fidelity against Image ${previewIdx}${hasBackView ? ` and Image ${backIdx}` : ""}.`,
+          `Do NOT treat Image ${refIdx}'s camera angle as a literal Front view if it shows a 3/4 or side angle.`,
+          `For views not explicitly shown in Image ${refIdx} (or if no back render is provided), set the corresponding view match ("frontMatch"/"sideMatch"/"backMatch") to "na" rather than guessing.`,
+          `Score \`referenceConsistency\` strictly (0-100) based on visible features in Image ${refIdx}.`,
         ]
       : []),
     ...(parentBlock
       ? [
-          "EDIT COMPARISON MODE: Image 1 is the BEFORE version and Image 2 is the AFTER edited version. Verify that the requested edit instruction was visibly fulfilled AND that untouched parts were cleanly preserved without regressions.",
+          `BEFORE/AFTER EDIT REGRESSION AUDIT (CRITICAL): Image ${parentIdx} is the PREVIOUS version (BEFORE) and Image ${previewIdx} is the NEW version (AFTER). Verify TWO things simultaneously: (a) the requested edit/refinement visibly improved or fulfilled the target changes, AND (b) untouched parts or previously working features from Image ${parentIdx} (silhouette, head/face, pedestal, grounding, intact limbs/colors) did NOT regress or break! Flag any before->after regression explicitly in \`issues\`${refBlock ? " and `mismatchedFeatures`" : ""}.`,
+        ]
+      : []),
+    ...(preservedFeatures.length > 0
+      ? [
+          `PREVIOUSLY MATCHED FEATURES TO PROTECT: The previous version already matched these features — check Image ${previewIdx}${hasBackView ? ` & Image ${backIdx}` : ""} and penalize/report any regression if any of them was lost or degraded: ${preservedFeatures.join("; ")}.`,
         ]
       : []),
     "Return ONLY valid JSON (no markdown fence, no extra prose) matching this exact schema:",
@@ -650,6 +703,9 @@ export async function runIndependentVisualCritique(options: {
         `Target Archetype: ${options.archetype.toUpperCase()}`,
         `User Request: ${options.prompt}`,
         ...(options.editInstruction ? [`Incremental Edit Instruction: ${options.editInstruction}`] : []),
+        ...(preservedFeatures.length > 0
+          ? [`Previously Matched Features (MUST remain intact): ${preservedFeatures.join(" | ")}`]
+          : []),
         `Geometry Telemetry: checkedParts=${options.compileResult.watertight.checkedParts}, distinctMaterials=${options.compileResult.quality.distinctMaterials}, jointCount=${options.compileResult.jointCount}, rigQa=${options.compileResult.rigQa.score}/100, minZ=${options.compileResult.quality.bounds?.minZ ?? 0}`,
         ...(options.compileResult.quality.partBoundsSummary?.length
           ? [
@@ -659,20 +715,11 @@ export async function runIndependentVisualCritique(options: {
         ...(deterministic.hardIssues.length > 0
           ? [`Hard Deterministic Findings: ${deterministic.hardIssues.join(" | ")}`]
           : []),
-        refBlock
-          ? isFourViewRef
-            ? `Image 1 is the ORIGINAL 4-view reference turnaround sheet; Image 2 is the COMPILED 3D model 4-view preview (F/R/T/ISO)${hasBackView ? "; Image 3 is the COMPILED 3D model orthographic BACK view" : " (no back render available — set backMatch=\"na\")"}. Strictly verify consistency against Image 1.`
-            : `Image 1 is a SINGLE-ANGLE reference image; Image 2 is the COMPILED 3D model 4-view preview (F/R/T/ISO)${hasBackView ? "; Image 3 is the COMPILED 3D model BACK view" : ""}. Compare overall silhouette, proportions, iconic accessories, and color blocks against Image 1.`
-          : parentBlock
-            ? "Image 1 is the previous version 4-view preview; Image 2 is the newly edited 4-view preview (F/R/T/ISO). Evaluate edit faithfulness and preservation."
-            : `Image 1 is the compiled 3D model 4-view preview (F/R/T/ISO)${hasBackView ? "; Image 2 is the orthographic BACK view" : ""}. Inspect all views carefully.`,
+        `Attached Images: ${imageManifest}. Inspect every attached image carefully before scoring.`,
       ].join("\n"),
     },
+    ...imageSlots.map((slot) => slot.block),
   ];
-  if (refBlock) userContent.push(refBlock);
-  else if (parentBlock) userContent.push(parentBlock);
-  userContent.push(previewBlock);
-  if (backBlock) userContent.push(backBlock);
 
   const controller = new AbortController();
   const timeoutMs = Math.min(45_000, Math.max(10_000, options.timeoutMs ?? 35_000));

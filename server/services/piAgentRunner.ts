@@ -12,6 +12,7 @@ import {
   compileScultaInJobDir,
   getScultaSpecBundle,
   getScultaSpecTopic,
+  type ParentGeometryAnchors,
   type ScultaCompileResult,
 } from "./scultaCompiler.js";
 import {
@@ -102,6 +103,13 @@ export interface PiEditContext {
   parentPrompt?: string;
   parentPreviewFilename?: string;
   preservedKitbashGlbPath?: string;
+  parentMatchedFeatures?: string[];
+  parentGeometryAnchors?: ParentGeometryAnchors;
+  parentScoreSummary?: {
+    overall?: number;
+    referenceConsistency?: number;
+    rigScore?: number;
+  };
 }
 
 export interface StageHitlCheckpoint {
@@ -359,11 +367,58 @@ function buildAuthoringPrompt(
     const isConsistencyRebuildRequest =
       Boolean(diskRefThumbFilename) &&
       /(一致性|参考图|四视图|重做|重构|太差|偏差|差异|mismatch|consistency|rebuild|align)/i.test(prompt);
+    const parentAnchors = editContext.parentGeometryAnchors;
+    const parentMatched = (editContext.parentMatchedFeatures || []).filter(Boolean).slice(0, 10);
+    const parentScoreBits: string[] = [];
+    if (typeof editContext.parentScoreSummary?.overall === "number") {
+      parentScoreBits.push(`overall=${editContext.parentScoreSummary.overall}/100`);
+    }
+    if (typeof editContext.parentScoreSummary?.referenceConsistency === "number") {
+      parentScoreBits.push(`refConsistency=${editContext.parentScoreSummary.referenceConsistency}/100`);
+    }
+    if (typeof editContext.parentScoreSummary?.rigScore === "number") {
+      parentScoreBits.push(`rigQA=${editContext.parentScoreSummary.rigScore}/100`);
+    }
+    const anchorBlock: string[] = [];
+    if (
+      parentAnchors &&
+      (parentAnchors.overallBoundsLine ||
+        parentAnchors.partBoundsSummary.length > 0 ||
+        parentAnchors.jointAnchors.length > 0)
+    ) {
+      anchorBlock.push(
+        "",
+        `=== PARENT v${editContext.parentVersion} GEOMETRY & JOINT ANCHORS (Sculta Z-up, front=-Y, floor=z:0) ===`,
+        "Whether you patch via `edit` or rewrite sections via `write`, anchor proportions, grounding (z=0), and rig joint positions to these verified parent coordinates unless the user explicitly asks to rescale/repose them:",
+      );
+      if (parentAnchors.overallBoundsLine) {
+        anchorBlock.push(`- Overall Scene BBox: ${parentAnchors.overallBoundsLine}`);
+      }
+      if (parentAnchors.partBoundsSummary.length > 0) {
+        anchorBlock.push(
+          "- Key Part BBoxes:",
+          ...parentAnchors.partBoundsSummary.slice(0, 14).map((b) => `  • ${b}`),
+        );
+      }
+      if (parentAnchors.jointAnchors.length > 0) {
+        anchorBlock.push(`- Parent Rig Joints: ${parentAnchors.jointAnchors.join(" | ")}`);
+      }
+    }
+    const preserveBlock: string[] =
+      parentMatched.length > 0
+        ? [
+            "",
+            `=== ALREADY-MATCHED FEATURES FROM v${editContext.parentVersion} (MUST PRESERVE — DO NOT REGRESS!) ===`,
+            ...parentMatched.map((f, i) => `${i + 1}. ${f}`),
+          ]
+        : [];
     return [
       "You are the Nuwa SaaS 3D Modeling Agent performing a **TARGETED SECONDARY EDIT** on an already-compiled, watertight 3D model.",
-      `Editing lineage: \`${editContext.parentName}\` (v${editContext.parentVersion}) -> **v${editContext.nextVersion}**.`,
+      `Editing lineage: \`${editContext.parentName}\` (v${editContext.parentVersion}) -> **v${editContext.nextVersion}**${parentScoreBits.length > 0 ? ` (v${editContext.parentVersion} scores: ${parentScoreBits.join(", ")})` : ""}.`,
       ...(editContext.parentPrompt ? [`Original model description: ${editContext.parentPrompt}`] : []),
       ...referenceBlock,
+      ...preserveBlock,
+      ...anchorBlock,
       ...(ctx.kitbashBaseGlbPath && ctx.refBounds
         ? [
             "",
@@ -382,15 +437,19 @@ function buildAuthoringPrompt(
         ? "=== REFERENCE CONSISTENCY REBUILD RULES (MUST FOLLOW) ==="
         : "=== STRICT INCREMENTAL EDIT RULES (MUST FOLLOW) ===",
       ...(diskRefThumbFilename
-        ? [`0. FIRST call \`read("${diskRefThumbFilename}")\` to inspect the reference image side-by-side with the current geometry (DO NOT waste a turn calling \`read("source.sculta")\` — it is already above).`]
-        : ["0. DO NOT call `read(\"source.sculta\")` — the complete file is already provided above."]),
+        ? [
+            `0. FIRST call \`read("${diskRefThumbFilename}")\`${editContext.parentPreviewFilename ? ` (and optionally \`read("${editContext.parentPreviewFilename}")\` to inspect v${editContext.parentVersion} BEFORE state)` : ""} to inspect the reference image side-by-side with the current geometry (DO NOT waste a turn calling \`read("source.sculta")\` — it is already above).`,
+          ]
+        : [
+            `0. ${editContext.parentPreviewFilename ? `Optional: call \`read("${editContext.parentPreviewFilename}")\` to inspect v${editContext.parentVersion} BEFORE state. ` : ""}DO NOT call \`read("source.sculta")\` — the complete file is already provided above.`,
+          ]),
       isConsistencyRebuildRequest
-        ? "1. **STRUCTURAL REBUILD AUTHORIZED**: The user explicitly flagged poor reference consistency. Do NOT timidly nudge a few numbers on crude sphere/stick primitives! Reshape defective core silhouettes (use `revolve` for streamlined bodies, smooth 8-point sculpted profiles for wings/crests/tails, ensure wings/accessories sit OUTSIDE the torso X/Y bounding box and are clearly visible from Front, Side, and Back, NEVER paste >= 16 tiny `inst()` scales/feathers to fake surface texture, and seat feet/claws firmly onto the perch/floor)."
-        : "1. **SURGICAL DIFF FIRST**: Go straight to calling `edit` on `source.sculta` to modify ONLY the specific parts, colors, sizes, poses, or accessories requested by the user! Preserve ALL untouched body parts, proportions, materials, and grounding (`z = 0`).",
+        ? "1. **STRUCTURAL REBUILD AUTHORIZED (PROTECT MATCHED FEATURES)**: The user explicitly flagged poor reference consistency. Do NOT timidly nudge a few numbers on crude sphere/stick primitives! Reshape defective core silhouettes (use `revolve` for streamlined bodies, smooth 8-point sculpted profiles for wings/crests/tails, ensure wings/accessories sit OUTSIDE the torso X/Y bounding box and are clearly visible from Front, Side, and Back, NEVER paste >= 16 tiny `inst()` scales/feathers to fake surface texture, and seat feet/claws firmly onto the perch/floor) while preserving any already-matched features and grounded coordinates above."
+        : "1. **PRESERVE UNTOUCHED QUALITY**: Modify the specific parts, colors, sizes, poses, or accessories requested by the user while preserving ALL already-matched features, untouched body proportions, grounding (`z = 0`), and material quality.",
       "2. **PRESERVE & EXTEND RIGGING**: Keep existing `# @archetype`, `# @joint`, and `# @bind` lines intact. Whenever you add a new named part, add a matching `# @bind <part_name> <nearest_joint>` comment.",
       "3. **VALID SCULTA SYNTAX ONLY**: Use `#` comments (never `//`), NEVER write Python list comprehensions (`[... for ...]`), and keep movable left/right limbs/ears/wings as separate named parts.",
       "4. Call `sculta_build_and_qa` to compile and verify `WT=ok NM=0 B=0` and zero `severeWarnings`.",
-      `5. Call \`read("preview.png")\` (and \`read("preview_back.png")\` if present) to visually verify the NEW v${editContext.nextVersion} views (Front/Right/Top/ISO/Back).`,
+      `5. Call \`read("preview.png")\` (and \`read("preview_back.png")\` if present) to visually verify the NEW v${editContext.nextVersion} views (Front/Right/Top/ISO/Back) and confirm ZERO regression vs v${editContext.parentVersion}.`,
       "6. End your final reply with `QA_VERDICT: PASS` ONLY if `preview.png` genuinely matches the request and reference with zero glaring defects; otherwise state remaining gaps honestly and end with `QA_VERDICT: NEEDS_REFINEMENT`.",
       "",
       SCULTA_COMPACT_CHEATSHEET,
@@ -1159,10 +1218,14 @@ export async function runSandboxedPiModelingAgent(
               compileResult: c.latestCompile,
               previewPngPath: c.latestCompile.files.previewPng || path.join(jobDir, "preview.png"),
               previewBackPngPath: backPngPath,
+              parentPreviewPngPath: editContext?.parentPreviewFilename
+                ? path.join(jobDir, editContext.parentPreviewFilename)
+                : undefined,
               referenceThumbPath: refThumb,
               referenceKind: refKind,
               referenceConsistencyThreshold: effectiveRefThreshold,
               editInstruction: editContext ? prompt : undefined,
+              preservedFeatures: editContext?.parentMatchedFeatures,
             });
             c.critiqueComputedAtCompile = c.latestCompile;
             if (c.visualCritique.tokenUsage) {
@@ -1316,6 +1379,7 @@ export async function runSandboxedPiModelingAgent(
           referenceKind: refKindForCritique,
           referenceConsistencyThreshold: effectiveRefThreshold,
           editInstruction: editContext ? prompt : undefined,
+          preservedFeatures: editContext?.parentMatchedFeatures,
         });
         c.visualCritique = critique;
         if (critique.tokenUsage) {
@@ -1415,12 +1479,26 @@ export async function runSandboxedPiModelingAgent(
             ? fs.readFileSync(c.sourcePath, "utf8")
             : "";
           const bboxLines = c.latestCompile?.quality.partBoundsSummary || [];
+          const preservedToKeep = Array.from(
+            new Set([
+              ...(editContext?.parentMatchedFeatures || []),
+              ...(rcObj?.matchedFeatures || []),
+            ]),
+          )
+            .filter(Boolean)
+            .slice(0, 10);
           const fixPrompt = [
             `Independent Visual Critic Refinement Round ${round}/${config.maxRefinementRounds} — DO NOT STOP YET.`,
             `Original Request: ${editContext?.parentPrompt || prompt}`,
             scoreLine,
             ...(bboxLines.length > 0
               ? ["Current Part BBoxes (Sculta Z-up, front=-Y):", ...bboxLines.map((b) => `  - ${b}`)]
+              : []),
+            ...(preservedToKeep.length > 0
+              ? [
+                  "ALREADY-MATCHED FEATURES TO PRESERVE (DO NOT break, shrink, or lose these while fixing the defects below!):",
+                  ...preservedToKeep.map((m, idx) => `  ✓ Keep ${idx + 1}: ${m}`),
+                ]
               : []),
             ...(needsStructuralRebuild
               ? [
@@ -1491,6 +1569,7 @@ export async function runSandboxedPiModelingAgent(
               referenceKind: refKindRound,
               referenceConsistencyThreshold: effectiveRefThreshold,
               editInstruction: editContext ? prompt : undefined,
+              preservedFeatures: preservedToKeep.length > 0 ? preservedToKeep : undefined,
             });
             if (c.visualCritique.tokenUsage) {
               c.tokenUsage.critic.input += c.visualCritique.tokenUsage.input;
